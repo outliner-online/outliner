@@ -91,6 +91,15 @@ class MicrosoftCatalog(unittest.TestCase):
             self.assertEqual(m.dependency_closure_names([],['required']),
                              {'required','unselected-virtual','selected-package'})
 
+    def test_concrete_transaction_disambiguates_recursive_virtual_branch(self):
+        dependencies='''required\n  Depends: <recursive-virtual>\n'''
+        transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
+        installed=''
+        selected='Package: selected-package\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','recursive-virtual','selected-package'})
+
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):
         with tempfile.TemporaryDirectory() as d:

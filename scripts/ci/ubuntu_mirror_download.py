@@ -388,7 +388,14 @@ def dependency_closure_names(options, packages, transaction_rows=()):
     for virtual in virtuals:
         concrete = providers.get(virtual)
         if not concrete:
-            raise ValueError('ambiguous-virtual-dependency')
+            # Recursive apt-cache output can retain an unselected virtual
+            # branch after apt-get has produced a concrete transaction.  In
+            # that case the authoritative simulation proves that no provider
+            # from that branch participates.  With no concrete transaction,
+            # however, an unresolved virtual edge remains ambiguous.
+            if not transaction_names:
+                raise ValueError('ambiguous-virtual-dependency')
+            continue
         names.update(concrete)
     return names
 
