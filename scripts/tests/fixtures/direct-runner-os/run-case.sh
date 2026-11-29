@@ -123,8 +123,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def empty_response(self, status):
         self.send_response(status); self.send_header('Content-Length', '0')
-        self.send_header('Connection', 'close'); self.end_headers(); self.wfile.flush()
-        self.close_connection = True
+        self.end_headers(); self.wfile.flush()
     def do_GET(self):
         print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
         prefix = '/ubuntu/26.04/prod/dists/resolute/'

@@ -212,14 +212,18 @@ def has_unrelated_microsoft_source(etc):
 def microsoft_403_only(text):
     base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
     failures = re.findall(r'(?m)^E: Failed to fetch (\S+)', text)
-    errors = re.findall(r'(?m)^Err:\d+\s+(\S+)', text)
+    error_lines = re.findall(r'(?m)^Err:\d+\s+(.+)$', text)
     # APT may fall back from a refused InRelease request to Release before it
     # emits either a Failed-to-fetch line or the newer "does not have a
     # Release file" diagnostic. Both paths name the same exact signed-index
     # source; no other failed acquisition is made non-blocking.
-    observed = failures or errors
     allowed = {base + 'InRelease', base + 'Release'}
-    return len(observed) == 1 and observed[0] in allowed and all(error in allowed for error in errors) and re.search(
+    repository_error = re.compile(
+        r'https://packages\.microsoft\.com/ubuntu/26\.04/prod resolute (?:InRelease|Release)$')
+    errors_are_exact = len(error_lines) == 1 and (
+        error_lines[0] in allowed or repository_error.fullmatch(error_lines[0]) is not None)
+    failure_is_exact = len(failures) == 1 and failures[0] in allowed
+    return (failure_is_exact or (not failures and errors_are_exact)) and re.search(
         r'(?m)^\s*403\s+Forbidden(?:\s|\[)', text) is not None
 
 
