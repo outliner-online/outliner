@@ -18,6 +18,11 @@ if proxy:
 PY
 
 warm_observed_control() {
+  # The warm-up is fixture provisioning, not the behavior under test. Use the
+  # authenticated Ubuntu endpoints here so a transient/plain-HTTP egress
+  # restriction cannot consume the scenario's production acquisition budget.
+  sed -i 's#http://archive.ubuntu.com/#https://archive.ubuntu.com/#g; s#http://security.ubuntu.com/#https://security.ubuntu.com/#g' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
   E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
   dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
   ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
