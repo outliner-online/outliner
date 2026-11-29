@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StartupWorkflowTest(unittest.TestCase):
-    def run_case(self, mode, project='core-8', expired=False, artifact_check=None):
+    def run_case(self, mode, project='core-8', expired=False, artifact_check=None,
+                 outer_delay=0):
         with tempfile.TemporaryDirectory(prefix='all-shard-startup-') as directory:
             root = Path(directory)
             (root / 'job_logs').mkdir()
@@ -57,16 +58,20 @@ class StartupWorkflowTest(unittest.TestCase):
             try:
                 result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command], cwd=root,
                                         env=env, capture_output=True, text=True, timeout=10)
+                # Model the hosted fixture being descheduled after the supervisor
+                # has returned but before the outer timer is sampled.
+                time.sleep(outer_delay)
                 elapsed = time.monotonic() - before
                 expected = 124 if expired or mode in ('pre', 'post', 'late') else 7 if mode == 'failure' else 0
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
+                self.assertEqual(result.returncode, expected,
+                                 result.stdout + result.stderr + json.dumps(record, indent=2))
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
                 self.assertIsNone(unrelated.poll(), 'cleanup touched an unrelated process')
-                record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
                 self.assertEqual(record['exit_code'], expected)
                 self.assertEqual(record['shard'], project)
                 self.assertEqual(record['execution_id'], 'fixture-1')
-                self.assertAlmostEqual(record['elapsed_seconds'], elapsed, delta=.5)
+                self.assertGreaterEqual(elapsed + .1, record['elapsed_seconds'])
                 self.assertEqual((root / 'launched').exists(), expected == 0)
                 self.assertEqual((root / 'ready').exists(), not expired and mode not in ('pre', 'failure'))
                 self.assertEqual(marker.exists(), expected == 0)
@@ -78,7 +83,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 self.assertLess(outside_supervisor, 7.5,
                                 f'outer harness stalled after supervisor: {record}')
                 if not expired:
-                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'failure') else 1)
+                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
                 if mode in ('pre', 'post', 'late') and not expired:
@@ -93,7 +98,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 intervals = record.get('attempt_intervals', [])
                 if not expired:
                     self.assertEqual([entry['attempt'] for entry in intervals],
-                                     [1, 2] if mode in ('recover', 'late', 'failure') else [1])
+                                     [1, 2] if mode in ('recover', 'late', 'fast_recover', 'failure') else [1])
                     self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
                                         for entry in intervals))
                 if mode == 'late':
@@ -143,8 +148,14 @@ class StartupWorkflowTest(unittest.TestCase):
     def test_retry_completes_inside_original_deadline(self):
         self.run_case('recover')
 
+    def test_immediate_failure_still_retains_both_attempts(self):
+        self.run_case('fast_recover')
+
     def test_retry_does_not_renew_deadline(self):
         self.run_case('late')
+
+    def test_outer_delay_is_not_reported_as_startup_overrun(self):
+        self.run_case('late', outer_delay=.8)
 
     def test_exhausted_job_relative_budget_does_not_launch(self):
         self.run_case('success', expired=True)

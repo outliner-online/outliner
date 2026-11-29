@@ -36,7 +36,7 @@ for name in ('logs/yjs-server.log', 'client/logs/startup.log',
     if mode == 'pre':
         time.sleep(60)
     if mode in ('recover', 'late') and attempt == 1:
-        time.sleep(.7)
+        time.sleep(.4 if mode == 'recover' else .7)
         sys.exit(7)
     if mode == 'failure':
         sys.exit(7)

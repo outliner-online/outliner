@@ -127,33 +127,36 @@ def main():
     exit_code = 125
     startup_attempts = []
     observed_progress = None
+    observed_progress_events = 0
 
     def observe_startup_progress(now=None):
         """Record supervisor-observed attempt bounds without trusting child timestamps."""
-        nonlocal observed_progress
+        nonlocal observed_progress, observed_progress_events
         if not structured:
             return
         try:
-            progress = json.loads(Path(args.startup_progress).read_text())
+            events = [json.loads(line) for line in Path(args.startup_progress).read_text().splitlines()]
+        except (OSError, ValueError, AttributeError):
+            return
+        elapsed = round((now or time.monotonic()) - supervisor_started, 3)
+        for progress in events[observed_progress_events:]:
             phase_value = progress.get('phase')
             attempt_value = progress.get('attempt')
             if (phase_value not in ('pre_readiness', 'readiness', 'post_readiness', 'completion')
                     or type(attempt_value) is not int or attempt_value not in (1, 2)):
-                return
-        except (OSError, ValueError, AttributeError):
-            return
-        current = (attempt_value, phase_value)
-        if current == observed_progress:
-            return
-        elapsed = round((now or time.monotonic()) - supervisor_started, 3)
-        if not startup_attempts or startup_attempts[-1]['attempt'] != attempt_value:
-            if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
-                startup_attempts[-1]['ended_seconds'] = elapsed
-            startup_attempts.append({'attempt': attempt_value, 'started_seconds': elapsed,
-                                     'last_phase': phase_value})
-        else:
-            startup_attempts[-1]['last_phase'] = phase_value
-        observed_progress = current
+                continue
+            current = (attempt_value, phase_value)
+            if current == observed_progress:
+                continue
+            if not startup_attempts or startup_attempts[-1]['attempt'] != attempt_value:
+                if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
+                    startup_attempts[-1]['ended_seconds'] = elapsed
+                startup_attempts.append({'attempt': attempt_value, 'started_seconds': elapsed,
+                                         'last_phase': phase_value})
+            else:
+                startup_attempts[-1]['last_phase'] = phase_value
+            observed_progress = current
+        observed_progress_events = len(events)
 
     def handle_signal(signum, _frame):
         received = time.monotonic()

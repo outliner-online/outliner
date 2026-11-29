@@ -13,7 +13,9 @@ trap 'rm -rf "$private_dir"' EXIT
 export STARTUP_PROGRESS="$private_dir/progress.json"
 rm -f "${STARTUP_PREFIX}-completed.json" "${STARTUP_PREFIX}-status.json" "${STARTUP_PREFIX}-evidence.json" "job_logs/setup-services-${E2E_PROJECT}.log"
 startup_phase() {
-  printf '{"phase":"%s","attempt":%s}\n' "$1" "$attempt" > "$STARTUP_PROGRESS"
+  # Append each transition so a descheduled supervisor cannot lose a short
+  # first attempt when the retry immediately advances the current phase.
+  printf '{"phase":"%s","attempt":%s}\n' "$1" "$attempt" >> "$STARTUP_PROGRESS"
 }
 run_startup_attempts() {
   local -x attempt=1
