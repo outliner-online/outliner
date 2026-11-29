@@ -21,8 +21,9 @@ const step = (name: string): Record<string, any> => {
 
 describe("server debug image cache export", () => {
     const build = step("Build server debug image");
+    const delayedEndpoint = step("Start controlled delayed cache endpoint");
     const cacheExport = step("Export server debug image cache");
-    const cacheTimeout = step("Export server debug image cache (controlled timeout)");
+    const stopDelayedEndpoint = step("Stop controlled delayed cache endpoint");
     const diagnostic = step("Report incomplete server debug image cache export");
     const nativeSmoke = step("Verify native modules load in the built image");
     const offlineSmoke = step("Verify both SQLite bindings and SQL engines in the debug image");
@@ -57,6 +58,7 @@ describe("server debug image cache export", () => {
         });
         expect(cacheExport.with["cache-to"]).toContain("type=gha,mode=max,scope=server-debug-image");
         expect(cacheExport.with["cache-to"]).toContain("type=controlled-invalid-cache");
+        expect(cacheExport.with["cache-to"]).toContain("type=registry,ref=127.0.0.1:5007");
         expect(steps.indexOf(build)).toBeLessThan(steps.indexOf(cacheExport));
         expect(steps.indexOf(cacheExport)).toBeLessThan(steps.indexOf(nativeSmoke));
         expect(steps.indexOf(cacheExport)).toBeLessThan(steps.indexOf(offlineSmoke));
@@ -65,15 +67,11 @@ describe("server debug image cache export", () => {
     test("prompt errors and a real runner timeout remain visible and reach both smokes", () => {
         expect(cacheExport["continue-on-error"]).toBe(true);
         expect(cacheExport["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]);
-        expect(cacheTimeout).toMatchObject({
-            id: "debug-cache-export-timeout",
-            "timeout-minutes": 1,
-            "continue-on-error": true,
-            run: "sleep 90",
-        });
-        expect(cacheTimeout.if).toContain("cache-timeout");
+        expect(delayedEndpoint.if).toContain("cache-timeout");
+        expect(delayedEndpoint.run).toContain('listener.bind(("127.0.0.1", 5007))');
+        expect(stopDelayedEndpoint.if).toContain("cache-timeout");
+        expect(stopDelayedEndpoint.run).toContain("debug-cache-delay.pid");
         expect(diagnostic.if).toContain("steps.debug-cache-export.outcome == 'failure'");
-        expect(diagnostic.if).toContain("steps.debug-cache-export-timeout.outcome == 'failure'");
         expect(diagnostic.run).toContain("::warning::Optional server debug image cache export did not complete");
         expect(nativeSmoke.if).toContain("steps.debug-build.outcome == 'success'");
         expect(offlineSmoke.if).toContain("steps.debug-build.outcome == 'success'");

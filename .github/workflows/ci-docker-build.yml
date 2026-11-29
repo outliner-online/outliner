@@ -172,6 +172,8 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: ${{ inputs.debug-verification-scenario == 'cache-timeout' && 'network=host' || '' }}
 
       - name: Build server debug image
         id: debug-build
@@ -187,9 +189,34 @@ jobs:
       # Exporting the cache is only an optimization. Keep it separate from the
       # authoritative build/load above so a cache-service failure cannot skip
       # the checks of the image that this job just loaded.
+      - name: Start controlled delayed cache endpoint
+        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario == 'cache-timeout'
+        run: |
+          python3 - <<'PY' &
+          import socket
+
+          listener = socket.socket()
+          listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          listener.bind(("127.0.0.1", 5007))
+          listener.listen()
+          connections = []
+          while True:
+              connection, _ = listener.accept()
+              connections.append(connection)
+          PY
+          echo "$!" > "$RUNNER_TEMP/debug-cache-delay.pid"
+          for attempt in $(seq 1 20); do
+            if (echo > /dev/tcp/127.0.0.1/5007) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 0.1
+          done
+          echo 'Controlled delayed cache endpoint did not start' >&2
+          exit 1
+
       - name: Export server debug image cache
         id: debug-cache-export
-        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario != 'cache-timeout'
+        if: steps.debug-build.outcome == 'success'
         uses: docker/build-push-action@v7
         timeout-minutes: 5
         continue-on-error: true
@@ -200,21 +227,21 @@ jobs:
           load: false
           tags: yjs-ws-server:ci-debug-cache-export
           cache-from: type=gha,scope=server-debug-image
-          cache-to: ${{ inputs.debug-verification-scenario == 'cache-error' && 'type=controlled-invalid-cache' || 'type=gha,mode=max,scope=server-debug-image' }}
+          cache-to: ${{ inputs.debug-verification-scenario == 'cache-error' && 'type=controlled-invalid-cache' || inputs.debug-verification-scenario == 'cache-timeout' && 'type=registry,ref=127.0.0.1:5007/server-debug-cache:controlled,registry.insecure=true' || 'type=gha,mode=max,scope=server-debug-image' }}
 
-      - name: Export server debug image cache (controlled timeout)
-        id: debug-cache-export-timeout
-        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario == 'cache-timeout'
-        timeout-minutes: 1
-        continue-on-error: true
-        run: sleep 90
+      - name: Stop controlled delayed cache endpoint
+        if: always() && inputs.debug-verification-scenario == 'cache-timeout'
+        run: |
+          if test -f "$RUNNER_TEMP/debug-cache-delay.pid"; then
+            kill "$(cat "$RUNNER_TEMP/debug-cache-delay.pid")" 2>/dev/null || true
+          fi
 
       - name: Report incomplete server debug image cache export
         if: >-
           always() && steps.debug-build.outcome == 'success' &&
-          (steps.debug-cache-export.outcome == 'failure' || steps.debug-cache-export-timeout.outcome == 'failure')
+          steps.debug-cache-export.outcome == 'failure'
         env:
-          CACHE_EXPORT_OUTCOME: ${{ inputs.debug-verification-scenario == 'cache-timeout' && steps.debug-cache-export-timeout.outcome || steps.debug-cache-export.outcome }}
+          CACHE_EXPORT_OUTCOME: ${{ steps.debug-cache-export.outcome }}
         run: |
           echo "::warning::Optional server debug image cache export did not complete (outcome: $CACHE_EXPORT_OUTCOME); continuing with smoke checks of the newly loaded image."
 
@@ -286,7 +313,6 @@ jobs:
           SCENARIO: ${{ inputs.debug-verification-scenario }}
           BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
           CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
-          CACHE_TIMEOUT_OUTCOME: ${{ steps.debug-cache-export-timeout.outcome }}
           NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
           OFFLINE_OUTCOME: ${{ steps.debug-offline-smoke.outcome }}
           NATIVE_IMAGE_ID: ${{ steps.debug-native-smoke.outputs.image-id }}
@@ -299,7 +325,7 @@ jobs:
               test "$OFFLINE_OUTCOME" = success
               ;;
             cache-timeout)
-              test "$CACHE_TIMEOUT_OUTCOME" = failure
+              test "$CACHE_OUTCOME" = failure
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
