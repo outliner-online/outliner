@@ -235,13 +235,13 @@ test("a proven unrelated Microsoft 403 is excluded only from private package res
 }, 660000);
 
 test("a Microsoft source whose exact independence is unproven remains blocking", () => {
-    const { result, elapsed, log } = run("microsoft-unproven-403", 60000);
+    const { result, elapsed, log } = run("microsoft-unproven-403", 120000);
     expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(45000);
+    expect(elapsed).toBeLessThan(105000);
     expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
     expect(log).toContain("MICROSOFT_SOURCE_REQUEST");
     expect(log).not.toContain("stage=ready exit=0");
-}, 70000);
+}, 130000);
 
 for (const scenario of ["unavailable", "slow"]) {
     test(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {

@@ -73,7 +73,7 @@ start_first_mirror() {
 }
 
 start_microsoft_refusal() {
-  local source_line=${1:-'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main'}
+  local supplies_required=${1:-0}
   echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
   echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
   # Serve a real TLS response with the fixture's trusted certificate.  APT
@@ -83,12 +83,37 @@ start_microsoft_refusal() {
     -subj /CN=packages.microsoft.com -addext 'subjectAltName=DNS:packages.microsoft.com' \
     -keyout /tmp/microsoft.key -out /usr/local/share/ca-certificates/microsoft-fixture.crt >/dev/null 2>&1
   update-ca-certificates >/dev/null
+  mkdir -p /tmp/microsoft-repo/main/binary-amd64
+  if [ "$supplies_required" = 1 ]; then
+    printf 'Package: lsof\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  else
+    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  fi
+  gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
+  size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
+  digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  printf 'Suite: resolute\nCodename: resolute\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
+    "$digest" "$size" > /tmp/microsoft-repo/Release
+  GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
+  mkdir -m 700 "$GNUPGHOME"
+  gpg --batch --passphrase '' --quick-generate-key 'Microsoft fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+  gpg --batch --yes --output /tmp/microsoft-repo/Release.gpg --detach-sign /tmp/microsoft-repo/Release
+  gpg --batch --yes --output /usr/share/keyrings/microsoft-prod.gpg --export
   cat > /tmp/microsoft-403.py <<'PY'
-import http.server, ssl
+import http.server, pathlib, ssl
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
-        self.send_response(403); self.end_headers()
+        prefix = '/ubuntu/26.04/prod/dists/resolute/'
+        if self.path == prefix + 'InRelease':
+            self.send_response(403); self.end_headers(); return
+        relative = self.path.removeprefix(prefix)
+        target = pathlib.Path('/tmp/microsoft-repo') / relative
+        if not self.path.startswith(prefix) or not target.is_file():
+            self.send_response(404); self.end_headers(); return
+        data = target.read_bytes()
+        self.send_response(200); self.send_header('Content-Length', str(len(data)))
+        self.end_headers(); self.wfile.write(data)
     def log_message(self, *_): pass
 server = http.server.ThreadingHTTPServer(('0.0.0.0', 443), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -102,7 +127,7 @@ PY
   trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
   grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log
-  printf '%s\n' "$source_line" > /etc/apt/sources.list.d/microsoft-prod.list
+  printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
 }
 
 case "$1" in
@@ -117,7 +142,8 @@ case "$1" in
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
     grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
-    ! grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
+    ! grep -q 'MICROSOFT_SOURCE_REQUEST .*/InRelease' /tmp/microsoft-source.log
+    grep -q 'MICROSOFT_SOURCE_REQUEST .*/Release.gpg' /tmp/microsoft-source.log
     test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
     echo MICROSOFT_UNRELATED_403_READY
@@ -125,12 +151,12 @@ case "$1" in
   microsoft-unproven-403)
     warm_observed_control
     write_observed_layout
-    start_microsoft_refusal 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main universe'
+    start_microsoft_refusal 1
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
     test "$status" -ne 0
     grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
-    ! grep -q 'proof=microsoft-source-independence status=started' /tmp/microsoft-unproven.log
+    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
     ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
     echo MICROSOFT_UNPROVEN_403_REJECTED
     ;;

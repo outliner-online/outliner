@@ -4,6 +4,7 @@ No host source/config mutation. Unsupported profiles return78 for legacy setup.
 """
 import argparse
 import ctypes
+import gzip
 import importlib.util
 import hashlib
 import json
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from urllib.parse import urlsplit
 from ubuntu_mirror_candidate import COMPONENTS, fallback_plan, source_fields
 
@@ -205,6 +207,58 @@ def has_unrelated_microsoft_source(etc):
     return matches == [True]
 
 
+def microsoft_403_only(text):
+    target = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease'
+    failures = re.findall(r'(?m)^E: Failed to fetch (\S+)', text)
+    return failures == [target] and re.search(
+        r'(?m)^\s*403\s+Forbidden(?:\s|\[)', text) is not None
+
+
+def microsoft_catalog_packages(directory):
+    base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
+    paths = ('Release', 'Release.gpg', 'main/binary-amd64/Packages.gz')
+    downloaded = {}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for relative in paths:
+        target = directory / ('microsoft-' + relative.replace('/', '-'))
+        with opener.open(base + relative, timeout=15) as response:
+            data = response.read(32 * 1024 * 1024 + 1)
+        if len(data) > 32 * 1024 * 1024:
+            raise ValueError('microsoft-catalog-too-large')
+        target.write_bytes(data)
+        downloaded[relative] = target
+    subprocess.check_call([
+        'gpgv', '--keyring', '/usr/share/keyrings/microsoft-prod.gpg',
+        str(downloaded['Release.gpg']), str(downloaded['Release'])],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    release = downloaded['Release'].read_text()
+    expected = None
+    for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
+        if name == 'main/binary-amd64/Packages.gz':
+            expected = (digest, int(size))
+    package_bytes = downloaded['main/binary-amd64/Packages.gz'].read_bytes()
+    if expected != (hashlib.sha256(package_bytes).hexdigest(), len(package_bytes)):
+        raise ValueError('microsoft-catalog-hash-mismatch')
+    names = set()
+    for line in gzip.decompress(package_bytes).decode('utf-8').splitlines():
+        field, separator, value = line.partition(':')
+        if separator and field in ('Package', 'Provides'):
+            for name in value.split(','):
+                normalized = re.sub(r'\s*\(.*', '', name).strip().split(':')[0]
+                if normalized:
+                    names.add(normalized)
+    return names
+
+
+def resolved_package_names(transaction_rows):
+    names = set()
+    for row in transaction_rows:
+        match = re.match(r'^(?:Inst|Conf|Remv)\s+(\S+)', row)
+        if match:
+            names.add(match.group(1).split(':')[0])
+    return names
+
+
 def effective_sources_supported():
     # Query ONLY public path/boolean settings, not full apt-config output,
     # proxies, authentication or environment contents.
@@ -342,16 +396,16 @@ def retry_evidence(code, text):
     return True, 'target-pool-native-fetch-failure'
 
 
-def pipeline(run, resolve, options, packages, remaining, make_retry):
+def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
     # run is the bounded root supervisor. No phase-specific short deadline for dpkg.
-    status = run('update', ['apt-get', *options, 'update'], remaining())
+    status = run(stage_prefix + 'update', ['apt-get', *options, 'update'], remaining())
     if status:
         return status
     expected = resolve(options, packages)
     first = min(FIRST_SECONDS, (remaining() - RESERVE_SECONDS) / 2)
     if first <= 0:
         return 124
-    status = run('download-first', ['apt-get', *options, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], first)
+    status = run(stage_prefix + 'download-first', ['apt-get', *options, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], first)
     if status:
         if status not in (100, 124):
             return status
@@ -362,7 +416,7 @@ def pipeline(run, resolve, options, packages, remaining, make_retry):
         if retry_time <= 0:
             return 124
         start_retry = time.monotonic()
-        status = run('retry-update', ['apt-get', *retry, 'update'], retry_time)
+        status = run(stage_prefix + 'retry-update', ['apt-get', *retry, 'update'], retry_time)
         if status:
             return status
         if resolve(retry, packages) != expected:
@@ -370,13 +424,13 @@ def pipeline(run, resolve, options, packages, remaining, make_retry):
         retry_time = min(retry_time - (time.monotonic() - start_retry), remaining() - RESERVE_SECONDS)
         if retry_time <= 0:
             return 124
-        status = run('download-retry', ['apt-get', *retry, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], retry_time)
+        status = run(stage_prefix + 'download-retry', ['apt-get', *retry, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], retry_time)
         if status:
             return status
         options = retry
     if resolve(options, packages) != expected:
         return 64
-    return run('install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining())
+    return run(stage_prefix + 'install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining())
 
 
 def main(browser, deadline_ms, etc=Path('/etc/apt')):
@@ -413,11 +467,6 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         stage_logs = {}
         microsoft_independence_candidate = has_unrelated_microsoft_source(etc)
         initial_options = apt_options()
-        if microsoft_independence_candidate:
-            actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
-            initial_options = [*apt_options(), *copy_sources(
-                etc, directory, actual, plan['private_mirrorlist'], True)]
-            print('APT-MIRROR proof=microsoft-source-independence status=started', flush=True)
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
         print('APT-MIRROR dpkg-before=' + before_dpkg, flush=True)
         def run(stage, argv, seconds):
@@ -442,8 +491,8 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             sys.stdout.buffer.write(data);sys.stdout.flush()
             print('APT-MIRROR stage=' + stage + ' exit=' + str(code) + ' ended=' + str(time.time()), flush=True)
             return code
-        def retry(code):
-            evidence = stage_logs.get('download-first')
+        def retry(code, omit_microsoft=False, stage_prefix=''):
+            evidence = stage_logs.get(stage_prefix + 'download-first')
             if not evidence or evidence['code'] != code or not evidence['complete']:
                 print('APT-MIRROR fallback-refused reason=incomplete-download-first-evidence', flush=True)
                 return None
@@ -455,9 +504,26 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             # Use a fresh private copy. Never overwrite the image mirror/source files.
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
             return [*apt_options(), *copy_sources(
-                etc, directory, actual, plan['private_mirrorlist'], microsoft_independence_candidate)]
+                etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
         result = pipeline(run, transaction, initial_options, packages, remaining, retry)
-        if microsoft_independence_candidate:
+        update_evidence = stage_logs.get('update')
+        if (result and microsoft_independence_candidate and update_evidence
+                and update_evidence['complete'] and microsoft_403_only(
+                    update_evidence['path'].read_text(errors='replace'))):
+            print('APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403', flush=True)
+            actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
+            private_options = [*apt_options(), *copy_sources(
+                etc, directory, actual, plan['private_mirrorlist'], True)]
+            catalog = microsoft_catalog_packages(directory)
+            def resolve_without_microsoft(options, required_packages):
+                rows = transaction(options, required_packages)
+                overlap = (resolved_package_names(rows) | set(required_packages)) & catalog
+                if overlap:
+                    print('APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap', flush=True)
+                    raise ValueError('microsoft-source-required')
+                return rows
+            result = pipeline(run, resolve_without_microsoft, private_options, packages,
+                              remaining, lambda code: retry(code, True, 'independence-'), 'independence-')
             print('APT-MIRROR proof=microsoft-source-independence status=' +
                   ('established' if result == 0 else 'failed'), flush=True)
         return result

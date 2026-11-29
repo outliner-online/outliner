@@ -86,6 +86,17 @@ time.sleep(60)
             self.assertEqual(m.supervise([sys.executable,'-c',script],.2,Path(d)/'log'),124)
 
 class Unsupported(unittest.TestCase):
+    def test_only_exact_microsoft_403_is_recoverable(self):
+        target='https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease'
+        evidence=f'Err:6 {target}\n  403  Forbidden [IP: 127.0.0.1 443]\nE: Failed to fetch {target}  403  Forbidden\n'
+        self.assertTrue(m.microsoft_403_only(evidence))
+        self.assertFalse(m.microsoft_403_only(evidence.replace('403  Forbidden', '429  Too Many Requests')))
+        self.assertFalse(m.microsoft_403_only(evidence + 'E: Failed to fetch https://archive.ubuntu.com/missing  404\n'))
+
+    def test_resolved_names_include_arch_qualified_transaction_packages(self):
+        rows=['Inst lsof:amd64 (1 Ubuntu:26.04 [amd64])', 'Conf libc6 (2 Ubuntu:26.04 [amd64])']
+        self.assertEqual(m.resolved_package_names(rows), {'lsof', 'libc6'})
+
     def test_only_exact_runner_microsoft_source_is_an_independence_candidate(self):
         exact=('deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] '
                'https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n')
