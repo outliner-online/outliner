@@ -15,7 +15,8 @@ rm -f "${STARTUP_PREFIX}-completed.json" "${STARTUP_PREFIX}-status.json" "${STAR
 startup_phase() {
   # Append each transition so a descheduled supervisor cannot lose a short
   # first attempt when the retry immediately advances the current phase.
-  printf '{"phase":"%s","attempt":%s}\n' "$1" "$attempt" >> "$STARTUP_PROGRESS"
+  printf '{"phase":"%s","attempt":%s,"wall_seconds":%s}\n' \
+    "$1" "$attempt" "$EPOCHREALTIME" >> "$STARTUP_PROGRESS"
 }
 run_startup_attempts() {
   local -x attempt=1

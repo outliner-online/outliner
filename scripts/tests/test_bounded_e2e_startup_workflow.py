@@ -37,7 +37,7 @@ class StartupWorkflowTest(unittest.TestCase):
             fixture = ROOT / 'scripts/tests/fixtures/bounded-startup'
             (root / 'scripts/ci-e2e-start.sh').symlink_to(fixture / 'start.sh')
             (root / 'scripts/control.py').symlink_to(fixture / 'control.py')
-            if mode == 'late_completion':
+            if mode in ('late_completion', 'batched_recover'):
                 # Hold the real completion-file validation across the original
                 # deadline without changing the production supervisor command.
                 (root / 'sitecustomize.py').write_text('''
@@ -46,10 +46,17 @@ import sys
 import time
 
 original_read_text = pathlib.Path.read_text
+progress_delayed = False
 def delayed_completion_read(path, *args, **kwargs):
+    global progress_delayed
     if (sys.argv[0].endswith('run-bounded-e2e.py')
             and str(path).endswith('-startup-completed.json')):
         time.sleep(.8)
+    if (sys.argv[0].endswith('run-bounded-e2e.py') and path.name == 'progress.json'
+            and path.exists() and not progress_delayed
+            and __import__('os').environ['CONTROL_MODE'] == 'batched_recover'):
+        progress_delayed = True
+        time.sleep(1.1)
     return original_read_text(path, *args, **kwargs)
 pathlib.Path.read_text = delayed_completion_read
 ''')
@@ -68,7 +75,7 @@ pathlib.Path.read_text = delayed_completion_read
             env = {**os.environ, 'E2E_PROJECT': project, 'E2E_EXECUTION_ID': 'fixture-1',
                    'CONTROL_MODE': mode, 'SECRET_SENTINEL': sentinel,
                    'WRITE_SERVICE_FILES': '1' if artifact_check else ''}
-            if mode == 'late_completion':
+            if mode in ('late_completion', 'batched_recover'):
                 env['PYTHONPATH'] = str(root) + os.pathsep + env.get('PYTHONPATH', '')
             unrelated = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'])
             wall_started = time.time()
@@ -80,7 +87,7 @@ pathlib.Path.read_text = delayed_completion_read
                 # has returned but before the outer timer is sampled.
                 time.sleep(outer_delay)
                 elapsed = time.monotonic() - before
-                expected = 124 if expired or mode in ('pre', 'post', 'late', 'late_completion') else 7 if mode == 'failure' else 0
+                expected = 124 if expired or mode in ('pre', 'post', 'late', 'late_completion', 'batched_recover') else 7 if mode == 'failure' else 0
                 record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
                 self.assertEqual(result.returncode, expected,
                                  result.stdout + result.stderr + json.dumps(record, indent=2))
@@ -101,10 +108,10 @@ pathlib.Path.read_text = delayed_completion_read
                 self.assertLess(outside_supervisor, 7.5,
                                 f'outer harness stalled after supervisor: {record}')
                 if not expired:
-                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
+                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
-                if mode in ('pre', 'post', 'late') and not expired:
+                if mode in ('pre', 'post', 'late', 'batched_recover') and not expired:
                     self.assertGreater(record['cleanup_started_seconds'], 1.9)
                     self.assertLess(record['cleanup_started_seconds'], 2.25)
                     self.assertLess(record['cleanup_finished_seconds'], 2.7)
@@ -116,7 +123,7 @@ pathlib.Path.read_text = delayed_completion_read
                 intervals = record.get('attempt_intervals', [])
                 if not expired:
                     self.assertEqual([entry['attempt'] for entry in intervals],
-                                     [1, 2] if mode in ('recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
+                                     [1, 2] if mode in ('recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
                     self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
                                         for entry in intervals))
                 if mode == 'late':
@@ -125,6 +132,11 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertLess(second['ended_seconds'], 2.7)
                     self.assertLess(second['ended_seconds'] - second['started_seconds'], 1.6)
                     self.assertEqual(second['last_phase'], 'post_readiness')
+                if mode == 'batched_recover':
+                    first, second = intervals
+                    self.assertGreater(first['ended_seconds'] - first['started_seconds'], .5)
+                    self.assertEqual(first['ended_seconds'], second['started_seconds'])
+                    self.assertGreater(second['ended_seconds'] - second['started_seconds'], .1)
                 if expected:
                     self.assertEqual(record.get('remaining_processes', []), [])
                 # Run the shipped always() evidence check even after failure.
@@ -168,6 +180,9 @@ pathlib.Path.read_text = delayed_completion_read
 
     def test_immediate_failure_still_retains_both_attempts(self):
         self.run_case('fast_recover')
+
+    def test_batched_transitions_retain_attempt_timing(self):
+        self.run_case('batched_recover')
 
     def test_retry_does_not_renew_deadline(self):
         self.run_case('late')

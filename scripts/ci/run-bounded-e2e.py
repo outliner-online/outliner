@@ -103,6 +103,7 @@ def main():
         identity = dict(status='completed', shard=args.startup_shard,
                         execution_id=args.startup_execution_id, nonce=args.startup_nonce)
     supervisor_started = time.monotonic()
+    supervisor_started_wall = time.time()
     status_path = Path(args.status)
     status_path.parent.mkdir(parents=True, exist_ok=True)
     record = {'status': 'not_started', 'command_started': False, 'child_exit_code': None,
@@ -138,13 +139,19 @@ def main():
             events = [json.loads(line) for line in Path(args.startup_progress).read_text().splitlines()]
         except (OSError, ValueError, AttributeError):
             return
-        elapsed = round((now or time.monotonic()) - supervisor_started, 3)
+        observed_elapsed = round((now or time.monotonic()) - supervisor_started, 3)
         for progress in events[observed_progress_events:]:
             phase_value = progress.get('phase')
             attempt_value = progress.get('attempt')
+            event_clock = progress.get('wall_seconds')
             if (phase_value not in ('pre_readiness', 'readiness', 'post_readiness', 'completion')
-                    or type(attempt_value) is not int or attempt_value not in (1, 2)):
+                    or type(attempt_value) is not int or attempt_value not in (1, 2)
+                    or type(event_clock) not in (int, float) or not math.isfinite(event_clock)):
                 continue
+            elapsed = round(event_clock - supervisor_started_wall, 3)
+            if elapsed < -0.02 or elapsed > observed_elapsed + 0.02:
+                continue
+            elapsed = max(0, elapsed)
             current = (attempt_value, phase_value)
             if current == observed_progress:
                 continue
