@@ -35,8 +35,8 @@ for name in ('logs/yjs-server.log', 'client/logs/startup.log',
         out.write(str(child.pid) + '\n')
     if mode == 'pre':
         time.sleep(60)
-    if mode in ('recover', 'batched_recover', 'late', 'late_completion') and attempt == 1:
-        time.sleep(.4 if mode == 'recover' else .7)
+    if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion') and attempt == 1:
+        time.sleep(.1 if mode == 'gap_recover' else .4 if mode == 'recover' else .7)
         sys.exit(7)
     if mode == 'failure':
         sys.exit(7)

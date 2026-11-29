@@ -33,6 +33,11 @@ class StartupWorkflowTest(unittest.TestCase):
             wrapper = wrapper.replace('--timeout-seconds=360', '--timeout-seconds=2')
             wrapper = wrapper.replace('--job-budget-seconds=1320', '--job-budget-seconds=60')
             wrapper = wrapper.replace('--grace-seconds=10', '--grace-seconds=0.15')
+            if mode == 'gap_recover':
+                # Delay retry setup after the first command has returned. The
+                # gap must not be reported as time consumed by attempt one.
+                wrapper = wrapper.replace('    attempt=$((attempt + 1))',
+                                          '    sleep .3\n    attempt=$((attempt + 1))')
             (root / 'scripts/ci/run-e2e-startup.sh').write_text(wrapper)
             fixture = ROOT / 'scripts/tests/fixtures/bounded-startup'
             (root / 'scripts/ci-e2e-start.sh').symlink_to(fixture / 'start.sh')
@@ -109,7 +114,7 @@ pathlib.Path.read_text = delayed_completion_read
                 self.assertLess(outside_supervisor, 7.5,
                                 f'outer harness stalled after supervisor: {record}')
                 if not expired:
-                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
+                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
                 if mode in ('pre', 'post', 'late') and not expired:
@@ -124,7 +129,7 @@ pathlib.Path.read_text = delayed_completion_read
                 intervals = record.get('attempt_intervals', [])
                 if not expired:
                     self.assertEqual([entry['attempt'] for entry in intervals],
-                                     [1, 2] if mode in ('recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
+                                     [1, 2] if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
                     self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
                                         for entry in intervals))
                 if mode == 'late':
@@ -133,6 +138,14 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertLess(second['ended_seconds'], 2.7)
                     self.assertLess(second['ended_seconds'] - second['started_seconds'], 1.6)
                     self.assertEqual(second['last_phase'], 'post_readiness')
+                    self.assertAlmostEqual(second['ended_seconds'],
+                                           record['cleanup_started_seconds'], delta=.1)
+                    self.assertGreater(record['cleanup_finished_seconds'],
+                                       second['ended_seconds'] + .1)
+                if mode == 'gap_recover':
+                    first, second = intervals
+                    self.assertGreater(second['started_seconds'] - first['ended_seconds'], .2)
+                    self.assertLess(first['ended_seconds'] - first['started_seconds'], .4)
                 if mode == 'batched_recover':
                     first, second = intervals
                     self.assertLessEqual(record['budget_seconds'], 2)
@@ -140,7 +153,8 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertLess(record['cleanup_started_seconds'], 3.5)
                     self.assertLess(record['cleanup_finished_seconds'], 3.8)
                     self.assertGreater(first['ended_seconds'] - first['started_seconds'], .5)
-                    self.assertEqual(first['ended_seconds'], second['started_seconds'])
+                    self.assertLessEqual(first['ended_seconds'], second['started_seconds'])
+                    self.assertLess(first['ended_seconds'] - first['started_seconds'], 1.2)
                     self.assertGreater(second['ended_seconds'] - second['started_seconds'], .1)
                 if expected:
                     self.assertEqual(record.get('remaining_processes', []), [])
@@ -182,6 +196,9 @@ pathlib.Path.read_text = delayed_completion_read
 
     def test_retry_completes_inside_original_deadline(self):
         self.run_case('recover')
+
+    def test_retry_scheduling_gap_is_not_charged_to_failed_attempt(self):
+        self.run_case('gap_recover')
 
     def test_immediate_failure_still_retains_both_attempts(self):
         self.run_case('fast_recover')

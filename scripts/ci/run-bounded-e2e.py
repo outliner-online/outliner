@@ -130,6 +130,11 @@ def main():
     observed_progress = None
     observed_progress_events = 0
 
+    def end_current_attempt(elapsed):
+        """Close an unfinished attempt before supervisor-owned cleanup begins."""
+        if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
+            startup_attempts[-1]['ended_seconds'] = round(max(0, elapsed), 3)
+
     def observe_startup_progress():
         """Record supervisor-observed attempt bounds without trusting child timestamps."""
         nonlocal observed_progress, observed_progress_events
@@ -144,9 +149,12 @@ def main():
         observed_elapsed = round(time.monotonic() - supervisor_started, 3)
         for progress in events[observed_progress_events:]:
             phase_value = progress.get('phase')
+            event_value = progress.get('event', 'phase')
             attempt_value = progress.get('attempt')
             event_clock = progress.get('wall_seconds')
-            if (phase_value not in ('pre_readiness', 'readiness', 'post_readiness', 'completion')
+            if (event_value not in ('phase', 'attempt_end')
+                    or (event_value == 'phase' and phase_value not in (
+                        'pre_readiness', 'readiness', 'post_readiness', 'completion'))
                     or type(attempt_value) is not int or attempt_value not in (1, 2)
                     or type(event_clock) not in (int, float) or not math.isfinite(event_clock)):
                 continue
@@ -154,18 +162,18 @@ def main():
             if elapsed < -0.02 or elapsed > observed_elapsed + 0.02:
                 continue
             elapsed = max(0, elapsed)
+            if event_value == 'attempt_end':
+                if startup_attempts and startup_attempts[-1]['attempt'] == attempt_value:
+                    end_current_attempt(elapsed)
+                continue
             current = (attempt_value, phase_value)
             if current == observed_progress:
                 continue
             if not startup_attempts or startup_attempts[-1]['attempt'] != attempt_value:
-                if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
-                    startup_attempts[-1]['ended_seconds'] = elapsed
                 startup_attempts.append({'attempt': attempt_value, 'started_seconds': elapsed,
                                          'last_phase': phase_value})
             else:
                 startup_attempts[-1]['last_phase'] = phase_value
-            if phase_value == 'completion':
-                startup_attempts[-1]['ended_seconds'] = elapsed
             observed_progress = current
         observed_progress_events = len(events)
 
@@ -421,6 +429,7 @@ def main():
                         kill_at = now + args.grace_seconds
                         cleanup_deadline = kill_at + 2
                         phase = 'cleanup'
+                        end_current_attempt(now - supervisor_started)
                         save(status=stopping, process_snapshot=rows,
                              cleanup_started_seconds=round(now - supervisor_started, 3))
                 if stopping:
@@ -474,6 +483,7 @@ def main():
         if child is not None and not startup_succeeded:
             # Also bound exceptional exits (for example a broken CI console).
             # Only this supervisor's descendants are touched, never shared services.
+            end_current_attempt(time.monotonic() - supervisor_started)
             until = min(time.monotonic() + 2, cleanup_deadline or math.inf)
             while time.monotonic() < until:
                 child.poll()
@@ -510,9 +520,6 @@ def main():
             record.update(status='interrupted', exit_code=exit_code)
         try:
             phase = 'finished'
-            if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
-                startup_attempts[-1]['ended_seconds'] = round(
-                    time.monotonic() - supervisor_started, 3)
             emit_signals(descendants() if child is not None else [])
             diagnostic_event('finished', descendants() if child is not None else [])
             save()

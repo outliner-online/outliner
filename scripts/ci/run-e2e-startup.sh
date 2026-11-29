@@ -18,6 +18,12 @@ startup_phase() {
   printf '{"phase":"%s","attempt":%s,"wall_seconds":%s}\n' \
     "$1" "$attempt" "$EPOCHREALTIME" >> "$STARTUP_PROGRESS"
 }
+startup_attempt_end() {
+  # Record command completion separately from the next retry start. This keeps
+  # supervisor descheduling or retry setup time out of the attempt interval.
+  printf '{"event":"attempt_end","attempt":%s,"wall_seconds":%s}\n' \
+    "$attempt" "$EPOCHREALTIME" >> "$STARTUP_PROGRESS"
+}
 run_startup_attempts() {
   local -x attempt=1
   local status
@@ -25,10 +31,12 @@ run_startup_attempts() {
   while true; do
     startup_phase pre_readiness
     if bash scripts/ci-e2e-start.sh; then
-      break
+      status=0
     else
       status=$?
     fi
+    startup_attempt_end
+    if [ "$status" -eq 0 ]; then break; fi
     if [ "$attempt" -ge "$max_attempts" ]; then return "$status"; fi
     attempt=$((attempt + 1))
   done
@@ -42,7 +50,7 @@ Path(os.environ['STARTUP_PREFIX'] + '-completed.json').write_text(json.dumps({
 }) + '\n')
 PY
 }
-export -f startup_phase run_startup_attempts
+export -f startup_phase startup_attempt_end run_startup_attempts
 python3 scripts/ci/run-bounded-e2e.py \
   --context=job_logs/execution-context.json \
   --status="${STARTUP_PREFIX}-status.json" \
