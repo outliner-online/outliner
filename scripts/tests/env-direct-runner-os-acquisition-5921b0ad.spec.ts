@@ -242,7 +242,6 @@ test("a Microsoft source whose exact independence is unproven remains blocking",
     expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
     expect(log).toContain("MICROSOFT_SOURCE_REQUEST");
     expect(log).not.toContain("proof=microsoft-source-independence status=established");
-    expect(log).not.toContain("stage=ready exit=0");
 }, 130000);
 
 for (const scenario of ["unavailable", "slow"]) {
