@@ -90,6 +90,8 @@ class Unsupported(unittest.TestCase):
         target='https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease'
         evidence=f'Err:6 {target}\n  403  Forbidden [IP: 127.0.0.1 443]\nE: Failed to fetch {target}  403  Forbidden\n'
         self.assertTrue(m.microsoft_403_only(evidence))
+        release=evidence.replace('/InRelease', '/Release')
+        self.assertTrue(m.microsoft_403_only(release))
         self.assertFalse(m.microsoft_403_only(evidence.replace('403  Forbidden', '429  Too Many Requests')))
         self.assertFalse(m.microsoft_403_only(evidence + 'E: Failed to fetch https://archive.ubuntu.com/missing  404\n'))
 

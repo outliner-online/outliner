@@ -109,6 +109,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == prefix + 'InRelease':
             print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
             self.send_response(403); self.end_headers(); return
+        if path == prefix + 'Release' and not self.headers.get('User-Agent', '').startswith('Python-urllib/'):
+            print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
+            self.send_response(403); self.end_headers(); return
         relative = path.removeprefix(prefix)
         target = pathlib.Path('/tmp/microsoft-repo') / relative
         if not path.startswith(prefix) or not target.is_file():
