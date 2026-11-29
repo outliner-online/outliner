@@ -12,6 +12,7 @@ function fakeCli(mode: "valid" | "wrong" | "update-fails" | "replay-fails") {
     const executable = path.join(directory, "dependabot");
     const source = `#!/usr/bin/env node
 const fs = require("node:fs");
+const { parse } = require(${JSON.stringify(path.join(repoRoot, "node_modules/yaml"))});
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("dependabot version v1.97.0"); process.exit(0); }
 const command = args[0];
@@ -20,7 +21,33 @@ const cache = args[args.indexOf("--cache") + 1];
 if (command === "test") {
   if (${JSON.stringify(mode)} === "replay-fails") process.exit(24);
   const manifest = fs.readFileSync(args[args.indexOf("-f") + 1], "utf8");
-  if (!fs.existsSync(cache + "/recorded") || manifest.includes("content: >")) process.exit(25);
+  const cacheFile = cache + "/recorded.json";
+  if (!fs.existsSync(cacheFile) || manifest.includes("content: >")) process.exit(25);
+  const expected = parse(manifest).output.filter(event => event.type === "create_pull_request");
+  const cachedReplay = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+  if (JSON.stringify(cachedReplay) !== JSON.stringify(expected)) process.exit(26);
+
+  const nodeProposal = expected.find(event => event.expect.data.dependencies[0].name === "node");
+  if (nodeProposal) {
+    const incidentalReplay = structuredClone(nodeProposal);
+    incidentalReplay.expect.data["pr-title"] = incidentalReplay.expect.data["pr-title"].replace("bump", "Bump");
+    incidentalReplay.expect.data["commit-message"] = "Bump node\\n\\nBumps node.";
+    incidentalReplay.expect.data["updated-dependency-files"][0].content =
+      incidentalReplay.expect.data["updated-dependency-files"][0].content.replace(/\\n/g, "\\n\\n");
+    const semantic = event => {
+      const copy = structuredClone(event);
+      delete copy.expect.data["pr-title"];
+      delete copy.expect.data["pr-body"];
+      delete copy.expect.data["commit-message"];
+      for (const file of copy.expect.data["updated-dependency-files"]) {
+        file.content = file.content.split("\\n").map(line => line.trim()).filter(Boolean).join("\\n");
+      }
+      return copy;
+    };
+    if (JSON.stringify(incidentalReplay) === JSON.stringify(nodeProposal)) process.exit(27);
+    if (JSON.stringify(semantic(incidentalReplay)) !== JSON.stringify(semantic(nodeProposal))) process.exit(28);
+    console.log("compared differing equivalent replay proposal with recorded proposal");
+  }
   process.exit(0);
 }
 const input = fs.readFileSync(args[args.indexOf("-f") + 1], "utf8");
@@ -31,6 +58,9 @@ let names = broad ? [] : exact ? ["node"] : ["node", "playwright"];
 if (${JSON.stringify(mode)} === "wrong" && exact) names = ["playwright"];
 const events = names.map(name => ({ type: "create_pull_request", expect: { data: {
   dependencies: [{ name }],
+  "pr-title": name === "node" ? "bump node" : "bump playwright",
+  "pr-body": name === "node" ? "Bumps node." : "Bumps playwright.",
+  "commit-message": name === "node" ? "bump node\\n\\nBumps node." : "bump playwright\\n\\nBumps playwright.",
   "updated-dependency-files": [{ name: "Dockerfile", operation: "update", content:
     name === "node"
       ? "# Pinned, deliberately old tags give the official Dependabot smoke test one\\n# Playwright candidate and one unrelated Docker candidate.\\nFROM mcr.microsoft.com/playwright:v1.64.1-jammy AS playwright\\nFROM node:26.13.1-bookworm-slim\\n"
@@ -39,7 +69,7 @@ const events = names.map(name => ({ type: "create_pull_request", expect: { data:
 }}}));
 fs.writeFileSync(output, JSON.stringify({ input: { job: { "ignore-conditions": [] } }, output: events }));
 fs.mkdirSync(cache, { recursive: true });
-fs.writeFileSync(cache + "/recorded", "same synthetic responses");
+fs.writeFileSync(cache + "/recorded.json", JSON.stringify(events));
 `;
     fs.writeFileSync(executable, source, { mode: 0o755 });
     return executable;
@@ -60,6 +90,7 @@ describe("Dependabot Docker selection smoke boundary", () => {
         expect(result.stdout).toContain("exact: official update --local completed");
         expect(result.stdout).toContain("exact: official test --local replay completed");
         expect(result.stdout).toContain('exact: verified proposal intents=["node"]');
+        expect(result.stdout).toContain("compared differing equivalent replay proposal with recorded proposal");
     });
 
     test.each([
