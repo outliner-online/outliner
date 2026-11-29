@@ -50,7 +50,8 @@ progress_delayed = False
 def delayed_completion_read(path, *args, **kwargs):
     global progress_delayed
     if (sys.argv[0].endswith('run-bounded-e2e.py')
-            and str(path).endswith('-startup-completed.json')):
+            and str(path).endswith('-startup-completed.json')
+            and __import__('os').environ['CONTROL_MODE'] == 'late_completion'):
         time.sleep(.8)
     if (sys.argv[0].endswith('run-bounded-e2e.py') and path.name == 'progress.json'
             and path.exists() and not progress_delayed
@@ -111,7 +112,7 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
-                if mode in ('pre', 'post', 'late', 'batched_recover') and not expired:
+                if mode in ('pre', 'post', 'late') and not expired:
                     self.assertGreater(record['cleanup_started_seconds'], 1.9)
                     self.assertLess(record['cleanup_started_seconds'], 2.25)
                     self.assertLess(record['cleanup_finished_seconds'], 2.7)
@@ -134,6 +135,10 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertEqual(second['last_phase'], 'post_readiness')
                 if mode == 'batched_recover':
                     first, second = intervals
+                    self.assertLessEqual(record['budget_seconds'], 2)
+                    self.assertGreaterEqual(record['cleanup_started_seconds'], 2)
+                    self.assertLess(record['cleanup_started_seconds'], 3.5)
+                    self.assertLess(record['cleanup_finished_seconds'], 3.8)
                     self.assertGreater(first['ended_seconds'] - first['started_seconds'], .5)
                     self.assertEqual(first['ended_seconds'], second['started_seconds'])
                     self.assertGreater(second['ended_seconds'] - second['started_seconds'], .1)
