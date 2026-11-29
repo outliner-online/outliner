@@ -21,6 +21,7 @@ const scenarios = [
     "observed-total-failure-no-legacy",
     "microsoft-unrelated-403",
     "microsoft-unproven-403",
+    "microsoft-stale-403",
     "unavailable",
     "slow",
     "missing",
@@ -240,6 +241,15 @@ test("a Microsoft source whose exact independence is unproven remains blocking",
     expect(elapsed).toBeLessThan(105000);
     expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
     expect(log).toContain("MICROSOFT_SOURCE_REQUEST");
+    expect(log).not.toContain("stage=ready exit=0");
+}, 130000);
+
+test("an expired signed Microsoft catalog cannot establish source independence", () => {
+    const { result, elapsed, log } = run("microsoft-stale-403", 120000);
+    expect(result.status).toBe(0);
+    expect(elapsed).toBeLessThan(105000);
+    expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
+    expect(log).not.toContain("proof=microsoft-source-independence status=established");
     expect(log).not.toContain("stage=ready exit=0");
 }, 130000);
 

@@ -1,5 +1,6 @@
 """Real own-process cleanup + synthetic APT command adapters. No real APT/network."""
 import fcntl
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
@@ -19,7 +20,7 @@ spec=importlib.util.spec_from_file_location('download',ROOT/'scripts/ci/ubuntu_m
 class Pipeline(unittest.TestCase):
     def exercise(self,statuses,drift=False):
         calls=[];statuses=dict(statuses)
-        def run(stage,argv,cap):calls.append((stage,argv,cap));return statuses.get(stage,0)
+        def run(stage,argv,cap,**kwargs):calls.append((stage,argv,cap,kwargs));return statuses.get(stage,0)
         def resolve(opts,pkgs):return ['changed'] if drift and 'retry' in opts else ['same']
         result=m.pipeline(run,resolve,['normal'],['a','b'],lambda:500,lambda code:['retry'])
         return result,calls
@@ -28,6 +29,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual([x[0] for x in calls],['update','download-first','install-no-download'])
         self.assertIn('--download-only',calls[1][1]);self.assertIn('--no-download',calls[-1][1])
         self.assertEqual(calls[1][2],150);self.assertEqual(calls[-1][2],500)
+        self.assertEqual(calls[-1][3],{'allow_dpkg_mutation':True})
     def test_slow_first_then_one_retry(self):
         code,calls=self.exercise({'download-first':124});self.assertEqual(code,0)
         self.assertEqual([x[0] for x in calls],['update','download-first','retry-update','download-retry','install-no-download'])
@@ -55,6 +57,19 @@ class Pipeline(unittest.TestCase):
         options=m.apt_options()
         for expected in ('APT::Get::AllowUnauthenticated=false','Acquire::Check-Date=true','Acquire::Check-Valid-Until=true','APT::Update::Error-Mode=any'):
             self.assertIn(expected,options)
+
+class MicrosoftCatalog(unittest.TestCase):
+    now=datetime(2026,11,29,tzinfo=timezone.utc)
+    def test_current_release_without_optional_valid_until_is_accepted(self):
+        m.validate_release_current('Date: Fri, 27 Nov 2026 12:52:57 +0000\n',self.now)
+    def test_expired_and_stale_catalogs_are_rejected(self):
+        for release in (
+            'Date: Sat, 28 Nov 2026 00:00:00 +0000\nValid-Until: Sat, 28 Nov 2026 12:00:00 +0000\n',
+            'Date: Sat, 01 Jan 2000 00:00:00 +0000\n',
+        ):
+            with self.subTest(release=release):
+                with self.assertRaisesRegex(ValueError,'microsoft-catalog-not-current'):
+                    m.validate_release_current(release,self.now)
 
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):
@@ -174,7 +189,7 @@ elif '--no-download' in args:
     data['installs']+=1;state.write_text(json.dumps(data))
 ''')
             deadline=time.monotonic()+4
-            def run(stage,argv,cap):
+            def run(stage,argv,cap,**kwargs):
                 return m.supervise([sys.executable,str(script),str(root),*argv[1:]],cap,root/'log')
             def retry(code):
                 self.assertEqual(code,124)

@@ -4,6 +4,8 @@ No host source/config mutation. Unsupported profiles return78 for legacy setup.
 """
 import argparse
 import ctypes
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import gzip
 import importlib.util
 import hashlib
@@ -217,6 +219,37 @@ def microsoft_403_only(text):
         r'(?m)^\s*403\s+Forbidden(?:\s|\[)', text) is not None
 
 
+def validate_release_current(release, now=None):
+    """Validate freshness used only as evidence for source independence."""
+    release_fields = {}
+    for line in release.splitlines():
+        field, separator, value = line.partition(':')
+        if separator and not line.startswith((' ', '\t')):
+            release_fields[field] = value.strip()
+    try:
+        release_date = parsedate_to_datetime(release_fields['Date'])
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError('microsoft-catalog-validity-missing') from error
+    if release_date.tzinfo is None:
+        raise ValueError('microsoft-catalog-validity-missing')
+    valid_until = None
+    if 'Valid-Until' in release_fields:
+        try:
+            valid_until = parsedate_to_datetime(release_fields['Valid-Until'])
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError('microsoft-catalog-validity-missing') from error
+        if valid_until.tzinfo is None:
+            raise ValueError('microsoft-catalog-validity-missing')
+    now = now or datetime.now(timezone.utc)
+    # APT enforces a publisher's Valid-Until when present.  This separate
+    # independence proof additionally refuses a catalog older than one week:
+    # old signed metadata cannot prove the current source has no dependency.
+    if (release_date > now + timedelta(seconds=10)
+            or release_date < now - timedelta(days=7)
+            or (valid_until is not None and valid_until < now)):
+        raise ValueError('microsoft-catalog-not-current')
+
+
 def microsoft_catalog_packages(directory):
     base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
     paths = ('Release', 'Release.gpg', 'main/binary-amd64/Packages.gz')
@@ -235,6 +268,7 @@ def microsoft_catalog_packages(directory):
         str(downloaded['Release.gpg']), str(downloaded['Release'])],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     release = downloaded['Release'].read_text()
+    validate_release_current(release)
     expected = None
     for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
         if name == 'main/binary-amd64/Packages.gz':
@@ -433,7 +467,7 @@ def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefi
         options = retry
     if resolve(options, packages) != expected:
         return 64
-    return run(stage_prefix + 'install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining())
+    return run(stage_prefix + 'install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining(), allow_dpkg_mutation=True)
 
 
 def main(browser, deadline_ms, etc=Path('/etc/apt')):
@@ -472,7 +506,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         initial_options = apt_options()
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
         print('APT-MIRROR dpkg-before=' + before_dpkg, flush=True)
-        def run(stage, argv, seconds):
+        def run(stage, argv, seconds, *, allow_dpkg_mutation=False):
             print('APT-MIRROR stage=' + stage + ' started=' + str(time.time()) + ' budget=' + str(round(seconds, 2)), flush=True)
             log = directory / (stage + '.log')
             if log.exists():
@@ -480,7 +514,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             code = supervise(argv, seconds, log)
             after_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
             print('APT-MIRROR dpkg-after-stage=' + stage + ' hash=' + after_dpkg, flush=True)
-            if code != 125 and stage != 'install-no-download' and after_dpkg != before_dpkg:
+            if code != 125 and not allow_dpkg_mutation and after_dpkg != before_dpkg:
                 code = 64
             # APT already logs public acquisition evidence in the legacy path.
             # Keep bounded output for diagnosis; no environment/config dump.

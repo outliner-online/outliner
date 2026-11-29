@@ -74,6 +74,7 @@ start_first_mirror() {
 
 start_microsoft_refusal() {
   local supplies_required=${1:-0}
+  local stale_catalog=${2:-0}
   echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
   echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
   # Serve a real TLS response with the fixture's trusted certificate.  APT
@@ -92,8 +93,15 @@ start_microsoft_refusal() {
   gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
   size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
   digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
-  printf 'Suite: resolute\nCodename: resolute\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
-    "$digest" "$size" > /tmp/microsoft-repo/Release
+  if [ "$stale_catalog" = 1 ]; then
+    release_date='Sat, 01 Jan 2000 00:00:00 +0000'
+    valid_until='Sun, 02 Jan 2000 00:00:00 +0000'
+  else
+    release_date=$(date -Ru)
+    valid_until=$(date -Ru -d '+1 day')
+  fi
+  printf 'Suite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
+    "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   mkdir -m 700 "$GNUPGHOME"
   gpg --batch --passphrase '' --quick-generate-key 'Microsoft fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
@@ -152,7 +160,12 @@ case "$1" in
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
     grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
-    ! grep -q 'MICROSOFT_SOURCE_REQUEST .*/InRelease' /tmp/microsoft-source.log
+    if ! grep -q 'MICROSOFT_SOURCE_REQUEST .*/InRelease' /tmp/microsoft-source.log; then
+      echo 'fixture expected the real APT InRelease request' >&2; exit 1
+    fi
+    if ! grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log; then
+      echo 'fixture expected the real APT 403 response' >&2; exit 1
+    fi
     grep -q 'MICROSOFT_SOURCE_REQUEST .*/Release.gpg' /tmp/microsoft-source.log
     test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
@@ -167,8 +180,27 @@ case "$1" in
     test "$status" -ne 0
     grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
     grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
+    if grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log; then
+      echo 'unproven source reached readiness' >&2; exit 1
+    fi
     echo MICROSOFT_UNPROVEN_403_REJECTED
+    ;;
+  microsoft-stale-403)
+    warm_observed_control
+    start_microsoft_refusal 0 1
+    write_observed_layout
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
+    test "$status" -ne 0
+    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
+    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
+    if grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log; then
+      echo 'stale catalog established independence' >&2; exit 1
+    fi
+    if grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log; then
+      echo 'stale catalog reached readiness' >&2; exit 1
+    fi
+    echo MICROSOFT_STALE_403_REJECTED
     ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
