@@ -66,6 +66,9 @@ function verifyProposal(variant, recorded) {
     const originalImages = dockerImages(fs.readFileSync(path.join(fixture, "Dockerfile"), "utf8"));
     const originalPlaywright = originalImages.find(image => image.startsWith("mcr.microsoft.com/playwright:"));
     const originalNode = originalImages.find(image => image.startsWith("node:"));
+    if (!originalPlaywright || !originalNode) {
+        throw new Error(`${variant.name}: fixture is missing the Playwright or Node image`);
+    }
     for (const proposal of proposals) {
         const files = proposal.expect.data["updated-dependency-files"] ?? [];
         if (files.length !== 1 || files[0].name !== "Dockerfile" || files[0].operation !== "update") {
@@ -75,6 +78,13 @@ function verifyProposal(variant, recorded) {
         const playwright = images.find(image => image.startsWith("mcr.microsoft.com/playwright:"));
         const node = images.find(image => image.startsWith("node:"));
         const dependencyNames = proposal.expect.data.dependencies.map(dependency => dependency.name);
+        if (!playwright || !node) {
+            throw new Error(
+                `${variant.name}: ${dependencyNames.join("+")} proposal is missing the ${
+                    !playwright ? "Playwright" : "Node"
+                } image`,
+            );
+        }
         if (dependencyNames.includes("node") && playwright !== originalPlaywright) {
             throw new Error(
                 `${variant.name}: Node proposal changed Playwright from ${originalPlaywright} to ${playwright}`,

@@ -7,7 +7,15 @@ import { describe, expect, test } from "vitest";
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const smoke = path.join(repoRoot, "scripts/tests/dependabot-docker-selection-smoke.mjs");
 
-function fakeCli(mode: "valid" | "wrong" | "update-fails" | "replay-fails") {
+function fakeCli(
+    mode:
+        | "valid"
+        | "wrong"
+        | "missing-node-image"
+        | "missing-playwright-image"
+        | "update-fails"
+        | "replay-fails",
+) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dependabot-smoke-fake-"));
     const executable = path.join(directory, "dependabot");
     const source = `#!/usr/bin/env node
@@ -63,7 +71,11 @@ const events = names.map(name => ({ type: "create_pull_request", expect: { data:
   "commit-message": name === "node" ? "bump node\\n\\nBumps node." : "bump playwright\\n\\nBumps playwright.",
   "updated-dependency-files": [{ name: "Dockerfile", operation: "update", content:
     name === "node"
-      ? "# Pinned, deliberately old tags give the official Dependabot smoke test one\\n# Playwright candidate and one unrelated Docker candidate.\\nFROM mcr.microsoft.com/playwright:v1.64.1-jammy AS playwright\\nFROM node:26.13.1-bookworm-slim\\n"
+      ? ${JSON.stringify(mode)} === "missing-node-image"
+        ? "# Node intent with its target stage missing\\nFROM mcr.microsoft.com/playwright:v1.64.1-jammy AS playwright\\n"
+        : ${JSON.stringify(mode)} === "missing-playwright-image"
+        ? "# Node intent with its governed Playwright stage missing\\nFROM node:26.13.1-bookworm-slim\\n"
+        : "# Pinned, deliberately old tags give the official Dependabot smoke test one\\n# Playwright candidate and one unrelated Docker candidate.\\nFROM mcr.microsoft.com/playwright:v1.64.1-jammy AS playwright\\nFROM node:26.13.1-bookworm-slim\\n"
       : "# Pinned, deliberately old tags give the official Dependabot smoke test one\\n# Playwright candidate and one unrelated Docker candidate.\\nFROM mcr.microsoft.com/playwright:v1.65.1-jammy AS playwright\\nFROM node:22.20.0-bookworm-slim\\n"
   }]
 }}}));
@@ -104,5 +116,17 @@ describe("Dependabot Docker selection smoke boundary", () => {
         expect(result.stdout).not.toContain("exact: verified proposal intents");
         if (mode === "update-fails") expect(result.stdout).not.toContain("official test --local replay completed");
         if (mode === "replay-fails") expect(result.stdout).not.toContain("official test --local replay completed");
+    });
+
+    test.each([
+        ["target Node", "missing-node-image", "node proposal is missing the Node image"],
+        ["governed Playwright", "missing-playwright-image", "node proposal is missing the Playwright image"],
+    ] as const)("rejects a Node intent missing its %s stage", (_label, mode, error) => {
+        const result = run(mode);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(error);
+        expect(result.stdout).toContain("exact: official update --local completed");
+        expect(result.stdout).not.toContain("exact: official test --local replay completed");
+        expect(result.stdout).not.toContain("exact: verified proposal intents");
     });
 });
