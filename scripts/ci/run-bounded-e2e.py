@@ -130,7 +130,7 @@ def main():
     observed_progress = None
     observed_progress_events = 0
 
-    def observe_startup_progress(now=None):
+    def observe_startup_progress():
         """Record supervisor-observed attempt bounds without trusting child timestamps."""
         nonlocal observed_progress, observed_progress_events
         if not structured:
@@ -139,7 +139,9 @@ def main():
             events = [json.loads(line) for line in Path(args.startup_progress).read_text().splitlines()]
         except (OSError, ValueError, AttributeError):
             return
-        observed_elapsed = round((now or time.monotonic()) - supervisor_started, 3)
+        # Reading can itself be delayed; bound event timestamps against the
+        # completed observation, not the stale loop timestamp from before I/O.
+        observed_elapsed = round(time.monotonic() - supervisor_started, 3)
         for progress in events[observed_progress_events:]:
             phase_value = progress.get('phase')
             attempt_value = progress.get('attempt')
@@ -162,6 +164,8 @@ def main():
                                          'last_phase': phase_value})
             else:
                 startup_attempts[-1]['last_phase'] = phase_value
+            if phase_value == 'completion':
+                startup_attempts[-1]['ended_seconds'] = elapsed
             observed_progress = current
         observed_progress_events = len(events)
 
@@ -365,7 +369,7 @@ def main():
                             pass
                 rows = descendants()
                 now = time.monotonic()
-                observe_startup_progress(now)
+                observe_startup_progress()
                 emit_signals(rows)
                 if now >= next_heartbeat:
                     diagnostic_event('heartbeat', rows)

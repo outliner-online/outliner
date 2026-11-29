@@ -57,7 +57,7 @@ def delayed_completion_read(path, *args, **kwargs):
             and path.exists() and not progress_delayed
             and __import__('os').environ['CONTROL_MODE'] == 'batched_recover'):
         progress_delayed = True
-        time.sleep(1.1)
+        time.sleep(2.2)
     return original_read_text(path, *args, **kwargs)
 pathlib.Path.read_text = delayed_completion_read
 ''')
