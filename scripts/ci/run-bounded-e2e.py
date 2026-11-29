@@ -401,9 +401,18 @@ def main():
                             save(status='passed', child_exit_code=0, exit_code=0, startup_completed=True,
                                  retained_service_processes=rows, remaining_processes=rows)
                             pump()
-                            startup_succeeded = True
-                            exit_code = 0
-                            break
+                            now = time.monotonic()
+                            if interrupted[0] or now >= deadline:
+                                # Evidence collection and publication can block too.
+                                # Recheck before granting the cleanup exemption or
+                                # allowing the workflow to enter the test step.
+                                record.pop('startup_completed', None)
+                                record.pop('retained_service_processes', None)
+                                stopping = 'interrupted' if interrupted[0] else 'timed_out'
+                            else:
+                                startup_succeeded = True
+                                exit_code = 0
+                                break
                     elif code is not None and rows:
                         stopping = 'orphaned_children'
                     elif code is not None:
