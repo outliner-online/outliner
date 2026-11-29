@@ -100,18 +100,22 @@ start_microsoft_refusal() {
   gpg --batch --yes --output /tmp/microsoft-repo/Release.gpg --detach-sign /tmp/microsoft-repo/Release
   gpg --batch --yes --output /usr/share/keyrings/microsoft-prod.gpg --export
   cat > /tmp/microsoft-403.py <<'PY'
-import http.server, pathlib, ssl
+import http.server, pathlib, ssl, urllib.parse
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
         prefix = '/ubuntu/26.04/prod/dists/resolute/'
-        if self.path == prefix + 'InRelease':
+        path = urllib.parse.urlsplit(self.path).path
+        if path == prefix + 'InRelease':
+            print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
             self.send_response(403); self.end_headers(); return
-        relative = self.path.removeprefix(prefix)
+        relative = path.removeprefix(prefix)
         target = pathlib.Path('/tmp/microsoft-repo') / relative
-        if not self.path.startswith(prefix) or not target.is_file():
+        if not path.startswith(prefix) or not target.is_file():
+            print('MICROSOFT_SOURCE_RESPONSE 404 ' + path, flush=True)
             self.send_response(404); self.end_headers(); return
         data = target.read_bytes()
+        print('MICROSOFT_SOURCE_RESPONSE 200 ' + path, flush=True)
         self.send_response(200); self.send_header('Content-Length', str(len(data)))
         self.end_headers(); self.wfile.write(data)
     def log_message(self, *_): pass
@@ -133,8 +137,11 @@ PY
 case "$1" in
   microsoft-unrelated-403)
     warm_observed_control
-    write_observed_layout
     start_microsoft_refusal
+    # Certificate-store maintenance is intentionally completed before the
+    # observed runner layout is installed. This keeps the fixture's effective
+    # APT source contract deterministic across base-image hook changes.
+    write_observed_layout
     test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
     grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
@@ -150,8 +157,8 @@ case "$1" in
     ;;
   microsoft-unproven-403)
     warm_observed_control
-    write_observed_layout
     start_microsoft_refusal 1
+    write_observed_layout
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
     test "$status" -ne 0
