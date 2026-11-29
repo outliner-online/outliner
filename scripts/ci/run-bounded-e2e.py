@@ -478,6 +478,10 @@ def main():
                         pass
                 time.sleep(0.05)
         if (structured or startup_revoked) and child is not None and not startup_succeeded:
+            if structured:
+                # A completion candidate validated after the fixed deadline is
+                # not success evidence and must not survive into the entry gate.
+                Path(args.startup_completion).unlink(missing_ok=True)
             remaining = descendants()
             if remaining:
                 save(status='cleanup_failed', exit_code=125, remaining_processes=remaining)

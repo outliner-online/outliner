@@ -37,6 +37,22 @@ class StartupWorkflowTest(unittest.TestCase):
             fixture = ROOT / 'scripts/tests/fixtures/bounded-startup'
             (root / 'scripts/ci-e2e-start.sh').symlink_to(fixture / 'start.sh')
             (root / 'scripts/control.py').symlink_to(fixture / 'control.py')
+            if mode == 'late_completion':
+                # Hold the real completion-file validation across the original
+                # deadline without changing the production supervisor command.
+                (root / 'sitecustomize.py').write_text('''
+import pathlib
+import sys
+import time
+
+original_read_text = pathlib.Path.read_text
+def delayed_completion_read(path, *args, **kwargs):
+    if (sys.argv[0].endswith('run-bounded-e2e.py')
+            and str(path).endswith('-startup-completed.json')):
+        time.sleep(.8)
+    return original_read_text(path, *args, **kwargs)
+pathlib.Path.read_text = delayed_completion_read
+''')
             # Seed a previous execution's completion. Production must replace it.
             marker = root / f'job_logs/{project}-startup-completed.json'
             marker.write_text('{"status":"completed"}')
@@ -52,6 +68,8 @@ class StartupWorkflowTest(unittest.TestCase):
             env = {**os.environ, 'E2E_PROJECT': project, 'E2E_EXECUTION_ID': 'fixture-1',
                    'CONTROL_MODE': mode, 'SECRET_SENTINEL': sentinel,
                    'WRITE_SERVICE_FILES': '1' if artifact_check else ''}
+            if mode == 'late_completion':
+                env['PYTHONPATH'] = str(root) + os.pathsep + env.get('PYTHONPATH', '')
             unrelated = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'])
             wall_started = time.time()
             before = time.monotonic()
@@ -62,7 +80,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 # has returned but before the outer timer is sampled.
                 time.sleep(outer_delay)
                 elapsed = time.monotonic() - before
-                expected = 124 if expired or mode in ('pre', 'post', 'late') else 7 if mode == 'failure' else 0
+                expected = 124 if expired or mode in ('pre', 'post', 'late', 'late_completion') else 7 if mode == 'failure' else 0
                 record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
                 self.assertEqual(result.returncode, expected,
                                  result.stdout + result.stderr + json.dumps(record, indent=2))
@@ -83,7 +101,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 self.assertLess(outside_supervisor, 7.5,
                                 f'outer harness stalled after supervisor: {record}')
                 if not expired:
-                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'fast_recover', 'failure') else 1)
+                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
                 if mode in ('pre', 'post', 'late') and not expired:
@@ -98,7 +116,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 intervals = record.get('attempt_intervals', [])
                 if not expired:
                     self.assertEqual([entry['attempt'] for entry in intervals],
-                                     [1, 2] if mode in ('recover', 'late', 'fast_recover', 'failure') else [1])
+                                     [1, 2] if mode in ('recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
                     self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
                                         for entry in intervals))
                 if mode == 'late':
@@ -153,6 +171,9 @@ class StartupWorkflowTest(unittest.TestCase):
 
     def test_retry_does_not_renew_deadline(self):
         self.run_case('late')
+
+    def test_completion_validation_crossing_deadline_cannot_launch(self):
+        self.run_case('late_completion')
 
     def test_outer_delay_is_not_reported_as_startup_overrun(self):
         self.run_case('late', outer_delay=.8)
