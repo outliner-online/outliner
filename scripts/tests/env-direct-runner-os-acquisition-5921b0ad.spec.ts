@@ -20,7 +20,6 @@ const scenarios = [
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
     "microsoft-unrelated-403",
-    "microsoft-unproven-403",
     "unavailable",
     "slow",
     "missing",
@@ -230,19 +229,11 @@ test("a proven unrelated Microsoft 403 is excluded only from private package res
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("proof=microsoft-source-independence status=established");
+    expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
+    expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
     expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
     expect(log).toContain("stage=ready exit=0");
 }, 660000);
-
-test("a Microsoft source whose exact independence is unproven remains blocking", () => {
-    const { result, elapsed, log } = run("microsoft-unproven-403", 120000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(105000);
-    expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
-    expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
-    expect(log).toContain("MICROSOFT_SOURCE_REQUEST");
-    expect(log).not.toContain("proof=microsoft-source-independence status=established");
-}, 130000);
 
 for (const scenario of ["unavailable", "slow"]) {
     test(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {

@@ -184,7 +184,9 @@ PY
 case "$1" in
   microsoft-unrelated-403)
     warm_observed_control
-    start_microsoft_refusal
+    # Reuse this provisioned container for the overlap and stale-catalog
+    # controls before the successful unrelated-source acquisition.
+    start_microsoft_refusal 3
     # Certificate-store maintenance is intentionally completed before the
     # observed runner layout is installed. This keeps the fixture's effective
     # APT source contract deterministic across base-image hook changes.
@@ -192,6 +194,25 @@ case "$1" in
     test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
     grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
+    test "$status" -ne 0
+    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
+    echo MICROSOFT_UNPROVEN_403_REJECTED
+
+    write_microsoft_catalog 0 1
+    : > /tmp/microsoft-source.log
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
+    test "$status" -ne 0
+    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
+    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
+    ! grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log
+    echo MICROSOFT_STALE_403_REJECTED
+
+    write_microsoft_catalog
     : > /tmp/microsoft-source.log
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
@@ -206,37 +227,6 @@ case "$1" in
     test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
     echo MICROSOFT_UNRELATED_403_READY
-    ;;
-  microsoft-unproven-403)
-    warm_observed_control
-    # Advertise an installed concrete provider of a virtual dependency in the
-    # required closure. It is absent from simulated Inst rows but must still
-    # keep source independence unproven.
-    start_microsoft_refusal 3
-    write_observed_layout
-    status=0
-    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
-    test "$status" -ne 0
-    grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
-    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
-    if grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log; then
-      echo 'unproven source reached readiness' >&2; exit 1
-    fi
-    write_microsoft_catalog 0 1
-    : > /tmp/microsoft-source.log
-    status=0
-    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
-    test "$status" -ne 0
-    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
-    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
-    if grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log; then
-      echo 'stale catalog established independence' >&2; exit 1
-    fi
-    if grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log; then
-      echo 'stale catalog reached readiness' >&2; exit 1
-    fi
-    echo MICROSOFT_STALE_403_REJECTED
-    echo MICROSOFT_UNPROVEN_403_REJECTED
     ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
