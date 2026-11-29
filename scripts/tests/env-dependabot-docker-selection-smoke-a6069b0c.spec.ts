@@ -13,6 +13,7 @@ function fakeCli(
         | "wrong"
         | "missing-node-image"
         | "missing-playwright-image"
+        | "unstable-replay-source"
         | "update-fails"
         | "replay-fails",
 ) {
@@ -29,20 +30,21 @@ const cache = args[args.indexOf("--cache") + 1];
 if (command === "test") {
   if (${JSON.stringify(mode)} === "replay-fails") process.exit(24);
   const manifest = fs.readFileSync(args[args.indexOf("-f") + 1], "utf8");
-  const cacheFile = cache + "/recorded.json";
-  if (!fs.existsSync(cacheFile) || manifest.includes("content: >")) process.exit(25);
+  const lookupResponse = cache + "/lookup-response.json";
+  if (manifest.includes("content: >")) process.exit(25);
   const expected = parse(manifest).output.filter(event => event.type === "create_pull_request");
-  const cachedReplay = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-  if (JSON.stringify(cachedReplay) !== JSON.stringify(expected)) process.exit(26);
-
-  const nodeProposal = expected.find(event => event.expect.data.dependencies[0].name === "node");
-  if (nodeProposal) {
-    const incidentalReplay = structuredClone(nodeProposal);
-    incidentalReplay.expect.data["pr-title"] = incidentalReplay.expect.data["pr-title"].replace("bump", "Bump");
-    incidentalReplay.expect.data["commit-message"] = "Bump node\\n\\nBumps node.";
-    incidentalReplay.expect.data["updated-dependency-files"][0].content =
-      incidentalReplay.expect.data["updated-dependency-files"][0].content.replace(/\\n/g, "\\n\\n");
-    const semantic = event => {
+  const actual = fs.existsSync(lookupResponse)
+    ? JSON.parse(fs.readFileSync(lookupResponse, "utf8"))
+    : structuredClone(expected);
+  const nodeProposal = actual.find(event => event.expect.data.dependencies[0].name === "node");
+  if (!fs.existsSync(lookupResponse) && nodeProposal) {
+    nodeProposal.expect.data["pr-title"] = nodeProposal.expect.data["pr-title"].replace("bump", "Bump");
+    nodeProposal.expect.data["commit-message"] = "Bump node\\n\\nBumps node.";
+    nodeProposal.expect.data["updated-dependency-files"][0].content =
+      nodeProposal.expect.data["updated-dependency-files"][0].content.replace(/\\n/g, "\\n\\n");
+  }
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    const semantic = events => events.map(event => {
       const copy = structuredClone(event);
       delete copy.expect.data["pr-title"];
       delete copy.expect.data["pr-body"];
@@ -51,11 +53,12 @@ if (command === "test") {
         file.content = file.content.split("\\n").map(line => line.trim()).filter(Boolean).join("\\n");
       }
       return copy;
-    };
-    if (JSON.stringify(incidentalReplay) === JSON.stringify(nodeProposal)) process.exit(27);
-    if (JSON.stringify(semantic(incidentalReplay)) !== JSON.stringify(semantic(nodeProposal))) process.exit(28);
-    console.log("compared differing equivalent replay proposal with recorded proposal");
+    });
+    if (JSON.stringify(semantic(actual)) !== JSON.stringify(semantic(expected))) process.exit(27);
+    console.error("replay source produced the equivalent incidental proposal mismatch");
+    process.exit(26);
   }
+  console.log("replay proposal source matched recorded proposal through shared cache");
   process.exit(0);
 }
 const input = fs.readFileSync(args[args.indexOf("-f") + 1], "utf8");
@@ -81,7 +84,9 @@ const events = names.map(name => ({ type: "create_pull_request", expect: { data:
 }}}));
 fs.writeFileSync(output, JSON.stringify({ input: { job: { "ignore-conditions": [] } }, output: events }));
 fs.mkdirSync(cache, { recursive: true });
-fs.writeFileSync(cache + "/recorded.json", JSON.stringify(events));
+if (${JSON.stringify(mode)} !== "unstable-replay-source") {
+  fs.writeFileSync(cache + "/lookup-response.json", JSON.stringify(events));
+}
 `;
     fs.writeFileSync(executable, source, { mode: 0o755 });
     return executable;
@@ -102,7 +107,16 @@ describe("Dependabot Docker selection smoke boundary", () => {
         expect(result.stdout).toContain("exact: official update --local completed");
         expect(result.stdout).toContain("exact: official test --local replay completed");
         expect(result.stdout).toContain('exact: verified proposal intents=["node"]');
-        expect(result.stdout).toContain("compared differing equivalent replay proposal with recorded proposal");
+        expect(result.stdout).toContain("replay proposal source matched recorded proposal through shared cache");
+    });
+
+    test("rejects the equivalent incidental mismatch when the replay lookup is not stabilized", () => {
+        const result = run("unstable-replay-source");
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("replay source produced the equivalent incidental proposal mismatch");
+        expect(result.stdout).toContain("exact: official update --local completed");
+        expect(result.stdout).not.toContain("exact: official test --local replay completed");
+        expect(result.stdout).not.toContain("exact: verified proposal intents");
     });
 
     test.each([
