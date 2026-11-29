@@ -111,8 +111,11 @@ class Unsupported(unittest.TestCase):
         self.assertTrue(m.microsoft_403_only(evidence))
         release=evidence.replace('/InRelease', '/Release')
         self.assertTrue(m.microsoft_403_only(release))
+        no_fetch=f'Err:7 {target}\n  403  Forbidden [IP: 127.0.0.1 443]\nE: The repository does not have a Release file.\n'
+        self.assertTrue(m.microsoft_403_only(no_fetch))
         self.assertFalse(m.microsoft_403_only(evidence.replace('403  Forbidden', '429  Too Many Requests')))
         self.assertFalse(m.microsoft_403_only(evidence + 'E: Failed to fetch https://archive.ubuntu.com/missing  404\n'))
+        self.assertFalse(m.microsoft_403_only(no_fetch + 'Err:8 https://archive.ubuntu.com/missing\n  404 Not Found\n'))
 
     def test_resolved_names_include_arch_qualified_transaction_packages(self):
         rows=['Inst lsof:amd64 (1 Ubuntu:26.04 [amd64])', 'Conf libc6 (2 Ubuntu:26.04 [amd64])']

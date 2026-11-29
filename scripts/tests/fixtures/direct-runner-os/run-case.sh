@@ -120,21 +120,26 @@ start_microsoft_refusal() {
   cat > /tmp/microsoft-403.py <<'PY'
 import http.server, pathlib, ssl, urllib.parse
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def empty_response(self, status):
+        self.send_response(status); self.send_header('Content-Length', '0')
+        self.send_header('Connection', 'close'); self.end_headers(); self.wfile.flush()
+        self.close_connection = True
     def do_GET(self):
         print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
         prefix = '/ubuntu/26.04/prod/dists/resolute/'
         path = urllib.parse.urlsplit(self.path).path
         if path == prefix + 'InRelease':
             print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
-            self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
+            self.empty_response(403); return
         if path == prefix + 'Release' and not self.headers.get('User-Agent', '').startswith('Python-urllib/'):
             print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
-            self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
+            self.empty_response(403); return
         relative = path.removeprefix(prefix)
         target = pathlib.Path('/tmp/microsoft-repo') / relative
         if not path.startswith(prefix) or not target.is_file():
             print('MICROSOFT_SOURCE_RESPONSE 404 ' + path, flush=True)
-            self.send_response(404); self.send_header('Content-Length', '0'); self.end_headers(); return
+            self.empty_response(404); return
         data = target.read_bytes()
         print('MICROSOFT_SOURCE_RESPONSE 200 ' + path, flush=True)
         self.send_response(200); self.send_header('Content-Length', str(len(data)))
