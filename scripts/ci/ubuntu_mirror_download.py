@@ -333,6 +333,8 @@ def package_providers(output):
             if separator and not line.startswith((' ', '\t')):
                 fields[field] = value.strip()
         package = fields.get('Package', '').split(':')[0]
+        if package:
+            providers.setdefault(package, set()).add(package)
         for provided in fields.get('Provides', '').split(','):
             name = re.sub(r'\s*\(.*', '', provided).strip().split(':')[0]
             if package and name:
@@ -349,10 +351,12 @@ def installed_package_providers():
         package, provided, status = line.split('\t', 2)
         if not status.startswith('ii'):
             continue
+        package = package.split(':')[0]
+        providers.setdefault(package, set()).add(package)
         for value in provided.split(','):
             name = re.sub(r'\s*\(.*', '', value).strip().split(':')[0]
             if name:
-                providers.setdefault(name, set()).add(package.split(':')[0])
+                providers.setdefault(name, set()).add(package)
     return providers
 
 
