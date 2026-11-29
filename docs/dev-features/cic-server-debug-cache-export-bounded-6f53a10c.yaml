@@ -13,3 +13,4 @@ changes:
   - Genuine build, load, native-module, Firebase, SQLite-binding, or SQL-engine failures remain blocking.
 tests:
   - scripts/tests/env-server-debug-cache-export-bounded-6f53a10c.spec.ts
+  - scripts/tests/env-server-debug-cache-evidence-6f53a10c.spec.ts

@@ -244,6 +244,7 @@ jobs:
           fi
 
       - name: Report incomplete server debug image cache export
+        id: debug-cache-diagnostic
         if: >-
           always() && steps.debug-build.outcome == 'success' &&
           steps.debug-cache-export.outcome == 'failure'
@@ -317,24 +318,42 @@ jobs:
           test "${{ matrix.scenario }}" != offline-smoke-failure
 
       - name: Verify controlled server debug-image outcome
-        if: always() && matrix.scenario != 'normal'
+        if: always()
         env:
           SCENARIO: ${{ matrix.scenario }}
           BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
           CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
+          DIAGNOSTIC_OUTCOME: ${{ steps.debug-cache-diagnostic.outcome }}
           NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
           OFFLINE_OUTCOME: ${{ steps.debug-offline-smoke.outcome }}
           NATIVE_IMAGE_ID: ${{ steps.debug-native-smoke.outputs.image-id }}
           OFFLINE_IMAGE_ID: ${{ steps.debug-offline-smoke.outputs.image-id }}
         run: |
+          mkdir -p job_logs
+          node -e '
+            const fs = require("fs");
+            const keys = ["SCENARIO", "BUILD_OUTCOME", "CACHE_OUTCOME", "DIAGNOSTIC_OUTCOME", "NATIVE_OUTCOME", "OFFLINE_OUTCOME", "NATIVE_IMAGE_ID", "OFFLINE_IMAGE_ID"];
+            const evidence = Object.fromEntries(keys.map((key) => [key.toLowerCase(), process.env[key] ?? ""]));
+            evidence.jobtimeoutminutes = 30;
+            fs.writeFileSync(`job_logs/server-debug-image-${process.env.SCENARIO}.json`, JSON.stringify(evidence) + "\n");
+          '
           case "$SCENARIO" in
+            normal)
+              test "$BUILD_OUTCOME" = success
+              test "$CACHE_OUTCOME" = success
+              test "$DIAGNOSTIC_OUTCOME" = skipped
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
             cache-error)
               test "$CACHE_OUTCOME" = failure
+              test "$DIAGNOSTIC_OUTCOME" = success
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
             cache-timeout)
               test "$CACHE_OUTCOME" = failure
+              test "$DIAGNOSTIC_OUTCOME" = success
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
@@ -356,3 +375,35 @@ jobs:
           esac
           test -n "$NATIVE_IMAGE_ID"
           test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"
+
+      - name: Upload server debug-image control evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-debug-image-control-${{ matrix.scenario }}
+          path: job_logs/server-debug-image-${{ matrix.scenario }}.json
+          if-no-files-found: error
+
+  verify-server-debug-image-controls:
+    name: Verify server debug-image control evidence
+    needs: server-debug-image
+    if: always() && inputs.debug-verification-scenario == 'suite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download server debug-image control evidence
+        uses: actions/download-artifact@v8
+        with:
+          pattern: server-debug-image-control-*
+          path: job_logs/server-debug-image-controls
+          merge-multiple: true
+
+      - name: Verify every server debug-image scenario crossed the job boundary
+        env:
+          MATRIX_RESULT: ${{ needs.server-debug-image.result }}
+        run: node scripts/ci/verify-server-debug-image-controls.mjs job_logs/server-debug-image-controls

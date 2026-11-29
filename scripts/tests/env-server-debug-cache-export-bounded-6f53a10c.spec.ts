@@ -12,6 +12,7 @@ import YAML from "yaml";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const workflow = YAML.parse(fs.readFileSync(path.join(root, ".github/workflows/ci-docker-build.yml"), "utf8"));
 const job = workflow.jobs["server-debug-image"];
+const evidenceJob = workflow.jobs["verify-server-debug-image-controls"];
 const steps = job.steps as Array<Record<string, any>>;
 const step = (name: string): Record<string, any> => {
     const found = steps.find((candidate) => candidate.name === name);
@@ -124,10 +125,14 @@ describe("server debug image cache export", () => {
         ]) {
             expect(verifyControl.run).toContain(`${scenario})`);
         }
-        expect(verifyControl.if).toContain("matrix.scenario != 'normal'");
+        expect(verifyControl.if).toBe("always()");
         expect(verifyControl.run).toContain('test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"');
         expect(verifyControl.run).toContain('test "$BUILD_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$NATIVE_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$OFFLINE_OUTCOME" = failure');
+        expect(evidenceJob.needs).toBe("server-debug-image");
+        expect(evidenceJob.if).toContain("inputs.debug-verification-scenario == 'suite'");
+        expect(evidenceJob.steps.at(-1).run).toContain("verify-server-debug-image-controls.mjs");
+        expect(evidenceJob.steps.at(-1).env.MATRIX_RESULT).toBe("${{ needs.server-debug-image.result }}");
     });
 });
