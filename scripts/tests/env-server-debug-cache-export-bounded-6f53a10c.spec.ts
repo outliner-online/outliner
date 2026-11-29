@@ -40,7 +40,7 @@ describe("server debug image cache export", () => {
         });
         expect(build.with.file).toContain("./server/Dockerfile.debug");
         expect(build.with.file).toContain("./server/controlled-missing.Dockerfile");
-        expect(build["continue-on-error"]).toBeUndefined();
+        expect(build["continue-on-error"]).toContain("matrix.scenario == 'build-failure'");
         expect(build.with["cache-to"]).toBeUndefined();
 
         expect(cacheExport).toMatchObject({
@@ -83,8 +83,8 @@ describe("server debug image cache export", () => {
             expect(smoke.run).toContain("yjs-ws-server:ci-debug");
             expect(smoke.run).not.toContain("pull");
         }
-        expect(nativeSmoke["continue-on-error"]).toBeUndefined();
-        expect(offlineSmoke["continue-on-error"]).toBeUndefined();
+        expect(nativeSmoke["continue-on-error"]).toContain("matrix.scenario == 'native-smoke-failure'");
+        expect(offlineSmoke["continue-on-error"]).toContain("matrix.scenario == 'offline-smoke-failure'");
         expect(nativeSmoke.run).toContain("better-sqlite3 binding OK");
         expect(nativeSmoke.run).toContain("firebase-admin/firestore binding OK");
         expect(offlineSmoke.run).toContain("--network none");
@@ -94,7 +94,19 @@ describe("server debug image cache export", () => {
     });
 
     test("controlled job-path scenarios assert every final gate and smoke image identity", () => {
-        expect(workflow.jobs["server-image"].if).toBe("inputs.debug-verification-scenario == 'normal'");
+        expect(workflow.on.workflow_call.inputs["debug-verification-scenario"].default).toBe("suite");
+        expect(workflow.jobs["server-image"].if).toContain("inputs.debug-verification-scenario == 'suite'");
+        expect(job.strategy["fail-fast"]).toBe(false);
+        for (const scenario of [
+            "normal",
+            "cache-error",
+            "cache-timeout",
+            "build-failure",
+            "native-smoke-failure",
+            "offline-smoke-failure",
+        ]) {
+            expect(job.strategy.matrix.scenario).toContain(`\"${scenario}\"`);
+        }
         expect(workflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
             "normal",
             "cache-error",
@@ -112,7 +124,7 @@ describe("server debug image cache export", () => {
         ]) {
             expect(verifyControl.run).toContain(`${scenario})`);
         }
-        expect(verifyControl.if).toContain("inputs.debug-verification-scenario != 'normal'");
+        expect(verifyControl.if).toContain("matrix.scenario != 'normal'");
         expect(verifyControl.run).toContain('test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"');
         expect(verifyControl.run).toContain('test "$BUILD_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$NATIVE_OUTCOME" = failure');

@@ -11,7 +11,7 @@ on:
       debug-verification-scenario:
         type: string
         required: false
-        default: normal
+        default: suite
   workflow_dispatch:
     inputs:
       debug-verification-scenario:
@@ -34,7 +34,7 @@ concurrency:
 jobs:
   server-image:
     name: Build server image
-    if: inputs.debug-verification-scenario == 'normal'
+    if: inputs.debug-verification-scenario == 'normal' || inputs.debug-verification-scenario == 'suite'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -160,9 +160,13 @@ jobs:
           exit 1
 
   server-debug-image:
-    name: Build server debug image
+    name: Build server debug image (${{ matrix.scenario }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-error","cache-timeout","build-failure","native-smoke-failure","offline-smoke-failure"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
     permissions:
       contents: read
 
@@ -173,14 +177,15 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
         with:
-          driver-opts: ${{ inputs.debug-verification-scenario == 'cache-timeout' && 'network=host' || '' }}
+          driver-opts: ${{ matrix.scenario == 'cache-timeout' && 'network=host' || '' }}
 
       - name: Build server debug image
         id: debug-build
         uses: docker/build-push-action@v7
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'build-failure' }}
         with:
           context: .
-          file: ${{ inputs.debug-verification-scenario == 'build-failure' && './server/controlled-missing.Dockerfile' || './server/Dockerfile.debug' }}
+          file: ${{ matrix.scenario == 'build-failure' && './server/controlled-missing.Dockerfile' || './server/Dockerfile.debug' }}
           push: false
           load: true
           tags: yjs-ws-server:ci-debug
@@ -190,7 +195,7 @@ jobs:
       # authoritative build/load above so a cache-service failure cannot skip
       # the checks of the image that this job just loaded.
       - name: Start controlled delayed cache endpoint
-        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario == 'cache-timeout'
+        if: steps.debug-build.outcome == 'success' && matrix.scenario == 'cache-timeout'
         run: |
           cat > "$RUNNER_TEMP/debug-cache-delay.py" <<'PY'
           import socket
@@ -229,10 +234,10 @@ jobs:
           load: false
           tags: yjs-ws-server:ci-debug-cache-export
           cache-from: type=gha,scope=server-debug-image
-          cache-to: ${{ inputs.debug-verification-scenario == 'cache-error' && 'type=controlled-invalid-cache' || inputs.debug-verification-scenario == 'cache-timeout' && 'type=registry,ref=127.0.0.1:5007/server-debug-cache:controlled,registry.insecure=true' || 'type=gha,mode=max,scope=server-debug-image' }}
+          cache-to: ${{ matrix.scenario == 'cache-error' && 'type=controlled-invalid-cache' || matrix.scenario == 'cache-timeout' && 'type=registry,ref=127.0.0.1:5007/server-debug-cache:controlled,registry.insecure=true' || 'type=gha,mode=max,scope=server-debug-image' }}
 
       - name: Stop controlled delayed cache endpoint
-        if: always() && inputs.debug-verification-scenario == 'cache-timeout'
+        if: always() && matrix.scenario == 'cache-timeout'
         run: |
           if test -f "$RUNNER_TEMP/debug-cache-delay.pid"; then
             kill "$(cat "$RUNNER_TEMP/debug-cache-delay.pid")" 2>/dev/null || true
@@ -250,6 +255,7 @@ jobs:
       - name: Verify native modules load in the built image
         id: debug-native-smoke
         if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'native-smoke-failure' }}
         run: |
           image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
           echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
@@ -295,11 +301,12 @@ jobs:
               throw new Error('Firestore version must be >=9.2.0 and <10.0.0');
             }
           "
-          test "${{ inputs.debug-verification-scenario }}" != native-smoke-failure
+          test "${{ matrix.scenario }}" != native-smoke-failure
 
       - name: Verify both SQLite bindings and SQL engines in the debug image
         id: debug-offline-smoke
         if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'offline-smoke-failure' }}
         run: |
           image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
           echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
@@ -307,12 +314,12 @@ jobs:
           docker run --rm --network none --workdir /usr/src/app \
             --mount "type=bind,src=$PWD/scripts/ci/node26-committed-image-smoke.mjs,dst=/tmp/node26-data-smoke.mjs,readonly" \
             yjs-ws-server:ci-debug node /tmp/node26-data-smoke.mjs
-          test "${{ inputs.debug-verification-scenario }}" != offline-smoke-failure
+          test "${{ matrix.scenario }}" != offline-smoke-failure
 
       - name: Verify controlled server debug-image outcome
-        if: always() && inputs.debug-verification-scenario != 'normal'
+        if: always() && matrix.scenario != 'normal'
         env:
-          SCENARIO: ${{ inputs.debug-verification-scenario }}
+          SCENARIO: ${{ matrix.scenario }}
           BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
           CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
           NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
