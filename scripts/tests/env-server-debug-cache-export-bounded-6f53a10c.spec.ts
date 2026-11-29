@@ -69,6 +69,7 @@ describe("server debug image cache export", () => {
         expect(cacheExport["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]);
         expect(delayedEndpoint.if).toContain("cache-timeout");
         expect(delayedEndpoint.run).toContain('listener.bind(("127.0.0.1", 5007))');
+        expect(delayedEndpoint.run).toContain("RUNNER_TRACKING_ID= nohup python3");
         expect(stopDelayedEndpoint.if).toContain("cache-timeout");
         expect(stopDelayedEndpoint.run).toContain("debug-cache-delay.pid");
         expect(diagnostic.if).toContain("steps.debug-cache-export.outcome == 'failure'");

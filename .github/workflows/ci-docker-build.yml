@@ -192,7 +192,7 @@ jobs:
       - name: Start controlled delayed cache endpoint
         if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario == 'cache-timeout'
         run: |
-          python3 - <<'PY' &
+          cat > "$RUNNER_TEMP/debug-cache-delay.py" <<'PY'
           import socket
 
           listener = socket.socket()
@@ -204,6 +204,8 @@ jobs:
               connection, _ = listener.accept()
               connections.append(connection)
           PY
+          RUNNER_TRACKING_ID= nohup python3 "$RUNNER_TEMP/debug-cache-delay.py" \
+            </dev/null >"$RUNNER_TEMP/debug-cache-delay.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/debug-cache-delay.pid"
           for attempt in $(seq 1 20); do
             if (echo > /dev/tcp/127.0.0.1/5007) 2>/dev/null; then
