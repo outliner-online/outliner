@@ -87,8 +87,9 @@ write_microsoft_catalog() {
     printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   elif [ "$supplies_required" = 3 ]; then
     provider=$(python3 - <<'PY'
-import importlib.util, pathlib, subprocess
+import importlib.util, pathlib, subprocess, sys
 path = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location('mirror', path)
 mirror = importlib.util.module_from_spec(spec); spec.loader.exec_module(mirror)
 packages = mirror.required('firefox')
