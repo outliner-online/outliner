@@ -80,6 +80,28 @@ write_microsoft_catalog() {
     printf 'Package: lsof\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   elif [ "$supplies_required" = 2 ]; then
     printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  elif [ "$supplies_required" = 3 ]; then
+    provider=$(python3 - <<'PY'
+import importlib.util, pathlib, subprocess
+path = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')
+spec = importlib.util.spec_from_file_location('mirror', path)
+mirror = importlib.util.module_from_spec(spec); spec.loader.exec_module(mirror)
+packages = mirror.required('firefox')
+depends = subprocess.check_output([
+    'apt-cache', 'depends', '--recurse', '--no-recommends', '--no-suggests',
+    '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
+], text=True)
+virtuals = {line.split('<', 1)[1].split('>', 1)[0] for line in depends.splitlines()
+            if 'Depends: <' in line}
+providers = mirror.installed_package_providers()
+choices = sorted((virtual, concrete) for virtual in virtuals
+                 for concrete in providers.get(virtual, ()))
+if not choices:
+    raise SystemExit('fixture requires an installed concrete virtual provider')
+print(choices[0][1])
+PY
+)
+    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
   else
     printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   fi
@@ -187,9 +209,10 @@ case "$1" in
     ;;
   microsoft-unproven-403)
     warm_observed_control
-    # libc6 is an already-installed transitive dependency of lsof, so it is
-    # absent from the simulated Inst rows but must remain part of the proof.
-    start_microsoft_refusal 2
+    # Advertise an installed concrete provider of a virtual dependency in the
+    # required closure. It is absent from simulated Inst rows but must still
+    # keep source independence unproven.
+    start_microsoft_refusal 3
     write_observed_layout
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?

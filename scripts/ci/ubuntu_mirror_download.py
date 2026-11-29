@@ -211,8 +211,9 @@ def has_unrelated_microsoft_source(etc):
 
 def microsoft_403_only(text):
     base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
-    failures = re.findall(r'(?m)^E: Failed to fetch (\S+)', text)
-    error_lines = re.findall(r'(?m)^Err:\d+\s+(.+)$', text)
+    lines = text.splitlines()
+    failure_lines = [line for line in lines if line.startswith('E: Failed to fetch ')]
+    error_indexes = [index for index, line in enumerate(lines) if re.match(r'^Err:\d+\s+', line)]
     # APT may fall back from a refused InRelease request to Release before it
     # emits either a Failed-to-fetch line or the newer "does not have a
     # Release file" diagnostic. Both paths name the same exact signed-index
@@ -220,11 +221,19 @@ def microsoft_403_only(text):
     allowed = {base + 'InRelease', base + 'Release'}
     repository_error = re.compile(
         r'https://packages\.microsoft\.com/ubuntu/26\.04/prod resolute (?:InRelease|Release)$')
-    errors_are_exact = len(error_lines) == 1 and (
-        error_lines[0] in allowed or repository_error.fullmatch(error_lines[0]) is not None)
-    failure_is_exact = len(failures) == 1 and failures[0] in allowed
-    return (failure_is_exact or (not failures and errors_are_exact)) and re.search(
-        r'(?m)^\s*403\s+Forbidden(?:\s|\[)', text) is not None
+    errors_are_exact = bool(error_indexes)
+    for index in error_indexes:
+        error = re.sub(r'^Err:\d+\s+', '', lines[index])
+        status = lines[index + 1] if index + 1 < len(lines) else ''
+        if ((error not in allowed and repository_error.fullmatch(error) is None)
+                or re.match(r'^\s*403\s+Forbidden(?:\s|\[|$)', status) is None):
+            errors_are_exact = False
+            break
+    failure_is_exact = len(failure_lines) == 1 and any(
+        failure_lines[0].startswith('E: Failed to fetch ' + target + ' ') for target in allowed)
+    if failure_is_exact and re.search(r'\s403\s+Forbidden(?:\s|\[|$)', failure_lines[0]) is None:
+        failure_is_exact = False
+    return errors_are_exact and (failure_is_exact or not failure_lines)
 
 
 def validate_release_current(release, now=None):
@@ -315,16 +324,64 @@ def resolved_package_names(transaction_rows):
     return names
 
 
-def dependency_closure_names(options, packages):
+def package_providers(output):
+    providers = {}
+    for paragraph in output.split('\n\n'):
+        fields = {}
+        for line in paragraph.splitlines():
+            field, separator, value = line.partition(':')
+            if separator and not line.startswith((' ', '\t')):
+                fields[field] = value.strip()
+        package = fields.get('Package', '').split(':')[0]
+        for provided in fields.get('Provides', '').split(','):
+            name = re.sub(r'\s*\(.*', '', provided).strip().split(':')[0]
+            if package and name:
+                providers.setdefault(name, set()).add(package)
+    return providers
+
+
+def installed_package_providers():
+    output = subprocess.check_output([
+        'dpkg-query', '-W', '-f=${binary:Package}\t${Provides}\t${db:Status-Abbrev}\n',
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=10)
+    providers = {}
+    for line in output.splitlines():
+        package, provided, status = line.split('\t', 2)
+        if not status.startswith('ii'):
+            continue
+        for value in provided.split(','):
+            name = re.sub(r'\s*\(.*', '', value).strip().split(':')[0]
+            if name:
+                providers.setdefault(name, set()).add(package.split(':')[0])
+    return providers
+
+
+def dependency_closure_names(options, packages, transaction_rows=()):
     output = subprocess.check_output([
         'apt-cache', *options, 'depends', '--recurse', '--no-recommends', '--no-suggests',
         '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
     ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
-    names = set(packages)
+    transaction_names = resolved_package_names(transaction_rows)
+    names = set(packages) | transaction_names
+    virtuals = set()
     for line in output.splitlines():
         match = re.match(r'^\s*\|?(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
         if match:
             names.add(match.group(1))
+            if '<' in line:
+                virtuals.add(match.group(1))
+    providers = installed_package_providers()
+    if transaction_names:
+        candidate_output = subprocess.check_output([
+            'apt-cache', *options, 'show', '--no-all-versions', *sorted(transaction_names),
+        ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
+        for virtual, concrete in package_providers(candidate_output).items():
+            providers.setdefault(virtual, set()).update(concrete)
+    for virtual in virtuals:
+        concrete = providers.get(virtual)
+        if not concrete:
+            raise ValueError('ambiguous-virtual-dependency')
+        names.update(concrete)
     return names
 
 
@@ -586,7 +643,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             catalog = microsoft_catalog_packages(directory, participating_architectures())
             def resolve_without_microsoft(options, required_packages):
                 rows = transaction(options, required_packages)
-                overlap = dependency_closure_names(options, required_packages) & catalog
+                overlap = dependency_closure_names(options, required_packages, rows) & catalog
                 if overlap:
                     print('APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap', flush=True)
                     raise ValueError('microsoft-source-required')

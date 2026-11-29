@@ -71,9 +71,18 @@ class MicrosoftCatalog(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'microsoft-catalog-not-current'):
                     m.validate_release_current(release,self.now)
     def test_dependency_closure_includes_already_satisfied_dependencies(self):
-        output='''lsof\n  Depends: libc6\n |Depends: libtirpc3\n  Depends: <virtual-abi>\n'''
-        with patch.object(m.subprocess,'check_output',return_value=output):
-            self.assertEqual(m.dependency_closure_names([],['lsof']),{'lsof','libc6','libtirpc3','virtual-abi'})
+        dependencies='''lsof\n  Depends: libc6\n |Depends: libtirpc3\n  Depends: <virtual-abi>\n'''
+        installed='installed-provider\tvirtual-abi\tii \n'
+        transaction=['Inst selected-provider (1 Ubuntu:26.04 [amd64])']
+        selected='Package: selected-provider\nProvides: selected-virtual\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['lsof'],transaction),
+                             {'lsof','libc6','libtirpc3','virtual-abi','installed-provider','selected-provider'})
+
+    def test_unresolved_virtual_dependency_fails_closed(self):
+        with patch.object(m.subprocess,'check_output',side_effect=['Depends: <unknown-abi>\n','']):
+            with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
+                m.dependency_closure_names([],['required'])
 
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):
@@ -116,6 +125,9 @@ class Unsupported(unittest.TestCase):
         self.assertFalse(m.microsoft_403_only(evidence.replace('403  Forbidden', '429  Too Many Requests')))
         self.assertFalse(m.microsoft_403_only(evidence + 'E: Failed to fetch https://archive.ubuntu.com/missing  404\n'))
         self.assertFalse(m.microsoft_403_only(no_fetch + 'Err:8 https://archive.ubuntu.com/missing\n  404 Not Found\n'))
+        mixed=('Err:5 https://archive.ubuntu.com/ubuntu resolute InRelease\n  403 Forbidden\n' +
+               evidence.replace('403  Forbidden\n','503  Service Unavailable\n'))
+        self.assertFalse(m.microsoft_403_only(mixed))
 
     def test_resolved_names_include_arch_qualified_transaction_packages(self):
         rows=['Inst lsof:amd64 (1 Ubuntu:26.04 [amd64])', 'Conf libc6 (2 Ubuntu:26.04 [amd64])']
