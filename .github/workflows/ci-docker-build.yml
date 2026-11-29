@@ -1,4 +1,5 @@
 name: Docker Build
+run-name: ${{ inputs.verification-token && format('Docker Build gate {0}', inputs.verification-token) || 'Docker Build' }}
 
 # The "Build and Push Server Container" workflow (build-server.yml) only runs on
 # pushes to main, so a Dockerfile- or dependency-level breakage was invisible
@@ -12,6 +13,10 @@ on:
         type: string
         required: false
         default: suite
+      verification-token:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       debug-verification-scenario:
@@ -26,9 +31,14 @@ on:
           - build-failure
           - native-smoke-failure
           - offline-smoke-failure
+      verification-token:
+        description: Correlation token used by the negative-gate verifier
+        type: string
+        required: false
+        default: ""
 
 concurrency:
-  group: docker-build-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  group: docker-build-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -166,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-error","cache-timeout","build-failure","native-smoke-failure","offline-smoke-failure"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
+        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-error","cache-timeout"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
     permissions:
       contents: read
 
@@ -411,3 +421,24 @@ jobs:
         env:
           MATRIX_RESULT: ${{ needs.server-debug-image.result }}
         run: node scripts/ci/verify-server-debug-image-controls.mjs job_logs/server-debug-image-controls
+
+  verify-server-debug-image-negative-gates:
+    name: Verify server debug-image failures remain blocking
+    if: inputs.debug-verification-scenario == 'suite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Dispatch and observe unmasked failure gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PARENT_RUN_ID: ${{ github.run_id }}
+        run: node scripts/ci/verify-server-debug-image-negative-gates.mjs

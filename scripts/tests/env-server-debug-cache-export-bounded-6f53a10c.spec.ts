@@ -13,6 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const workflow = YAML.parse(fs.readFileSync(path.join(root, ".github/workflows/ci-docker-build.yml"), "utf8"));
 const job = workflow.jobs["server-debug-image"];
 const evidenceJob = workflow.jobs["verify-server-debug-image-controls"];
+const negativeGateJob = workflow.jobs["verify-server-debug-image-negative-gates"];
 const steps = job.steps as Array<Record<string, any>>;
 const step = (name: string): Record<string, any> => {
     const found = steps.find((candidate) => candidate.name === name);
@@ -98,15 +99,11 @@ describe("server debug image cache export", () => {
         expect(workflow.on.workflow_call.inputs["debug-verification-scenario"].default).toBe("suite");
         expect(workflow.jobs["server-image"].if).toContain("inputs.debug-verification-scenario == 'suite'");
         expect(job.strategy["fail-fast"]).toBe(false);
-        for (const scenario of [
-            "normal",
-            "cache-error",
-            "cache-timeout",
-            "build-failure",
-            "native-smoke-failure",
-            "offline-smoke-failure",
-        ]) {
+        for (const scenario of ["normal", "cache-error", "cache-timeout"]) {
             expect(job.strategy.matrix.scenario).toContain(`\"${scenario}\"`);
+        }
+        for (const scenario of ["build-failure", "native-smoke-failure", "offline-smoke-failure"]) {
+            expect(job.strategy.matrix.scenario).not.toContain(`\"${scenario}\"`);
         }
         expect(workflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
             "normal",
@@ -137,5 +134,13 @@ describe("server debug image cache export", () => {
         expect(evidenceJob.if).toContain("inputs.debug-verification-scenario == 'suite'");
         expect(evidenceJob.steps.at(-1).run).toContain("verify-server-debug-image-controls.mjs");
         expect(evidenceJob.steps.at(-1).env.MATRIX_RESULT).toBe("${{ needs.server-debug-image.result }}");
+        expect(negativeGateJob.if).toContain("inputs.debug-verification-scenario == 'suite'");
+        expect(negativeGateJob.permissions.actions).toBe("write");
+        expect(negativeGateJob.steps.at(-1).run).toContain("verify-server-debug-image-negative-gates.mjs");
+        expect(negativeGateJob.steps.at(-1).env).toMatchObject({
+            HEAD_REF: "${{ github.event.pull_request.head.ref || github.ref_name }}",
+            HEAD_SHA: "${{ github.event.pull_request.head.sha || github.sha }}",
+            PARENT_RUN_ID: "${{ github.run_id }}",
+        });
     });
 });

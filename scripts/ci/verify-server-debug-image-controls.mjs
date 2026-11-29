@@ -11,9 +11,6 @@ const expected = new Set([
     "normal",
     "cache-error",
     "cache-timeout",
-    "build-failure",
-    "native-smoke-failure",
-    "offline-smoke-failure",
 ]);
 const evidence = new Map();
 for (const file of readdirSync(evidenceDirectory).filter((candidate) => candidate.endsWith(".json"))) {
@@ -40,15 +37,7 @@ if (!normalCacheOutcomeIsValid) {
 for (const scenario of ["cache-error", "cache-timeout"]) {
     assertOutcomes(scenario, { cache_outcome: "failure", diagnostic_outcome: "success" });
 }
-assertOutcomes("build-failure", {
-    build_outcome: "failure",
-    native_outcome: "skipped",
-    offline_outcome: "skipped",
-});
-assertOutcomes("native-smoke-failure", { native_outcome: "failure", offline_outcome: "success" });
-assertOutcomes("offline-smoke-failure", { native_outcome: "success", offline_outcome: "failure" });
-
-for (const scenario of ["normal", "cache-error", "cache-timeout", "native-smoke-failure", "offline-smoke-failure"]) {
+for (const scenario of ["normal", "cache-error", "cache-timeout"]) {
     const value = evidence.get(scenario);
     if (!value.native_image_id || value.native_image_id !== value.offline_image_id) {
         throw new Error(`${scenario}: smoke steps did not report the same non-empty image identity`);

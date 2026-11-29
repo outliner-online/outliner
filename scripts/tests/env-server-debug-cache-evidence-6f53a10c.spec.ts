@@ -31,15 +31,6 @@ test("aggregates executed debug-image scenario outcomes and rejects missing prod
             native_outcome: "success",
             offline_outcome: "success",
         },
-        "build-failure": {
-            build_outcome: "failure",
-            native_outcome: "skipped",
-            offline_outcome: "skipped",
-            native_image_id: "",
-            offline_image_id: "",
-        },
-        "native-smoke-failure": { native_outcome: "failure", offline_outcome: "success" },
-        "offline-smoke-failure": { native_outcome: "success", offline_outcome: "failure" },
     };
     for (const [scenario, value] of Object.entries(scenarios)) {
         fs.writeFileSync(path.join(directory, `${scenario}.json`), JSON.stringify({ ...common, scenario, ...value }));
