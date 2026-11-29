@@ -70,19 +70,38 @@ class StartupWorkflowTest(unittest.TestCase):
                 self.assertEqual((root / 'launched').exists(), expected == 0)
                 self.assertEqual((root / 'ready').exists(), not expired and mode not in ('pre', 'failure'))
                 self.assertEqual(marker.exists(), expected == 0)
-                self.assertLess(elapsed, 3.5)
+                # The subprocess timeout is the outer harness fail-safe. Compare its
+                # scheduling/finalization overhead with supervisor evidence instead
+                # of treating all wall time as proof that the startup budget renewed.
+                outside_supervisor = elapsed - record['elapsed_seconds']
+                self.assertGreater(outside_supervisor, -.1)
+                self.assertLess(outside_supervisor, 7.5,
+                                f'outer harness stalled after supervisor: {record}')
                 if not expired:
                     self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
                 if mode in ('pre', 'post', 'late') and not expired:
-                    self.assertGreater(elapsed, 1.9)
-                    self.assertLess(elapsed, 2.7)
+                    self.assertGreater(record['cleanup_started_seconds'], 1.9)
+                    self.assertLess(record['cleanup_started_seconds'], 2.25)
+                    self.assertLess(record['cleanup_finished_seconds'], 2.7)
                     self.assertLessEqual(record['budget_seconds'], 2)
                     self.assertEqual(record['phase'], 'pre_readiness' if mode == 'pre' else 'post_readiness')
                 if mode == 'recover':
-                    self.assertGreater(elapsed, .7)
-                    self.assertLess(elapsed, 2)
+                    self.assertGreater(record['elapsed_seconds'], .7)
+                    self.assertLess(record['elapsed_seconds'], 2)
+                intervals = record.get('attempt_intervals', [])
+                if not expired:
+                    self.assertEqual([entry['attempt'] for entry in intervals],
+                                     [1, 2] if mode in ('recover', 'late', 'failure') else [1])
+                    self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
+                                        for entry in intervals))
+                if mode == 'late':
+                    first, second = intervals
+                    self.assertLess(first['ended_seconds'], 1.2)
+                    self.assertLess(second['ended_seconds'], 2.7)
+                    self.assertLess(second['ended_seconds'] - second['started_seconds'], 1.6)
+                    self.assertEqual(second['last_phase'], 'post_readiness')
                 if expected:
                     self.assertEqual(record.get('remaining_processes', []), [])
                 # Run the shipped always() evidence check even after failure.

@@ -125,6 +125,35 @@ def main():
     phase = 'initializing'
     deadline = None
     exit_code = 125
+    startup_attempts = []
+    observed_progress = None
+
+    def observe_startup_progress(now=None):
+        """Record supervisor-observed attempt bounds without trusting child timestamps."""
+        nonlocal observed_progress
+        if not structured:
+            return
+        try:
+            progress = json.loads(Path(args.startup_progress).read_text())
+            phase_value = progress.get('phase')
+            attempt_value = progress.get('attempt')
+            if (phase_value not in ('pre_readiness', 'readiness', 'post_readiness', 'completion')
+                    or type(attempt_value) is not int or attempt_value not in (1, 2)):
+                return
+        except (OSError, ValueError, AttributeError):
+            return
+        current = (attempt_value, phase_value)
+        if current == observed_progress:
+            return
+        elapsed = round((now or time.monotonic()) - supervisor_started, 3)
+        if not startup_attempts or startup_attempts[-1]['attempt'] != attempt_value:
+            if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
+                startup_attempts[-1]['ended_seconds'] = elapsed
+            startup_attempts.append({'attempt': attempt_value, 'started_seconds': elapsed,
+                                     'last_phase': phase_value})
+        else:
+            startup_attempts[-1]['last_phase'] = phase_value
+        observed_progress = current
 
     def handle_signal(signum, _frame):
         received = time.monotonic()
@@ -150,13 +179,10 @@ def main():
             # Startup stdout, process names and exception text are untrusted.
             # Retain only fields whose types and value domains we control.
             record['elapsed_seconds'] = round(time.monotonic() - supervisor_started, 3)
-            try:
-                progress = json.loads(Path(args.startup_progress).read_text())
-                if (progress.get('phase') in ('pre_readiness', 'readiness', 'post_readiness', 'completion')
-                        and type(progress.get('attempt')) is int and progress['attempt'] in (1, 2)):
-                    record.update(phase=progress['phase'], attempt=progress['attempt'])
-            except (OSError, ValueError, AttributeError):
-                pass
+            observe_startup_progress()
+            if observed_progress:
+                record.update(attempt=observed_progress[0], phase=observed_progress[1],
+                              attempt_intervals=startup_attempts)
             for field in ('process_snapshot', 'remaining_processes', 'retained_service_processes'):
                 if field in record:
                     record[field] = [{key: row[key] for key in ('pid', 'ppid', 'state')} for row in record[field]]
@@ -170,6 +196,7 @@ def main():
                 'updated_at', 'exit_code', 'reason', 'pid', 'budget_seconds',
                 'startup_completed', 'retained_service_processes', 'remaining_processes',
                 'process_snapshot', 'cleanup_error', 'error',
+                'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds',
             }
             for key in record.keys() - allowed:
                 del record[key]
@@ -328,6 +355,7 @@ def main():
                             pass
                 rows = descendants()
                 now = time.monotonic()
+                observe_startup_progress(now)
                 emit_signals(rows)
                 if now >= next_heartbeat:
                     diagnostic_event('heartbeat', rows)
@@ -379,7 +407,8 @@ def main():
                         kill_at = now + args.grace_seconds
                         cleanup_deadline = kill_at + 2
                         phase = 'cleanup'
-                        save(status=stopping, process_snapshot=rows)
+                        save(status=stopping, process_snapshot=rows,
+                             cleanup_started_seconds=round(now - supervisor_started, 3))
                 if stopping:
                     if interrupted[0]:
                         # The runner grants 7.5s after SIGINT. Share one absolute
@@ -451,7 +480,8 @@ def main():
                 save(status='cleanup_failed', exit_code=125, remaining_processes=remaining)
                 exit_code = 125
             else:
-                save(remaining_processes=[])
+                save(remaining_processes=[],
+                     cleanup_finished_seconds=round(time.monotonic() - supervisor_started, 3))
         # Descendants are now settled. A later cancellation during final file
         # or logger flushing must terminate natively instead of being swallowed
         # after Python has already computed a successful return value.
@@ -462,6 +492,9 @@ def main():
             record.update(status='interrupted', exit_code=exit_code)
         try:
             phase = 'finished'
+            if startup_attempts and 'ended_seconds' not in startup_attempts[-1]:
+                startup_attempts[-1]['ended_seconds'] = round(
+                    time.monotonic() - supervisor_started, 3)
             emit_signals(descendants() if child is not None else [])
             diagnostic_event('finished', descendants() if child is not None else [])
             save()

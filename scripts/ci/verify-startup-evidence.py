@@ -17,6 +17,7 @@ FIELDS = {'status', 'command_started', 'child_exit_code', 'console_dropped_bytes
           'updated_at', 'exit_code', 'reason', 'pid', 'budget_seconds',
           'startup_completed', 'retained_service_processes', 'remaining_processes',
           'process_snapshot', 'cleanup_error', 'error'}
+FIELDS.update({'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds'})
 
 
 def valid_record(value):
@@ -33,6 +34,31 @@ def valid_record(value):
         number = value.get(field)
         if type(number) not in (int, float) or not math.isfinite(number) or number < 0:
             return False
+    for field in ('cleanup_started_seconds', 'cleanup_finished_seconds'):
+        if field in value and (type(value[field]) not in (int, float)
+                               or not math.isfinite(value[field]) or value[field] < 0):
+            return False
+    if ('cleanup_finished_seconds' in value
+            and value['cleanup_finished_seconds'] < value.get('cleanup_started_seconds', 0)):
+        return False
+    if 'attempt_intervals' in value:
+        intervals = value['attempt_intervals']
+        if not isinstance(intervals, list) or len(intervals) not in (1, 2):
+            return False
+        previous_end = 0
+        for index, interval in enumerate(intervals, 1):
+            if (not isinstance(interval, dict)
+                    or set(interval) - {'attempt', 'started_seconds', 'ended_seconds', 'last_phase'}
+                    or interval.get('attempt') != index
+                    or interval.get('last_phase') not in {'pre_readiness', 'readiness', 'post_readiness', 'completion'}):
+                return False
+            for field in ('started_seconds', 'ended_seconds'):
+                number = interval.get(field)
+                if type(number) not in (int, float) or not math.isfinite(number) or number < 0:
+                    return False
+            if interval['started_seconds'] < previous_end or interval['ended_seconds'] < interval['started_seconds']:
+                return False
+            previous_end = interval['ended_seconds']
     for field in ('pid', 'console_dropped_bytes', 'child_exit_code'):
         if value.get(field) is not None and type(value[field]) is not int:
             return False
