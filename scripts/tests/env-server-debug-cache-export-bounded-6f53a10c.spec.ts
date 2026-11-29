@@ -95,6 +95,7 @@ describe("server debug image cache export", () => {
     });
 
     test("controlled job-path scenarios assert every final gate and smoke image identity", () => {
+        expect(workflow.jobs["server-image"].if).toBe("inputs.debug-verification-scenario == 'normal'");
         expect(workflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
             "normal",
             "cache-error",

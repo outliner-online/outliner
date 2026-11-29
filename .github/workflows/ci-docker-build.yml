@@ -34,6 +34,7 @@ concurrency:
 jobs:
   server-image:
     name: Build server image
+    if: inputs.debug-verification-scenario == 'normal'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
