@@ -72,18 +72,9 @@ start_first_mirror() {
   grep -q OBSERVED_FIRST_MIRROR_LISTENING /tmp/first-mirror.log
 }
 
-start_microsoft_refusal() {
+write_microsoft_catalog() {
   local supplies_required=${1:-0}
   local stale_catalog=${2:-0}
-  echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
-  echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
-  # Serve a real TLS response with the fixture's trusted certificate.  APT
-  # performs normal certificate verification before observing the controlled
-  # HTTP outcome.
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
-    -subj /CN=packages.microsoft.com -addext 'subjectAltName=DNS:packages.microsoft.com' \
-    -keyout /tmp/microsoft.key -out /usr/local/share/ca-certificates/microsoft-fixture.crt >/dev/null 2>&1
-  update-ca-certificates >/dev/null
   mkdir -p /tmp/microsoft-repo/main/binary-amd64
   if [ "$supplies_required" = 1 ]; then
     printf 'Package: lsof\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
@@ -103,10 +94,27 @@ start_microsoft_refusal() {
   printf 'Suite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
     "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
-  mkdir -m 700 "$GNUPGHOME"
-  gpg --batch --passphrase '' --quick-generate-key 'Microsoft fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+  if [ ! -d "$GNUPGHOME" ]; then
+    mkdir -m 700 "$GNUPGHOME"
+    gpg --batch --passphrase '' --quick-generate-key 'Microsoft fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+  fi
   gpg --batch --yes --output /tmp/microsoft-repo/Release.gpg --detach-sign /tmp/microsoft-repo/Release
   gpg --batch --yes --output /usr/share/keyrings/microsoft-prod.gpg --export
+}
+
+start_microsoft_refusal() {
+  local supplies_required=${1:-0}
+  local stale_catalog=${2:-0}
+  echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
+  echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  # Serve a real TLS response with the fixture's trusted certificate.  APT
+  # performs normal certificate verification before observing the controlled
+  # HTTP outcome.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=packages.microsoft.com -addext 'subjectAltName=DNS:packages.microsoft.com' \
+    -keyout /tmp/microsoft.key -out /usr/local/share/ca-certificates/microsoft-fixture.crt >/dev/null 2>&1
+  update-ca-certificates >/dev/null
+  write_microsoft_catalog "$supplies_required" "$stale_catalog"
   cat > /tmp/microsoft-403.py <<'PY'
 import http.server, pathlib, ssl, urllib.parse
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -183,12 +191,8 @@ case "$1" in
     if grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log; then
       echo 'unproven source reached readiness' >&2; exit 1
     fi
-    echo MICROSOFT_UNPROVEN_403_REJECTED
-    ;;
-  microsoft-stale-403)
-    warm_observed_control
-    start_microsoft_refusal 0 1
-    write_observed_layout
+    write_microsoft_catalog 0 1
+    : > /tmp/microsoft-source.log
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
     test "$status" -ne 0
@@ -201,6 +205,7 @@ case "$1" in
       echo 'stale catalog reached readiness' >&2; exit 1
     fi
     echo MICROSOFT_STALE_403_REJECTED
+    echo MICROSOFT_UNPROVEN_403_REJECTED
     ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
