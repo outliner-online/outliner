@@ -84,6 +84,13 @@ class MicrosoftCatalog(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
                 m.dependency_closure_names([],['required'])
 
+    def test_unselected_virtual_alternative_does_not_make_closure_ambiguous(self):
+        dependencies='''required\n |Depends: <unselected-virtual>\n  Depends: selected-package\n'''
+        installed='selected-package\t\tii \n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed]):
+            self.assertEqual(m.dependency_closure_names([],['required']),
+                             {'required','unselected-virtual','selected-package'})
+
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):
         with tempfile.TemporaryDirectory() as d:

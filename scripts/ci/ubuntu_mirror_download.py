@@ -369,11 +369,15 @@ def dependency_closure_names(options, packages, transaction_rows=()):
     names = set(packages) | transaction_names
     virtuals = set()
     for line in output.splitlines():
-        match = re.match(r'^\s*\|?(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
+        match = re.match(r'^\s*(\|?)(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
         if match:
-            names.add(match.group(1))
-            if '<' in line:
-                virtuals.add(match.group(1))
+            name = match.group(2)
+            names.add(name)
+            # APT prefixes every unselected branch of an alternative group
+            # with "|".  It is not part of the selected dependency closure,
+            # so it must not make an otherwise concrete selection ambiguous.
+            if '<' in line and not match.group(1):
+                virtuals.add(name)
     providers = installed_package_providers()
     if transaction_names:
         candidate_output = subprocess.check_output([
