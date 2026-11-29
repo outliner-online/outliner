@@ -52,6 +52,44 @@ function proposalNames(smoke) {
         .sort();
 }
 
+function dockerImages(content) {
+    return [...content.matchAll(/^FROM\s+(\S+)/gm)].map(match => match[1]);
+}
+
+function verifyProposal(variant, recorded) {
+    const proposals = (recorded.output ?? []).filter(output => output.type === "create_pull_request");
+    const names = proposalNames(recorded);
+    if (JSON.stringify(names) !== JSON.stringify(variant.wanted)) {
+        throw new Error(`${variant.name}: expected ${variant.wanted}, received ${names}`);
+    }
+
+    const originalImages = dockerImages(fs.readFileSync(path.join(fixture, "Dockerfile"), "utf8"));
+    const originalPlaywright = originalImages.find(image => image.startsWith("mcr.microsoft.com/playwright:"));
+    const originalNode = originalImages.find(image => image.startsWith("node:"));
+    for (const proposal of proposals) {
+        const files = proposal.expect.data["updated-dependency-files"] ?? [];
+        if (files.length !== 1 || files[0].name !== "Dockerfile" || files[0].operation !== "update") {
+            throw new Error(`${variant.name}: proposal did not contain exactly one Dockerfile update`);
+        }
+        const images = dockerImages(files[0].content);
+        const playwright = images.find(image => image.startsWith("mcr.microsoft.com/playwright:"));
+        const node = images.find(image => image.startsWith("node:"));
+        const dependencyNames = proposal.expect.data.dependencies.map(dependency => dependency.name);
+        if (dependencyNames.includes("node") && playwright !== originalPlaywright) {
+            throw new Error(
+                `${variant.name}: Node proposal changed Playwright from ${originalPlaywright} to ${playwright}`,
+            );
+        }
+        if (dependencyNames.includes("node") && node === originalNode) {
+            throw new Error(`${variant.name}: Node proposal did not change ${originalNode}`);
+        }
+        if (dependencyNames.includes("playwright") && (playwright === originalPlaywright || node !== originalNode)) {
+            throw new Error(`${variant.name}: Playwright proposal did not exclusively update ${originalPlaywright}`);
+        }
+    }
+    return names;
+}
+
 for (const variant of variants) {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), `dependabot-docker-${variant.name}-`));
     const inputPath = path.join(temp, "input.yml");
@@ -70,27 +108,41 @@ for (const variant of variants) {
     // First record the updater's proposal intents, then replay the generated
     // smoke test through the official assertion interface. Neither command
     // calls GitHub's pull-request creation API.
-    execFileSync(cli, ["update", "-f", inputPath, "--local", fixture, "-o", smokePath, "--timeout", "10m"], {
+    execFileSync(cli, [
+        "update",
+        "-f",
+        inputPath,
+        "--local",
+        fixture,
+        "-o",
+        smokePath,
+        "--cache",
+        cachePath,
+        "--timeout",
+        "10m",
+    ], {
         stdio: "inherit",
     });
+    console.log(`${variant.name}: official update --local completed`);
     const recorded = parse(fs.readFileSync(smokePath, "utf8"));
-    const names = proposalNames(recorded);
-    if (JSON.stringify(names) !== JSON.stringify(variant.wanted)) {
-        throw new Error(`${variant.name}: expected ${variant.wanted}, received ${names}`);
-    }
+    const names = verifyProposal(variant, recorded);
     // `update -o` adds upper-bound ignore conditions to freeze discovered
     // versions. Docker's v-prefixed compound Playwright tag is not a valid
     // RubyGems requirement (for example, `>v1.65.1-jammy`), so restore the
     // variant's real selection input before replaying the recorded intents.
     recorded.input.job["ignore-conditions"] = variant.ignore;
-    fs.writeFileSync(smokePath, stringify(recorded));
+    // Reuse the update cache so incidental synthetic-repository responses are
+    // identical during replay. Disabling YAML line wrapping also prevents the
+    // serialized Dockerfile body from acquiring whitespace-only differences.
+    fs.writeFileSync(smokePath, stringify(recorded, { lineWidth: 0 }));
     execFileSync(cli, ["test", "-f", smokePath, "--local", fixture, "--cache", cachePath], {
         stdio: "inherit",
     });
+    console.log(`${variant.name}: official test --local replay completed`);
 
     const satisfiesWantedOutcome = JSON.stringify(names) === JSON.stringify(["node"]);
     console.log(
-        `${variant.name}: proposal intents=${
+        `${variant.name}: verified proposal intents=${
             JSON.stringify(names)
         }; satisfies wanted outcome=${satisfiesWantedOutcome}`,
     );
