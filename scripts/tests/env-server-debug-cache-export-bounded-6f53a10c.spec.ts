@@ -22,22 +22,25 @@ const step = (name: string): Record<string, any> => {
 describe("server debug image cache export", () => {
     const build = step("Build server debug image");
     const cacheExport = step("Export server debug image cache");
+    const cacheTimeout = step("Export server debug image cache (controlled timeout)");
     const diagnostic = step("Report incomplete server debug image cache export");
     const nativeSmoke = step("Verify native modules load in the built image");
     const offlineSmoke = step("Verify both SQLite bindings and SQL engines in the debug image");
+    const verifyControl = step("Verify controlled server debug-image outcome");
 
     test("loads the authoritative image before a bounded optional cache export", () => {
         expect(job["timeout-minutes"]).toBe(30);
         expect(build.with).toMatchObject({
             context: ".",
-            file: "./server/Dockerfile.debug",
             push: false,
             load: true,
             tags: "yjs-ws-server:ci-debug",
             "cache-from": "type=gha,scope=server-debug-image",
         });
+        expect(build.with.file).toContain("./server/Dockerfile.debug");
+        expect(build.with.file).toContain("./server/controlled-missing.Dockerfile");
+        expect(build["continue-on-error"]).toContain("build-failure");
         expect(build.with["cache-to"]).toBeUndefined();
-        expect(build["continue-on-error"]).toBeUndefined();
 
         expect(cacheExport).toMatchObject({
             id: "debug-cache-export",
@@ -51,36 +54,68 @@ describe("server debug image cache export", () => {
             push: false,
             load: false,
             "cache-from": "type=gha,scope=server-debug-image",
-            "cache-to": "type=gha,mode=max,scope=server-debug-image",
         });
+        expect(cacheExport.with["cache-to"]).toContain("type=gha,mode=max,scope=server-debug-image");
+        expect(cacheExport.with["cache-to"]).toContain("type=controlled-invalid-cache");
         expect(steps.indexOf(build)).toBeLessThan(steps.indexOf(cacheExport));
         expect(steps.indexOf(cacheExport)).toBeLessThan(steps.indexOf(nativeSmoke));
         expect(steps.indexOf(cacheExport)).toBeLessThan(steps.indexOf(offlineSmoke));
     });
 
-    test.each(["prompt cache exporter error", "cache exporter step timeout"])(
-        "%s remains visible and reaches both smokes",
-        () => {
-            expect(cacheExport["continue-on-error"]).toBe(true);
-            expect(cacheExport["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]);
-            expect(diagnostic.if).toBe("steps.debug-cache-export.outcome != 'success'");
-            expect(diagnostic.env.CACHE_EXPORT_OUTCOME).toBe("${{ steps.debug-cache-export.outcome }}");
-            expect(diagnostic.run).toContain("::warning::Optional server debug image cache export did not complete");
-            expect(nativeSmoke.if).toBeUndefined();
-            expect(offlineSmoke.if).toBeUndefined();
-        },
-    );
+    test("prompt errors and a real runner timeout remain visible and reach both smokes", () => {
+        expect(cacheExport["continue-on-error"]).toBe(true);
+        expect(cacheExport["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]);
+        expect(cacheTimeout).toMatchObject({
+            id: "debug-cache-export-timeout",
+            "timeout-minutes": 1,
+            "continue-on-error": true,
+            run: "sleep 90",
+        });
+        expect(cacheTimeout.if).toContain("cache-timeout");
+        expect(diagnostic.if).toContain("steps.debug-cache-export.outcome == 'failure'");
+        expect(diagnostic.if).toContain("steps.debug-cache-export-timeout.outcome == 'failure'");
+        expect(diagnostic.run).toContain("::warning::Optional server debug image cache export did not complete");
+        expect(nativeSmoke.if).toContain("steps.debug-build.outcome == 'success'");
+        expect(offlineSmoke.if).toContain("steps.debug-build.outcome == 'success'");
+    });
 
     test("both required smokes use only the freshly loaded debug tag and remain blocking", () => {
         for (const smoke of [nativeSmoke, offlineSmoke]) {
-            expect(smoke["continue-on-error"]).toBeUndefined();
-            expect(smoke.if).toBeUndefined();
             expect(smoke.run).toContain("yjs-ws-server:ci-debug");
             expect(smoke.run).not.toContain("pull");
         }
+        expect(nativeSmoke["continue-on-error"]).toContain("native-smoke-failure");
+        expect(offlineSmoke["continue-on-error"]).toContain("offline-smoke-failure");
         expect(nativeSmoke.run).toContain("better-sqlite3 binding OK");
         expect(nativeSmoke.run).toContain("firebase-admin/firestore binding OK");
         expect(offlineSmoke.run).toContain("--network none");
         expect(offlineSmoke.run).toContain("node26-committed-image-smoke.mjs");
+        expect(nativeSmoke.run).toContain("docker image inspect");
+        expect(offlineSmoke.run).toContain("docker image inspect");
+    });
+
+    test("controlled job-path scenarios assert every final gate and smoke image identity", () => {
+        expect(workflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
+            "normal",
+            "cache-error",
+            "cache-timeout",
+            "build-failure",
+            "native-smoke-failure",
+            "offline-smoke-failure",
+        ]);
+        for (const scenario of [
+            "cache-error",
+            "cache-timeout",
+            "build-failure",
+            "native-smoke-failure",
+            "offline-smoke-failure",
+        ]) {
+            expect(verifyControl.run).toContain(`${scenario})`);
+        }
+        expect(verifyControl.if).toContain("inputs.debug-verification-scenario != 'normal'");
+        expect(verifyControl.run).toContain('test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"');
+        expect(verifyControl.run).toContain('test "$BUILD_OUTCOME" = failure');
+        expect(verifyControl.run).toContain('test "$NATIVE_OUTCOME" = failure');
+        expect(verifyControl.run).toContain('test "$OFFLINE_OUTCOME" = failure');
     });
 });

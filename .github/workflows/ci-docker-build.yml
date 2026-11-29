@@ -7,7 +7,25 @@ name: Docker Build
 
 on:
   workflow_call:
+    inputs:
+      debug-verification-scenario:
+        type: string
+        required: false
+        default: normal
   workflow_dispatch:
+    inputs:
+      debug-verification-scenario:
+        description: Controlled server debug-image verification scenario
+        type: choice
+        required: true
+        default: normal
+        options:
+          - normal
+          - cache-error
+          - cache-timeout
+          - build-failure
+          - native-smoke-failure
+          - offline-smoke-failure
 
 concurrency:
   group: docker-build-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
@@ -155,10 +173,12 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Build server debug image
+        id: debug-build
         uses: docker/build-push-action@v7
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'build-failure' }}
         with:
           context: .
-          file: ./server/Dockerfile.debug
+          file: ${{ inputs.debug-verification-scenario == 'build-failure' && './server/controlled-missing.Dockerfile' || './server/Dockerfile.debug' }}
           push: false
           load: true
           tags: yjs-ws-server:ci-debug
@@ -169,6 +189,7 @@ jobs:
       # the checks of the image that this job just loaded.
       - name: Export server debug image cache
         id: debug-cache-export
+        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario != 'cache-timeout'
         uses: docker/build-push-action@v7
         timeout-minutes: 5
         continue-on-error: true
@@ -179,17 +200,32 @@ jobs:
           load: false
           tags: yjs-ws-server:ci-debug-cache-export
           cache-from: type=gha,scope=server-debug-image
-          cache-to: type=gha,mode=max,scope=server-debug-image
+          cache-to: ${{ inputs.debug-verification-scenario == 'cache-error' && 'type=controlled-invalid-cache' || 'type=gha,mode=max,scope=server-debug-image' }}
+
+      - name: Export server debug image cache (controlled timeout)
+        id: debug-cache-export-timeout
+        if: steps.debug-build.outcome == 'success' && inputs.debug-verification-scenario == 'cache-timeout'
+        timeout-minutes: 1
+        continue-on-error: true
+        run: sleep 90
 
       - name: Report incomplete server debug image cache export
-        if: steps.debug-cache-export.outcome != 'success'
+        if: >-
+          always() && steps.debug-build.outcome == 'success' &&
+          (steps.debug-cache-export.outcome == 'failure' || steps.debug-cache-export-timeout.outcome == 'failure')
         env:
-          CACHE_EXPORT_OUTCOME: ${{ steps.debug-cache-export.outcome }}
+          CACHE_EXPORT_OUTCOME: ${{ inputs.debug-verification-scenario == 'cache-timeout' && steps.debug-cache-export-timeout.outcome || steps.debug-cache-export.outcome }}
         run: |
           echo "::warning::Optional server debug image cache export did not complete (outcome: $CACHE_EXPORT_OUTCOME); continuing with smoke checks of the newly loaded image."
 
       - name: Verify native modules load in the built image
+        id: debug-native-smoke
+        if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'native-smoke-failure' }}
         run: |
+          image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
+          echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "Native smoke image ID: $image_id"
           docker run --rm -w /usr/src/app/server yjs-ws-server:ci-debug node -e "
             if (process.versions.node.split('.')[0] !== '26') {
               throw new Error('Expected Node 26, got ' + process.version);
@@ -231,9 +267,59 @@ jobs:
               throw new Error('Firestore version must be >=9.2.0 and <10.0.0');
             }
           "
+          test "${{ inputs.debug-verification-scenario }}" != native-smoke-failure
 
       - name: Verify both SQLite bindings and SQL engines in the debug image
+        id: debug-offline-smoke
+        if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'offline-smoke-failure' }}
         run: |
+          image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
+          echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "Offline smoke image ID: $image_id"
           docker run --rm --network none --workdir /usr/src/app \
             --mount "type=bind,src=$PWD/scripts/ci/node26-committed-image-smoke.mjs,dst=/tmp/node26-data-smoke.mjs,readonly" \
             yjs-ws-server:ci-debug node /tmp/node26-data-smoke.mjs
+          test "${{ inputs.debug-verification-scenario }}" != offline-smoke-failure
+
+      - name: Verify controlled server debug-image outcome
+        if: always() && inputs.debug-verification-scenario != 'normal'
+        env:
+          SCENARIO: ${{ inputs.debug-verification-scenario }}
+          BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
+          CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
+          CACHE_TIMEOUT_OUTCOME: ${{ steps.debug-cache-export-timeout.outcome }}
+          NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
+          OFFLINE_OUTCOME: ${{ steps.debug-offline-smoke.outcome }}
+          NATIVE_IMAGE_ID: ${{ steps.debug-native-smoke.outputs.image-id }}
+          OFFLINE_IMAGE_ID: ${{ steps.debug-offline-smoke.outputs.image-id }}
+        run: |
+          case "$SCENARIO" in
+            cache-error)
+              test "$CACHE_OUTCOME" = failure
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            cache-timeout)
+              test "$CACHE_TIMEOUT_OUTCOME" = failure
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            build-failure)
+              test "$BUILD_OUTCOME" = failure
+              test "$NATIVE_OUTCOME" = skipped
+              test "$OFFLINE_OUTCOME" = skipped
+              exit 0
+              ;;
+            native-smoke-failure)
+              test "$NATIVE_OUTCOME" = failure
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            offline-smoke-failure)
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = failure
+              ;;
+            *) exit 64 ;;
+          esac
+          test -n "$NATIVE_IMAGE_ID"
+          test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"
