@@ -70,6 +70,10 @@ class MicrosoftCatalog(unittest.TestCase):
             with self.subTest(release=release):
                 with self.assertRaisesRegex(ValueError,'microsoft-catalog-not-current'):
                     m.validate_release_current(release,self.now)
+    def test_dependency_closure_includes_already_satisfied_dependencies(self):
+        output='''lsof\n  Depends: libc6\n |Depends: libtirpc3\n  Depends: <virtual-abi>\n'''
+        with patch.object(m.subprocess,'check_output',return_value=output):
+            self.assertEqual(m.dependency_closure_names([],['lsof']),{'lsof','libc6','libtirpc3','virtual-abi'})
 
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):

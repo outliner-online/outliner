@@ -78,6 +78,8 @@ write_microsoft_catalog() {
   mkdir -p /tmp/microsoft-repo/main/binary-amd64
   if [ "$supplies_required" = 1 ]; then
     printf 'Package: lsof\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  elif [ "$supplies_required" = 2 ]; then
+    printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   else
     printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   fi
@@ -124,15 +126,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == prefix + 'InRelease':
             print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
-            self.send_response(403); self.end_headers(); return
+            self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
         if path == prefix + 'Release' and not self.headers.get('User-Agent', '').startswith('Python-urllib/'):
             print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
-            self.send_response(403); self.end_headers(); return
+            self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
         relative = path.removeprefix(prefix)
         target = pathlib.Path('/tmp/microsoft-repo') / relative
         if not path.startswith(prefix) or not target.is_file():
             print('MICROSOFT_SOURCE_RESPONSE 404 ' + path, flush=True)
-            self.send_response(404); self.end_headers(); return
+            self.send_response(404); self.send_header('Content-Length', '0'); self.end_headers(); return
         data = target.read_bytes()
         print('MICROSOFT_SOURCE_RESPONSE 200 ' + path, flush=True)
         self.send_response(200); self.send_header('Content-Length', str(len(data)))
@@ -181,7 +183,9 @@ case "$1" in
     ;;
   microsoft-unproven-403)
     warm_observed_control
-    start_microsoft_refusal 1
+    # libc6 is an already-installed transitive dependency of lsof, so it is
+    # absent from the simulated Inst rows but must remain part of the proof.
+    start_microsoft_refusal 2
     write_observed_layout
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?

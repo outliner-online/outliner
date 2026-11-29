@@ -250,9 +250,19 @@ def validate_release_current(release, now=None):
         raise ValueError('microsoft-catalog-not-current')
 
 
-def microsoft_catalog_packages(directory):
+def participating_architectures():
+    native = subprocess.check_output(['dpkg', '--print-architecture'], text=True, timeout=3).strip()
+    foreign = subprocess.check_output(['dpkg', '--print-foreign-architectures'], text=True, timeout=3).split()
+    architectures = {native, *foreign}
+    if not architectures or any(not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value) for value in architectures):
+        raise ValueError('unsupported-package-architecture')
+    return architectures
+
+
+def microsoft_catalog_packages(directory, architectures):
     base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
-    paths = ('Release', 'Release.gpg', 'main/binary-amd64/Packages.gz')
+    indexes = tuple('main/binary-' + architecture + '/Packages.gz' for architecture in sorted(architectures))
+    paths = ('Release', 'Release.gpg', *indexes)
     downloaded = {}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for relative in paths:
@@ -269,21 +279,22 @@ def microsoft_catalog_packages(directory):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     release = downloaded['Release'].read_text()
     validate_release_current(release)
-    expected = None
+    expected = {}
     for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
-        if name == 'main/binary-amd64/Packages.gz':
-            expected = (digest, int(size))
-    package_bytes = downloaded['main/binary-amd64/Packages.gz'].read_bytes()
-    if expected != (hashlib.sha256(package_bytes).hexdigest(), len(package_bytes)):
-        raise ValueError('microsoft-catalog-hash-mismatch')
+        if name in indexes:
+            expected[name] = (digest, int(size))
     names = set()
-    for line in gzip.decompress(package_bytes).decode('utf-8').splitlines():
-        field, separator, value = line.partition(':')
-        if separator and field in ('Package', 'Provides'):
-            for name in value.split(','):
-                normalized = re.sub(r'\s*\(.*', '', name).strip().split(':')[0]
-                if normalized:
-                    names.add(normalized)
+    for index in indexes:
+        package_bytes = downloaded[index].read_bytes()
+        if expected.get(index) != (hashlib.sha256(package_bytes).hexdigest(), len(package_bytes)):
+            raise ValueError('microsoft-catalog-hash-mismatch')
+        for line in gzip.decompress(package_bytes).decode('utf-8').splitlines():
+            field, separator, value = line.partition(':')
+            if separator and field in ('Package', 'Provides'):
+                for name in value.split(','):
+                    normalized = re.sub(r'\s*\(.*', '', name).strip().split(':')[0]
+                    if normalized:
+                        names.add(normalized)
     return names
 
 
@@ -293,6 +304,19 @@ def resolved_package_names(transaction_rows):
         match = re.match(r'^(?:Inst|Conf|Remv)\s+(\S+)', row)
         if match:
             names.add(match.group(1).split(':')[0])
+    return names
+
+
+def dependency_closure_names(options, packages):
+    output = subprocess.check_output([
+        'apt-cache', *options, 'depends', '--recurse', '--no-recommends', '--no-suggests',
+        '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
+    names = set(packages)
+    for line in output.splitlines():
+        match = re.match(r'^\s*\|?(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
+        if match:
+            names.add(match.group(1))
     return names
 
 
@@ -551,10 +575,10 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
             private_options = [*apt_options(), *copy_sources(
                 etc, directory, actual, plan['private_mirrorlist'], True)]
-            catalog = microsoft_catalog_packages(directory)
+            catalog = microsoft_catalog_packages(directory, participating_architectures())
             def resolve_without_microsoft(options, required_packages):
                 rows = transaction(options, required_packages)
-                overlap = (resolved_package_names(rows) | set(required_packages)) & catalog
+                overlap = dependency_closure_names(options, required_packages) & catalog
                 if overlap:
                     print('APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap', flush=True)
                     raise ValueError('microsoft-source-required')
