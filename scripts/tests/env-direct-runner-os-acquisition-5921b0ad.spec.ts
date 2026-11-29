@@ -19,6 +19,8 @@ const scenarios = [
     "observed-lookalike-rejected",
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
+    "microsoft-unrelated-403",
+    "microsoft-unproven-403",
     "unavailable",
     "slow",
     "missing",
@@ -222,6 +224,24 @@ test("observed layout total transport failure cannot enter legacy or readiness",
     expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
     expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
 }, 660000);
+
+test("a proven unrelated Microsoft 403 is excluded only from private package resolution", () => {
+    const { result, elapsed, log } = run("microsoft-unrelated-403", 650000);
+    expect(result.status).toBe(0);
+    expect(elapsed).toBeLessThan(610000);
+    expect(log).toContain("proof=microsoft-source-independence status=established");
+    expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
+    expect(log).toContain("stage=ready exit=0");
+}, 660000);
+
+test("a Microsoft source whose exact independence is unproven remains blocking", () => {
+    const { result, elapsed, log } = run("microsoft-unproven-403", 60000);
+    expect(result.status).toBe(0);
+    expect(elapsed).toBeLessThan(45000);
+    expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
+    expect(log).toContain("MICROSOFT_SOURCE_REQUEST");
+    expect(log).not.toContain("stage=ready exit=0");
+}, 70000);
 
 for (const scenario of ["unavailable", "slow"]) {
     test(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {

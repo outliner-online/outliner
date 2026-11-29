@@ -72,7 +72,68 @@ start_first_mirror() {
   grep -q OBSERVED_FIRST_MIRROR_LISTENING /tmp/first-mirror.log
 }
 
+start_microsoft_refusal() {
+  local source_line=${1:-'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main'}
+  echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
+  echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  # Serve a real TLS response with the fixture's trusted certificate.  APT
+  # performs normal certificate verification before observing the controlled
+  # HTTP outcome.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=packages.microsoft.com -addext 'subjectAltName=DNS:packages.microsoft.com' \
+    -keyout /tmp/microsoft.key -out /usr/local/share/ca-certificates/microsoft-fixture.crt >/dev/null 2>&1
+  update-ca-certificates >/dev/null
+  cat > /tmp/microsoft-403.py <<'PY'
+import http.server, ssl
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
+        self.send_response(403); self.end_headers()
+    def log_message(self, *_): pass
+server = http.server.ThreadingHTTPServer(('0.0.0.0', 443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain('/usr/local/share/ca-certificates/microsoft-fixture.crt', '/tmp/microsoft.key')
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print('MICROSOFT_SOURCE_LISTENING', flush=True)
+server.serve_forever()
+PY
+  python3 -u /tmp/microsoft-403.py >/tmp/microsoft-source.log 2>&1 &
+  microsoft_pid=$!
+  trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
+  grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log
+  printf '%s\n' "$source_line" > /etc/apt/sources.list.d/microsoft-prod.list
+}
+
 case "$1" in
+  microsoft-unrelated-403)
+    warm_observed_control
+    write_observed_layout
+    start_microsoft_refusal
+    test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
+      https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
+    grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
+    : > /tmp/microsoft-source.log
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
+    grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
+    grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
+    ! grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
+    test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
+    grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
+    echo MICROSOFT_UNRELATED_403_READY
+    ;;
+  microsoft-unproven-403)
+    warm_observed_control
+    write_observed_layout
+    start_microsoft_refusal 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main universe'
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
+    test "$status" -ne 0
+    grep -q MICROSOFT_SOURCE_REQUEST /tmp/microsoft-source.log
+    ! grep -q 'proof=microsoft-source-independence status=started' /tmp/microsoft-unproven.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
+    echo MICROSOFT_UNPROVEN_403_REJECTED
+    ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
     # below then removes lsof and every cached package byte before exercising

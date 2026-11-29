@@ -86,6 +86,28 @@ time.sleep(60)
             self.assertEqual(m.supervise([sys.executable,'-c',script],.2,Path(d)/'log'),124)
 
 class Unsupported(unittest.TestCase):
+    def test_only_exact_runner_microsoft_source_is_an_independence_candidate(self):
+        exact=('deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] '
+               'https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n')
+        self.assertTrue(m.unrelated_microsoft_source(exact))
+        for changed in (
+            exact.replace('resolute main', 'resolute main universe'),
+            exact.replace('microsoft-prod.gpg', 'other.gpg'),
+            exact.replace('/26.04/', '/24.04/'),
+            exact + 'deb https://example.invalid resolute main\n',
+        ):
+            self.assertFalse(m.unrelated_microsoft_source(changed))
+
+    def test_source_set_requires_exactly_one_recognised_microsoft_feed(self):
+        exact=('deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] '
+               'https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n')
+        with tempfile.TemporaryDirectory() as d:
+            parts=Path(d)/'sources.list.d';parts.mkdir()
+            (parts/'microsoft-prod.list').write_text(exact)
+            self.assertTrue(m.has_unrelated_microsoft_source(Path(d)))
+            (parts/'second.list').write_text(exact)
+            self.assertFalse(m.has_unrelated_microsoft_source(Path(d)))
+
     def test_missing_or_unrecognised_profile_never_runs_apt(self):
         with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:
             self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,Path(d)),78)

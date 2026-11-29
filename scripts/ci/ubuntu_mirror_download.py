@@ -160,6 +160,51 @@ def profile(etc):
     return sources, mirrors, plan
 
 
+def unrelated_microsoft_source(text):
+    """Recognize only the runner image's public Ubuntu 26.04 Microsoft feed.
+
+    The setup contract contains no Microsoft packages.  Resolution is still
+    performed below with this source absent, so this shape check is only the
+    narrow gate that permits that proof to be attempted.
+    """
+    meaningful = [line.strip() for line in text.splitlines()
+                  if line.strip() and not line.lstrip().startswith('#')]
+    if len(meaningful) != 1:
+        return False
+    try:
+        tokens = shlex.split(meaningful[0], comments=True)
+    except ValueError:
+        return False
+    if not tokens or tokens.pop(0) != 'deb':
+        return False
+    if not tokens or not tokens[0].startswith('['):
+        return False
+    option_tokens = []
+    while tokens:
+        token = tokens.pop(0)
+        option_tokens.append(token)
+        if token.endswith(']'):
+            break
+    options = ' '.join(option_tokens)[1:-1].split()
+    allowed = {'arch=amd64,arm64,armhf', 'signed-by=/usr/share/keyrings/microsoft-prod.gpg'}
+    if set(options) != allowed or len(tokens) != 3:
+        return False
+    uri, suite, component = tokens
+    return (uri.rstrip('/') == 'https://packages.microsoft.com/ubuntu/26.04/prod'
+            and suite == 'resolute' and component == 'main')
+
+
+def has_unrelated_microsoft_source(etc):
+    matches = []
+    for path in sorted((etc / 'sources.list.d').iterdir()):
+        if path.suffix not in ('.list', '.sources') or path.name == 'ubuntu.sources':
+            continue
+        text = read_public(path, 16384)
+        if 'packages.microsoft.com' in text:
+            matches.append(unrelated_microsoft_source(text))
+    return matches == [True]
+
+
 def effective_sources_supported():
     # Query ONLY public path/boolean settings, not full apt-config output,
     # proxies, authentication or environment contents.
@@ -225,13 +270,16 @@ def apt_options():
             '-o', 'Acquire::Check-Date=true', '-o', 'Acquire::Check-Valid-Until=true']
 
 
-def copy_sources(etc, destination, sources, mirrors):
+def copy_sources(etc, destination, sources, mirrors, omit_unrelated_microsoft=False):
     parts = destination / 'sources.list.d'
-    parts.mkdir(mode=0o755)
+    parts.mkdir(mode=0o755, exist_ok=True)
     for path in sorted((etc / 'sources.list.d').iterdir()):
         if path.suffix not in ('.list', '.sources'):
             continue
         text = read_public(path, 16384)
+        if omit_unrelated_microsoft and unrelated_microsoft_source(text):
+            print('APT-MIRROR source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution', flush=True)
+            continue
         for uri in re.findall(r'https?://[^\s\]]+', text):
             value = urlsplit(uri)
             if value.username or value.password or value.query or value.fragment:
@@ -241,7 +289,7 @@ def copy_sources(etc, destination, sources, mirrors):
         target.chmod(0o644)
     (destination / 'mirrors.txt').write_text(mirrors)
     (destination / 'mirrors.txt').chmod(0o644)
-    (destination / 'lists').mkdir(mode=0o755)
+    (destination / 'lists').mkdir(mode=0o755, exist_ok=True)
     return ['-o', 'Dir::Etc::sourceparts=' + str(parts), '-o', 'Dir::State::lists=' + str(destination / 'lists')]
 
 
@@ -363,6 +411,13 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         directory = Path(temp)
         directory.chmod(0o755)
         stage_logs = {}
+        microsoft_independence_candidate = has_unrelated_microsoft_source(etc)
+        initial_options = apt_options()
+        if microsoft_independence_candidate:
+            actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
+            initial_options = [*apt_options(), *copy_sources(
+                etc, directory, actual, plan['private_mirrorlist'], True)]
+            print('APT-MIRROR proof=microsoft-source-independence status=started', flush=True)
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
         print('APT-MIRROR dpkg-before=' + before_dpkg, flush=True)
         def run(stage, argv, seconds):
@@ -399,8 +454,12 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 return None
             # Use a fresh private copy. Never overwrite the image mirror/source files.
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
-            return [*apt_options(), *copy_sources(etc, directory, actual, plan['private_mirrorlist'])]
-        result = pipeline(run, transaction, apt_options(), packages, remaining, retry)
+            return [*apt_options(), *copy_sources(
+                etc, directory, actual, plan['private_mirrorlist'], microsoft_independence_candidate)]
+        result = pipeline(run, transaction, initial_options, packages, remaining, retry)
+        if microsoft_independence_candidate:
+            print('APT-MIRROR proof=microsoft-source-independence status=' +
+                  ('established' if result == 0 else 'failed'), flush=True)
         return result
     finally:
         if result != 125:
