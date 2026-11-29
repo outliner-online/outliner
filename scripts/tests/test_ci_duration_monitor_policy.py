@@ -88,8 +88,8 @@ class PolicyTests(unittest.TestCase):
                 below = job(102, 1249, name=f'{prefix}unit shard 2 of 2')
                 below['steps'] = [step('Setup Test Environment', -1249, -599),
                                   step('Run unit test shard', -599, 0)]
-                baseline = job(103, 900, name=f'{prefix}unit coverage baseline')
-                baseline['steps'] = [step('Run native unit coverage baseline', -900, 0)]
+                baseline = job(103, 900, name=f'{prefix}native coverage schema baseline')
+                baseline['steps'] = [step('Generate native unit coverage schema', -900, 0)]
                 aggregate = job(104, 900, name=f'{prefix}unit-test')
                 aggregate['steps'] = [step('Verify complete selection, merge coverage, and run base tests', -900, 0)]
                 self.github.runs = [run]
