@@ -176,7 +176,6 @@ jobs:
       - name: Build server debug image
         id: debug-build
         uses: docker/build-push-action@v7
-        continue-on-error: ${{ inputs.debug-verification-scenario == 'build-failure' }}
         with:
           context: .
           file: ${{ inputs.debug-verification-scenario == 'build-failure' && './server/controlled-missing.Dockerfile' || './server/Dockerfile.debug' }}
@@ -222,7 +221,6 @@ jobs:
       - name: Verify native modules load in the built image
         id: debug-native-smoke
         if: always() && steps.debug-build.outcome == 'success'
-        continue-on-error: ${{ inputs.debug-verification-scenario == 'native-smoke-failure' }}
         run: |
           image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
           echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
@@ -273,7 +271,6 @@ jobs:
       - name: Verify both SQLite bindings and SQL engines in the debug image
         id: debug-offline-smoke
         if: always() && steps.debug-build.outcome == 'success'
-        continue-on-error: ${{ inputs.debug-verification-scenario == 'offline-smoke-failure' }}
         run: |
           image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
           echo "image-id=$image_id" >> "$GITHUB_OUTPUT"

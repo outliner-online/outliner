@@ -39,7 +39,7 @@ describe("server debug image cache export", () => {
         });
         expect(build.with.file).toContain("./server/Dockerfile.debug");
         expect(build.with.file).toContain("./server/controlled-missing.Dockerfile");
-        expect(build["continue-on-error"]).toContain("build-failure");
+        expect(build["continue-on-error"]).toBeUndefined();
         expect(build.with["cache-to"]).toBeUndefined();
 
         expect(cacheExport).toMatchObject({
@@ -84,8 +84,8 @@ describe("server debug image cache export", () => {
             expect(smoke.run).toContain("yjs-ws-server:ci-debug");
             expect(smoke.run).not.toContain("pull");
         }
-        expect(nativeSmoke["continue-on-error"]).toContain("native-smoke-failure");
-        expect(offlineSmoke["continue-on-error"]).toContain("offline-smoke-failure");
+        expect(nativeSmoke["continue-on-error"]).toBeUndefined();
+        expect(offlineSmoke["continue-on-error"]).toBeUndefined();
         expect(nativeSmoke.run).toContain("better-sqlite3 binding OK");
         expect(nativeSmoke.run).toContain("firebase-admin/firestore binding OK");
         expect(offlineSmoke.run).toContain("--network none");
