@@ -47,6 +47,30 @@ test("aggregates executed debug-image scenario outcomes and rejects missing prod
 
     expect(() => runVerifier(directory)).not.toThrow();
 
+    fs.writeFileSync(
+        path.join(directory, "normal.json"),
+        JSON.stringify({
+            ...common,
+            scenario: "normal",
+            build_outcome: "success",
+            cache_outcome: "failure",
+            diagnostic_outcome: "success",
+            native_outcome: "success",
+            offline_outcome: "success",
+        }),
+    );
+    expect(() => runVerifier(directory)).not.toThrow();
+
+    const inconsistentNormal = JSON.parse(fs.readFileSync(path.join(directory, "normal.json"), "utf8"));
+    inconsistentNormal.diagnostic_outcome = "skipped";
+    fs.writeFileSync(path.join(directory, "normal.json"), JSON.stringify(inconsistentNormal));
+    expect(() => runVerifier(directory)).toThrow(
+        /cache outcome failure and diagnostic outcome skipped are inconsistent/,
+    );
+
+    inconsistentNormal.diagnostic_outcome = "success";
+    fs.writeFileSync(path.join(directory, "normal.json"), JSON.stringify(inconsistentNormal));
+
     fs.rmSync(path.join(directory, "cache-timeout.json"));
     expect(() => runVerifier(directory)).toThrow(/Missing scenario evidence: cache-timeout/);
 });

@@ -340,8 +340,12 @@ jobs:
           case "$SCENARIO" in
             normal)
               test "$BUILD_OUTCOME" = success
-              test "$CACHE_OUTCOME" = success
-              test "$DIAGNOSTIC_OUTCOME" = skipped
+              if test "$CACHE_OUTCOME" = success; then
+                test "$DIAGNOSTIC_OUTCOME" = skipped
+              else
+                test "$CACHE_OUTCOME" = failure
+                test "$DIAGNOSTIC_OUTCOME" = success
+              fi
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;

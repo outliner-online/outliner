@@ -126,6 +126,9 @@ describe("server debug image cache export", () => {
             expect(verifyControl.run).toContain(`${scenario})`);
         }
         expect(verifyControl.if).toBe("always()");
+        expect(verifyControl.run).toContain('if test "$CACHE_OUTCOME" = success');
+        expect(verifyControl.run).toContain('test "$CACHE_OUTCOME" = failure');
+        expect(verifyControl.run).toContain('test "$DIAGNOSTIC_OUTCOME" = success');
         expect(verifyControl.run).toContain('test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"');
         expect(verifyControl.run).toContain('test "$BUILD_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$NATIVE_OUTCOME" = failure');

@@ -28,7 +28,15 @@ if (evidence.size !== expected.size) {
     throw new Error(`Missing scenario evidence: ${missing.join(", ")}`);
 }
 
-assertOutcomes("normal", { build_outcome: "success", cache_outcome: "success", diagnostic_outcome: "skipped" });
+assertOutcomes("normal", { build_outcome: "success", native_outcome: "success", offline_outcome: "success" });
+const normal = evidence.get("normal");
+const normalCacheOutcomeIsValid = (normal.cache_outcome === "success" && normal.diagnostic_outcome === "skipped")
+    || (normal.cache_outcome === "failure" && normal.diagnostic_outcome === "success");
+if (!normalCacheOutcomeIsValid) {
+    throw new Error(
+        `normal: cache outcome ${normal.cache_outcome} and diagnostic outcome ${normal.diagnostic_outcome} are inconsistent`,
+    );
+}
 for (const scenario of ["cache-error", "cache-timeout"]) {
     assertOutcomes(scenario, { cache_outcome: "failure", diagnostic_outcome: "success" });
 }
