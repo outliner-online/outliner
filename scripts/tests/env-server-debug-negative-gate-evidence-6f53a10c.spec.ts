@@ -59,6 +59,12 @@ describe("unmasked server debug-image gate evidence", () => {
         },
     );
 
+    test("accepts the native job name returned through the diagnostic reusable-workflow caller", () => {
+        const { run, jobs } = evidence("build-failure");
+        jobs[0].name = `run-debug-gate / ${jobs[0].name}`;
+        expect(() => verifyNegativeGateEvidence("build-failure", run, jobs)).not.toThrow();
+    });
+
     test("rejects a wrong failure even when the workflow and native job are red", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         setStep(jobs, names.native, "success");

@@ -1,14 +1,36 @@
 name: Firefox Selection Diagnostic
+run-name: ${{ inputs.diagnostic == 'server-debug-image-gate' && format('Docker Build gate {0}', inputs.verification-token) || 'Firefox Selection Diagnostic' }}
 
 on:
   workflow_dispatch:
     inputs:
+      diagnostic:
+        description: Diagnostic suite to run.
+        type: choice
+        required: true
+        default: firefox-selection
+        options:
+          - firefox-selection
+          - server-debug-image-gate
       revision:
         description: Repository revision to test (branch, tag, or full commit SHA).
         required: true
         default: main
       cache_bust:
         description: Optional suffix used to force fresh dependency and browser caches.
+        required: false
+        default: ''
+      debug-verification-scenario:
+        description: Controlled failing server debug-image scenario.
+        type: choice
+        required: false
+        options:
+          - build-failure
+          - native-smoke-failure
+          - offline-smoke-failure
+      verification-token:
+        description: Unique correlation token for a server debug-image gate run.
+        type: string
         required: false
         default: ''
 
@@ -24,6 +46,7 @@ jobs:
     name: Verify diagnostic collection contract
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    if: inputs.diagnostic == 'firefox-selection'
     steps:
       - name: Checkout requested revision
         id: checkout
@@ -144,6 +167,7 @@ jobs:
     needs: selection-contract
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: inputs.diagnostic == 'firefox-selection'
     strategy:
       fail-fast: false
       matrix:
@@ -421,3 +445,13 @@ jobs:
             logs/
             firebase-debug.log
           retention-days: 7
+
+  server-debug-image-gate:
+    if: inputs.diagnostic == 'server-debug-image-gate'
+    uses: ./.github/workflows/ci-docker-build.yml
+    with:
+      debug-verification-scenario: ${{ inputs.debug-verification-scenario }}
+      verification-token: ${{ inputs.verification-token }}
+    permissions:
+      actions: write
+      contents: read

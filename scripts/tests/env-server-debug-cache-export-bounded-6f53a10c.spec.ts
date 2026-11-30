@@ -11,6 +11,9 @@ import YAML from "yaml";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const workflow = YAML.parse(fs.readFileSync(path.join(root, ".github/workflows/ci-docker-build.yml"), "utf8"));
+const diagnosticWorkflow = YAML.parse(
+    fs.readFileSync(path.join(root, ".github/workflows/firefox-selection-diagnostic.yml"), "utf8"),
+);
 const job = workflow.jobs["server-debug-image"];
 const evidenceJob = workflow.jobs["verify-server-debug-image-controls"];
 const negativeGateJob = workflow.jobs["verify-server-debug-image-negative-gates"];
@@ -143,5 +146,21 @@ describe("server debug image cache export", () => {
             PARENT_RUN_ID: "${{ github.run_id }}",
             PARENT_RUN_ATTEMPT: "${{ github.run_attempt }}",
         });
+        expect(diagnosticWorkflow.jobs["server-debug-image-gate"].uses).toBe(
+            "./.github/workflows/ci-docker-build.yml",
+        );
+        expect(diagnosticWorkflow["run-name"]).toContain("Docker Build gate");
+        expect(diagnosticWorkflow.jobs["server-debug-image-gate"].if).toContain("server-debug-image-gate");
+        expect(diagnosticWorkflow.jobs["server-debug-image-gate"].permissions.actions).toBe("write");
+        expect(diagnosticWorkflow.jobs["server-debug-image-gate"].with).toMatchObject({
+            "debug-verification-scenario": "${{ inputs.debug-verification-scenario }}",
+            "verification-token": "${{ inputs.verification-token }}",
+        });
+        expect(diagnosticWorkflow.on.workflow_dispatch.inputs.diagnostic.options).toContain("server-debug-image-gate");
+        expect(diagnosticWorkflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
+            "build-failure",
+            "native-smoke-failure",
+            "offline-smoke-failure",
+        ]);
     });
 });

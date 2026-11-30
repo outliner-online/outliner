@@ -3,6 +3,9 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 
 const scenarios = ["build-failure", "native-smoke-failure", "offline-smoke-failure"];
+// This established manual-only workflow gives expected negative controls a
+// diagnostic identity distinct from the ordinary Docker Build check.
+const diagnosticWorkflow = "firefox-selection-diagnostic.yml";
 
 export function findMatchingRun(runs, { verificationToken, headSha, dispatchedAfter }) {
     const title = `Docker Build gate ${verificationToken}`;
@@ -18,7 +21,10 @@ export function verifyNegativeGateEvidence(scenario, run, jobs) {
         throw new Error(`${scenario}: workflow concluded ${run.conclusion}, expected failure`);
     }
     const expectedName = `Build server debug image (${scenario})`;
-    const matchingJobs = jobs.filter((job) => job.name === expectedName);
+    // Reusable-workflow jobs are prefixed with their caller job name by the
+    // Actions API. Match the native job's stable suffix, not display text from
+    // the diagnostic wrapper.
+    const matchingJobs = jobs.filter((job) => job.name === expectedName || job.name.endsWith(` / ${expectedName}`));
     if (matchingJobs.length !== 1) {
         throw new Error(`${scenario}: expected one native debug job, found ${matchingJobs.length}`);
     }
@@ -97,11 +103,13 @@ async function main() {
     for (const scenario of scenarios) {
         const verificationToken = `${parentRunId}-${parentRunAttempt}-${scenario}-${randomUUID()}`;
         const dispatchedAfter = Date.now() - 1_000;
-        await github(`/repos/${repository}/actions/workflows/ci-docker-build.yml/dispatches`, {
+        await github(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
             method: "POST",
             body: JSON.stringify({
                 ref: headRef,
                 inputs: {
+                    diagnostic: "server-debug-image-gate",
+                    revision: headRef,
                     "debug-verification-scenario": scenario,
                     "verification-token": verificationToken,
                 },
@@ -123,7 +131,7 @@ async function main() {
 async function waitForRun(github, repository, headRef, match) {
     for (let attempt = 0; attempt < 60; attempt++) {
         const response = await github(
-            `/repos/${repository}/actions/workflows/ci-docker-build.yml/runs?event=workflow_dispatch&branch=${
+            `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?event=workflow_dispatch&branch=${
                 encodeURIComponent(headRef)
             }&per_page=20`,
         );
