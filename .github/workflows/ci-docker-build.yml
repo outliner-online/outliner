@@ -1,4 +1,5 @@
 name: Docker Build
+run-name: ${{ inputs.verification-token && format('Docker Build gate {0}', inputs.verification-token) || 'Docker Build' }}
 
 # The "Build and Push Server Container" workflow (build-server.yml) only runs on
 # pushes to main, so a Dockerfile- or dependency-level breakage was invisible
@@ -7,15 +8,44 @@ name: Docker Build
 
 on:
   workflow_call:
+    inputs:
+      debug-verification-scenario:
+        type: string
+        required: false
+        default: suite
+      verification-token:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
+    inputs:
+      debug-verification-scenario:
+        description: Controlled server debug-image verification scenario
+        type: choice
+        required: true
+        default: normal
+        options:
+          - normal
+          - cache-healthy
+          - cache-error
+          - cache-timeout
+          - build-failure
+          - native-smoke-failure
+          - offline-smoke-failure
+      verification-token:
+        description: Correlation token used by the negative-gate verifier
+        type: string
+        required: false
+        default: ""
 
 concurrency:
-  group: docker-build-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  group: docker-build-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
   server-image:
     name: Build server image
+    if: inputs.debug-verification-scenario == 'normal' || inputs.debug-verification-scenario == 'suite'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -141,9 +171,13 @@ jobs:
           exit 1
 
   server-debug-image:
-    name: Build server debug image
+    name: Build server debug image (${{ matrix.scenario }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-healthy","cache-error","cache-timeout"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
     permissions:
       contents: read
 
@@ -153,20 +187,108 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: ${{ matrix.scenario == 'cache-timeout' && 'network=host' || '' }}
 
       - name: Build server debug image
+        id: debug-build
         uses: docker/build-push-action@v7
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'build-failure' }}
         with:
           context: .
-          file: ./server/Dockerfile.debug
+          file: ${{ matrix.scenario == 'build-failure' && './server/controlled-missing.Dockerfile' || './server/Dockerfile.debug' }}
           push: false
           load: true
           tags: yjs-ws-server:ci-debug
           cache-from: type=gha,scope=server-debug-image
-          cache-to: type=gha,mode=max,scope=server-debug-image
+
+      # Exporting the cache is only an optimization. Keep it separate from the
+      # authoritative build/load above so a cache-service failure cannot skip
+      # the checks of the image that this job just loaded.
+      - name: Record server debug image cache export start
+        id: debug-cache-start
+        if: steps.debug-build.outcome == 'success'
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Start controlled delayed cache endpoint
+        if: steps.debug-build.outcome == 'success' && matrix.scenario == 'cache-timeout'
+        run: |
+          cat > "$RUNNER_TEMP/debug-cache-delay.py" <<'PY'
+          import socket
+
+          listener = socket.socket()
+          listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          listener.bind(("127.0.0.1", 5007))
+          listener.listen()
+          connections = []
+          while True:
+              connection, _ = listener.accept()
+              connections.append(connection)
+          PY
+          RUNNER_TRACKING_ID= nohup python3 "$RUNNER_TEMP/debug-cache-delay.py" \
+            </dev/null >"$RUNNER_TEMP/debug-cache-delay.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/debug-cache-delay.pid"
+          for attempt in $(seq 1 20); do
+            if (echo > /dev/tcp/127.0.0.1/5007) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 0.1
+          done
+          echo 'Controlled delayed cache endpoint did not start' >&2
+          exit 1
+
+      - name: Export server debug image cache
+        id: debug-cache-export
+        if: steps.debug-build.outcome == 'success'
+        uses: docker/build-push-action@v7
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          context: .
+          file: ./server/Dockerfile.debug
+          push: false
+          load: false
+          tags: yjs-ws-server:ci-debug-cache-export
+          cache-from: type=gha,scope=server-debug-image
+          cache-to: ${{ matrix.scenario == 'cache-error' && 'type=controlled-invalid-cache' || matrix.scenario == 'cache-timeout' && 'type=registry,ref=127.0.0.1:5007/server-debug-cache:controlled,registry.insecure=true' || 'type=gha,mode=max,scope=server-debug-image' }}
+
+      - name: Stop controlled delayed cache endpoint
+        if: always() && matrix.scenario == 'cache-timeout'
+        run: |
+          if test -f "$RUNNER_TEMP/debug-cache-delay.pid"; then
+            kill "$(cat "$RUNNER_TEMP/debug-cache-delay.pid")" 2>/dev/null || true
+          fi
+
+      - name: Record server debug image cache export duration
+        id: debug-cache-timing
+        if: always() && steps.debug-cache-start.outcome == 'success'
+        env:
+          START_EPOCH: ${{ steps.debug-cache-start.outputs.epoch }}
+        run: |
+          end_epoch="$(date +%s)"
+          duration_seconds="$((end_epoch - START_EPOCH))"
+          echo "duration-seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+          echo "bound-seconds=300" >> "$GITHUB_OUTPUT"
+          echo "Cache export elapsed seconds: $duration_seconds (bound: 300)"
+
+      - name: Report incomplete server debug image cache export
+        id: debug-cache-diagnostic
+        if: >-
+          always() && steps.debug-build.outcome == 'success' &&
+          steps.debug-cache-export.outcome == 'failure'
+        env:
+          CACHE_EXPORT_OUTCOME: ${{ steps.debug-cache-export.outcome }}
+        run: |
+          echo "::warning::Optional server debug image cache export did not complete (outcome: $CACHE_EXPORT_OUTCOME); continuing with smoke checks of the newly loaded image."
 
       - name: Verify native modules load in the built image
+        id: debug-native-smoke
+        if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'native-smoke-failure' }}
         run: |
+          image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
+          echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "Native smoke image ID: $image_id"
           docker run --rm -w /usr/src/app/server yjs-ws-server:ci-debug node -e "
             if (process.versions.node.split('.')[0] !== '26') {
               throw new Error('Expected Node 26, got ' + process.version);
@@ -208,9 +330,148 @@ jobs:
               throw new Error('Firestore version must be >=9.2.0 and <10.0.0');
             }
           "
+          test "${{ matrix.scenario }}" != native-smoke-failure
 
       - name: Verify both SQLite bindings and SQL engines in the debug image
+        id: debug-offline-smoke
+        if: always() && steps.debug-build.outcome == 'success'
+        continue-on-error: ${{ inputs.debug-verification-scenario == 'suite' && matrix.scenario == 'offline-smoke-failure' }}
         run: |
+          image_id="$(docker image inspect --format '{{.Id}}' yjs-ws-server:ci-debug)"
+          echo "image-id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "Offline smoke image ID: $image_id"
           docker run --rm --network none --workdir /usr/src/app \
             --mount "type=bind,src=$PWD/scripts/ci/node26-committed-image-smoke.mjs,dst=/tmp/node26-data-smoke.mjs,readonly" \
             yjs-ws-server:ci-debug node /tmp/node26-data-smoke.mjs
+          test "${{ matrix.scenario }}" != offline-smoke-failure
+
+      - name: Verify controlled server debug-image outcome
+        if: always()
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
+          CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
+          DIAGNOSTIC_OUTCOME: ${{ steps.debug-cache-diagnostic.outcome }}
+          CACHE_DURATION_SECONDS: ${{ steps.debug-cache-timing.outputs.duration-seconds }}
+          CACHE_BOUND_SECONDS: ${{ steps.debug-cache-timing.outputs.bound-seconds }}
+          NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
+          OFFLINE_OUTCOME: ${{ steps.debug-offline-smoke.outcome }}
+          NATIVE_IMAGE_ID: ${{ steps.debug-native-smoke.outputs.image-id }}
+          OFFLINE_IMAGE_ID: ${{ steps.debug-offline-smoke.outputs.image-id }}
+        run: |
+          mkdir -p job_logs
+          node -e '
+            const fs = require("fs");
+            const keys = ["SCENARIO", "BUILD_OUTCOME", "CACHE_OUTCOME", "DIAGNOSTIC_OUTCOME", "CACHE_DURATION_SECONDS", "CACHE_BOUND_SECONDS", "NATIVE_OUTCOME", "OFFLINE_OUTCOME", "NATIVE_IMAGE_ID", "OFFLINE_IMAGE_ID"];
+            const evidence = Object.fromEntries(keys.map((key) => [key.toLowerCase(), process.env[key] ?? ""]));
+            evidence.jobtimeoutminutes = 30;
+            fs.writeFileSync(`job_logs/server-debug-image-${process.env.SCENARIO}.json`, JSON.stringify(evidence) + "\n");
+          '
+          case "$SCENARIO" in
+            normal|cache-error)
+              test "$BUILD_OUTCOME" = success
+              case "$CACHE_OUTCOME:$DIAGNOSTIC_OUTCOME" in
+                success:skipped|failure:success) ;;
+                *) exit 1 ;;
+              esac
+              if test "$SCENARIO" = cache-error; then
+                test "$CACHE_OUTCOME" = failure
+                test "$DIAGNOSTIC_OUTCOME" = success
+                test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"
+              fi
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            cache-healthy)
+              test "$BUILD_OUTCOME" = success
+              test "$CACHE_OUTCOME" = success
+              test "$DIAGNOSTIC_OUTCOME" = skipped
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            cache-timeout)
+              test "$CACHE_OUTCOME" = failure
+              test "$DIAGNOSTIC_OUTCOME" = success
+              test "$CACHE_DURATION_SECONDS" -ge "$CACHE_BOUND_SECONDS"
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            build-failure)
+              test "$BUILD_OUTCOME" = failure
+              test "$NATIVE_OUTCOME" = skipped
+              test "$OFFLINE_OUTCOME" = skipped
+              exit 0
+              ;;
+            native-smoke-failure)
+              test "$NATIVE_OUTCOME" = failure
+              test "$OFFLINE_OUTCOME" = success
+              ;;
+            offline-smoke-failure)
+              test "$NATIVE_OUTCOME" = success
+              test "$OFFLINE_OUTCOME" = failure
+              ;;
+            *) exit 64 ;;
+          esac
+          test -n "$NATIVE_IMAGE_ID"
+          test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"
+
+      - name: Upload server debug-image control evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-debug-image-control-${{ matrix.scenario }}
+          path: job_logs/server-debug-image-${{ matrix.scenario }}.json
+          if-no-files-found: error
+
+  verify-server-debug-image-controls:
+    name: Verify server debug-image control evidence
+    needs: server-debug-image
+    if: always() && inputs.debug-verification-scenario == 'suite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download server debug-image control evidence
+        uses: actions/download-artifact@v8
+        with:
+          pattern: server-debug-image-control-*
+          path: job_logs/server-debug-image-controls
+          merge-multiple: true
+
+      - name: Verify every server debug-image scenario crossed the job boundary
+        env:
+          MATRIX_RESULT: ${{ needs.server-debug-image.result }}
+        run: node scripts/ci/verify-server-debug-image-controls.mjs job_logs/server-debug-image-controls
+
+  verify-server-debug-image-negative-gates:
+    name: Verify server debug-image failures remain blocking
+    if: inputs.debug-verification-scenario == 'suite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Dispatch and observe unmasked failure gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PARENT_RUN_ID: ${{ github.run_id }}
+          PARENT_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/ci/verify-server-debug-image-negative-gates.mjs
+
+      - name: Upload server debug-image negative-gate evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-debug-image-negative-gates
+          path: job_logs/server-debug-image-negative-gates.json
+          if-no-files-found: error
