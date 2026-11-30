@@ -659,11 +659,34 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 etc, directory, actual, plan['private_mirrorlist'], True)]
             catalog = microsoft_catalog_packages(directory, participating_architectures())
             def resolve_without_microsoft(options, required_packages):
-                rows = transaction(options, required_packages)
-                overlap = dependency_closure_names(options, required_packages, rows) & catalog
+                try:
+                    rows = transaction(options, required_packages)
+                except subprocess.TimeoutExpired:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=native-simulation reason=timeout', flush=True)
+                    raise
+                except subprocess.CalledProcessError as error:
+                    code = error.returncode if isinstance(error.returncode, int) and 0 <= error.returncode <= 255 else 'other'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=native-simulation reason=native-exit code=' + str(code), flush=True)
+                    raise
+                try:
+                    closure = dependency_closure_names(options, required_packages, rows)
+                except ValueError as error:
+                    reason = 'ambiguous-virtual' if str(error) == 'ambiguous-virtual-dependency' else 'invalid-evidence'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=' + reason, flush=True)
+                    raise
+                except subprocess.TimeoutExpired:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=timeout', flush=True)
+                    raise
+                except subprocess.CalledProcessError as error:
+                    code = error.returncode if isinstance(error.returncode, int) and 0 <= error.returncode <= 255 else 'other'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=native-exit code=' + str(code), flush=True)
+                    raise
+                overlap = closure & catalog
                 if overlap:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=overlap-verdict result=required-package-overlap', flush=True)
                     print('APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap', flush=True)
                     raise ValueError('microsoft-source-required')
+                print('APT-MIRROR proof=microsoft-source-independence phase=overlap-verdict result=independent', flush=True)
                 return rows
             result = pipeline(run, resolve_without_microsoft, private_options, packages,
                               remaining, lambda code: retry(code, True, 'independence-'), 'independence-')
