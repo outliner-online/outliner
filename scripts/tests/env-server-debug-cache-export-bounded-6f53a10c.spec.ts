@@ -32,6 +32,8 @@ describe("server debug image cache export", () => {
     const build = step("Build server debug image");
     const delayedEndpoint = step("Start controlled delayed cache endpoint");
     const cacheExport = step("Export server debug image cache");
+    const cacheStart = step("Record server debug image cache export start");
+    const cacheTiming = step("Record server debug image cache export duration");
     const stopDelayedEndpoint = step("Stop controlled delayed cache endpoint");
     const diagnostic = step("Report incomplete server debug image cache export");
     const nativeSmoke = step("Verify native modules load in the built image");
@@ -76,6 +78,10 @@ describe("server debug image cache export", () => {
     test("prompt errors and a real runner timeout remain visible and reach both smokes", () => {
         expect(cacheExport["continue-on-error"]).toBe(true);
         expect(cacheExport["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]);
+        expect(cacheStart.run).toContain("date +%s");
+        expect(cacheTiming.if).toContain("steps.debug-cache-start.outcome == 'success'");
+        expect(cacheTiming.run).toContain("duration-seconds=$duration_seconds");
+        expect(cacheTiming.run).toContain("bound-seconds=300");
         expect(delayedEndpoint.if).toContain("cache-timeout");
         expect(delayedEndpoint.run).toContain('listener.bind(("127.0.0.1", 5007))');
         expect(delayedEndpoint.run).toContain("RUNNER_TRACKING_ID= nohup python3");
@@ -130,9 +136,11 @@ describe("server debug image cache export", () => {
             expect(verifyControl.run).toContain(`${scenario})`);
         }
         expect(verifyControl.if).toBe("always()");
-        expect(verifyControl.run).toContain('if test "$CACHE_OUTCOME" = success');
+        expect(verifyControl.run).toContain('test "$CACHE_OUTCOME" = success');
         expect(verifyControl.run).toContain('test "$CACHE_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$DIAGNOSTIC_OUTCOME" = success');
+        expect(verifyControl.run).toContain('test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"');
+        expect(verifyControl.run).toContain('test "$CACHE_DURATION_SECONDS" -ge "$CACHE_BOUND_SECONDS"');
         expect(verifyControl.run).toContain('test "$NATIVE_IMAGE_ID" = "$OFFLINE_IMAGE_ID"');
         expect(verifyControl.run).toContain('test "$BUILD_OUTCOME" = failure');
         expect(verifyControl.run).toContain('test "$NATIVE_OUTCOME" = failure');

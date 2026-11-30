@@ -204,6 +204,11 @@ jobs:
       # Exporting the cache is only an optimization. Keep it separate from the
       # authoritative build/load above so a cache-service failure cannot skip
       # the checks of the image that this job just loaded.
+      - name: Record server debug image cache export start
+        id: debug-cache-start
+        if: steps.debug-build.outcome == 'success'
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Start controlled delayed cache endpoint
         if: steps.debug-build.outcome == 'success' && matrix.scenario == 'cache-timeout'
         run: |
@@ -252,6 +257,18 @@ jobs:
           if test -f "$RUNNER_TEMP/debug-cache-delay.pid"; then
             kill "$(cat "$RUNNER_TEMP/debug-cache-delay.pid")" 2>/dev/null || true
           fi
+
+      - name: Record server debug image cache export duration
+        id: debug-cache-timing
+        if: always() && steps.debug-cache-start.outcome == 'success'
+        env:
+          START_EPOCH: ${{ steps.debug-cache-start.outputs.epoch }}
+        run: |
+          end_epoch="$(date +%s)"
+          duration_seconds="$((end_epoch - START_EPOCH))"
+          echo "duration-seconds=$duration_seconds" >> "$GITHUB_OUTPUT"
+          echo "bound-seconds=300" >> "$GITHUB_OUTPUT"
+          echo "Cache export elapsed seconds: $duration_seconds (bound: 300)"
 
       - name: Report incomplete server debug image cache export
         id: debug-cache-diagnostic
@@ -334,6 +351,8 @@ jobs:
           BUILD_OUTCOME: ${{ steps.debug-build.outcome }}
           CACHE_OUTCOME: ${{ steps.debug-cache-export.outcome }}
           DIAGNOSTIC_OUTCOME: ${{ steps.debug-cache-diagnostic.outcome }}
+          CACHE_DURATION_SECONDS: ${{ steps.debug-cache-timing.outputs.duration-seconds }}
+          CACHE_BOUND_SECONDS: ${{ steps.debug-cache-timing.outputs.bound-seconds }}
           NATIVE_OUTCOME: ${{ steps.debug-native-smoke.outcome }}
           OFFLINE_OUTCOME: ${{ steps.debug-offline-smoke.outcome }}
           NATIVE_IMAGE_ID: ${{ steps.debug-native-smoke.outputs.image-id }}
@@ -342,7 +361,7 @@ jobs:
           mkdir -p job_logs
           node -e '
             const fs = require("fs");
-            const keys = ["SCENARIO", "BUILD_OUTCOME", "CACHE_OUTCOME", "DIAGNOSTIC_OUTCOME", "NATIVE_OUTCOME", "OFFLINE_OUTCOME", "NATIVE_IMAGE_ID", "OFFLINE_IMAGE_ID"];
+            const keys = ["SCENARIO", "BUILD_OUTCOME", "CACHE_OUTCOME", "DIAGNOSTIC_OUTCOME", "CACHE_DURATION_SECONDS", "CACHE_BOUND_SECONDS", "NATIVE_OUTCOME", "OFFLINE_OUTCOME", "NATIVE_IMAGE_ID", "OFFLINE_IMAGE_ID"];
             const evidence = Object.fromEntries(keys.map((key) => [key.toLowerCase(), process.env[key] ?? ""]));
             evidence.jobtimeoutminutes = 30;
             fs.writeFileSync(`job_logs/server-debug-image-${process.env.SCENARIO}.json`, JSON.stringify(evidence) + "\n");
@@ -350,24 +369,22 @@ jobs:
           case "$SCENARIO" in
             normal)
               test "$BUILD_OUTCOME" = success
-              if test "$CACHE_OUTCOME" = success; then
-                test "$DIAGNOSTIC_OUTCOME" = skipped
-              else
-                test "$CACHE_OUTCOME" = failure
-                test "$DIAGNOSTIC_OUTCOME" = success
-              fi
+              test "$CACHE_OUTCOME" = success
+              test "$DIAGNOSTIC_OUTCOME" = skipped
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
             cache-error)
               test "$CACHE_OUTCOME" = failure
               test "$DIAGNOSTIC_OUTCOME" = success
+              test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
             cache-timeout)
               test "$CACHE_OUTCOME" = failure
               test "$DIAGNOSTIC_OUTCOME" = success
+              test "$CACHE_DURATION_SECONDS" -ge "$CACHE_BOUND_SECONDS"
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;

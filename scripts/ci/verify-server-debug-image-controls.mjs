@@ -25,18 +25,17 @@ if (evidence.size !== expected.size) {
     throw new Error(`Missing scenario evidence: ${missing.join(", ")}`);
 }
 
-assertOutcomes("normal", { build_outcome: "success", native_outcome: "success", offline_outcome: "success" });
-const normal = evidence.get("normal");
-const normalCacheOutcomeIsValid = (normal.cache_outcome === "success" && normal.diagnostic_outcome === "skipped")
-    || (normal.cache_outcome === "failure" && normal.diagnostic_outcome === "success");
-if (!normalCacheOutcomeIsValid) {
-    throw new Error(
-        `normal: cache outcome ${normal.cache_outcome} and diagnostic outcome ${normal.diagnostic_outcome} are inconsistent`,
-    );
-}
-for (const scenario of ["cache-error", "cache-timeout"]) {
-    assertOutcomes(scenario, { cache_outcome: "failure", diagnostic_outcome: "success" });
-}
+assertOutcomes("normal", {
+    build_outcome: "success",
+    cache_outcome: "success",
+    diagnostic_outcome: "skipped",
+    native_outcome: "success",
+    offline_outcome: "success",
+});
+assertOutcomes("cache-error", { cache_outcome: "failure", diagnostic_outcome: "success" });
+assertOutcomes("cache-timeout", { cache_outcome: "failure", diagnostic_outcome: "success" });
+assertTiming("cache-error", (duration, bound) => duration < bound, "prompt cache error did not finish before bound");
+assertTiming("cache-timeout", (duration, bound) => duration >= bound, "delayed cache export did not reach bound");
 for (const scenario of ["normal", "cache-error", "cache-timeout"]) {
     const value = evidence.get(scenario);
     if (!value.native_image_id || value.native_image_id !== value.offline_image_id) {
@@ -50,5 +49,21 @@ function assertOutcomes(scenario, outcomes) {
         if (value[key] !== expectedValue) {
             throw new Error(`${scenario}: expected ${key}=${expectedValue}, got ${value[key]}`);
         }
+    }
+}
+
+function assertTiming(scenario, predicate, message) {
+    const value = evidence.get(scenario);
+    if (!/^\d+$/.test(value.cache_duration_seconds) || !/^\d+$/.test(value.cache_bound_seconds)) {
+        throw new Error(
+            `${scenario}: missing numeric cache timing evidence (duration=${value.cache_duration_seconds}, bound=${value.cache_bound_seconds})`,
+        );
+    }
+    const duration = Number(value.cache_duration_seconds);
+    const bound = Number(value.cache_bound_seconds);
+    if (!Number.isFinite(duration) || !Number.isFinite(bound) || bound !== 300 || !predicate(duration, bound)) {
+        throw new Error(
+            `${scenario}: ${message} (duration=${value.cache_duration_seconds}, bound=${value.cache_bound_seconds})`,
+        );
     }
 }
