@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -80,6 +81,26 @@ export function verifyNegativeGateEvidence(scenario, run, jobs) {
     );
 }
 
+export function negativeGateEvidenceRecord(scenario, run, jobs) {
+    const expectedName = `Build server debug image (${scenario})`;
+    const job = jobs.find((candidate) =>
+        candidate.name === expectedName || candidate.name.endsWith(` / ${expectedName}`)
+    );
+    return {
+        scenario,
+        runId: run.id,
+        runAttempt: run.run_attempt,
+        headSha: run.head_sha,
+        workflowConclusion: run.conclusion,
+        job: {
+            id: job.id,
+            name: job.name,
+            conclusion: job.conclusion,
+            steps: Object.fromEntries(job.steps.map((step) => [step.name, step.conclusion])),
+        },
+    };
+}
+
 async function main() {
     const repository = required("REPOSITORY");
     const headRef = required("HEAD_REF");
@@ -92,6 +113,7 @@ async function main() {
         Authorization: `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
     };
+    const evidence = [];
 
     const github = async (path, init = {}) => {
         const response = await fetch(`https://api.github.com${path}`, { ...init, headers });
@@ -124,8 +146,19 @@ async function main() {
         const completed = await waitForCompletion(github, repository, run.id);
         const jobs = await github(`/repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
         verifyNegativeGateEvidence(scenario, completed, jobs.jobs);
-        console.log(`${scenario}: observed intended blocking failure in ${completed.html_url}`);
+        evidence.push(negativeGateEvidenceRecord(scenario, completed, jobs.jobs));
+        // Preserve the verified native conclusions in the parent artifact, then
+        // remove the deliberately red diagnostic run. A successful negative
+        // control must not masquerade as a current CI failure for the PR.
+        await github(`/repos/${repository}/actions/runs/${run.id}`, { method: "DELETE" });
+        console.log(`${scenario}: observed intended blocking failure in diagnostic run ${run.id}`);
     }
+
+    fs.mkdirSync("job_logs", { recursive: true });
+    fs.writeFileSync(
+        "job_logs/server-debug-image-negative-gates.json",
+        `${JSON.stringify(evidence, undefined, 2)}\n`,
+    );
 }
 
 async function waitForRun(github, repository, headRef, match) {

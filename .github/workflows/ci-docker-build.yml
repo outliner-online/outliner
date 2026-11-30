@@ -443,3 +443,10 @@ jobs:
           PARENT_RUN_ID: ${{ github.run_id }}
           PARENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: node scripts/ci/verify-server-debug-image-negative-gates.mjs
+
+      - name: Upload server debug-image negative-gate evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-debug-image-negative-gates
+          path: job_logs/server-debug-image-negative-gates.json
+          if-no-files-found: error

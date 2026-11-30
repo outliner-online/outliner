@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { findMatchingRun, verifyNegativeGateEvidence } from "../ci/verify-server-debug-image-negative-gates.mjs";
+import {
+    findMatchingRun,
+    negativeGateEvidenceRecord,
+    verifyNegativeGateEvidence,
+} from "../ci/verify-server-debug-image-negative-gates.mjs";
 
 /** @feature ENV-6f53a10c
  *  Title: Bounded optional server debug cache export
@@ -63,6 +67,30 @@ describe("unmasked server debug-image gate evidence", () => {
         const { run, jobs } = evidence("build-failure");
         jobs[0].name = `run-debug-gate / ${jobs[0].name}`;
         expect(() => verifyNegativeGateEvidence("build-failure", run, jobs)).not.toThrow();
+    });
+
+    test("retains the native run, job, and step conclusions as parent evidence", () => {
+        const { run, jobs } = evidence("native-smoke-failure");
+        Object.assign(run, { id: 123, run_attempt: 2, head_sha: "abc" });
+        Object.assign(jobs[0], { id: 456 });
+        const record = negativeGateEvidenceRecord("native-smoke-failure", run, jobs);
+        expect(record).toMatchObject({
+            scenario: "native-smoke-failure",
+            runId: 123,
+            runAttempt: 2,
+            headSha: "abc",
+            workflowConclusion: "failure",
+            job: {
+                id: 456,
+                conclusion: "failure",
+                steps: {
+                    [names.build]: "success",
+                    [names.native]: "failure",
+                    [names.offline]: "success",
+                    [names.oracle]: "success",
+                },
+            },
+        });
     });
 
     test("rejects a wrong failure even when the workflow and native job are red", () => {

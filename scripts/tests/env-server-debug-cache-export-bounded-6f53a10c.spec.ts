@@ -14,6 +14,10 @@ const workflow = YAML.parse(fs.readFileSync(path.join(root, ".github/workflows/c
 const diagnosticWorkflow = YAML.parse(
     fs.readFileSync(path.join(root, ".github/workflows/firefox-selection-diagnostic.yml"), "utf8"),
 );
+const negativeGateVerifier = fs.readFileSync(
+    path.join(root, "scripts/ci/verify-server-debug-image-negative-gates.mjs"),
+    "utf8",
+);
 const job = workflow.jobs["server-debug-image"];
 const evidenceJob = workflow.jobs["verify-server-debug-image-controls"];
 const negativeGateJob = workflow.jobs["verify-server-debug-image-negative-gates"];
@@ -139,13 +143,23 @@ describe("server debug image cache export", () => {
         expect(evidenceJob.steps.at(-1).env.MATRIX_RESULT).toBe("${{ needs.server-debug-image.result }}");
         expect(negativeGateJob.if).toContain("inputs.debug-verification-scenario == 'suite'");
         expect(negativeGateJob.permissions.actions).toBe("write");
-        expect(negativeGateJob.steps.at(-1).run).toContain("verify-server-debug-image-negative-gates.mjs");
-        expect(negativeGateJob.steps.at(-1).env).toMatchObject({
+        expect(negativeGateJob.steps.at(-2).run).toContain("verify-server-debug-image-negative-gates.mjs");
+        expect(negativeGateJob.steps.at(-2).env).toMatchObject({
             HEAD_REF: "${{ github.event.pull_request.head.ref || github.ref_name }}",
             HEAD_SHA: "${{ github.event.pull_request.head.sha || github.sha }}",
             PARENT_RUN_ID: "${{ github.run_id }}",
             PARENT_RUN_ATTEMPT: "${{ github.run_attempt }}",
         });
+        expect(negativeGateJob.steps.at(-1)).toMatchObject({
+            uses: "actions/upload-artifact@v7",
+            with: {
+                name: "server-debug-image-negative-gates",
+                path: "job_logs/server-debug-image-negative-gates.json",
+                "if-no-files-found": "error",
+            },
+        });
+        expect(negativeGateVerifier).toContain('"job_logs/server-debug-image-negative-gates.json"');
+        expect(negativeGateVerifier).toContain('{ method: "DELETE" }');
         expect(diagnosticWorkflow.jobs["server-debug-image-gate"].uses).toBe(
             "./.github/workflows/ci-docker-build.yml",
         );
