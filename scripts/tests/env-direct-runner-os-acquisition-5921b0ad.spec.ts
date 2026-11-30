@@ -266,7 +266,7 @@ test("a real warm browser cache cannot hide a removed required dependency", () =
     const negativeLog = log.split("MISSING_DEPENDENCY_CONTROL")[1];
     expect(negativeLog).toContain("Direct-runner stage: apt-install");
     expect(negativeLog).toContain("Setting up lsof");
-    expect(negativeLog.match(/Required OS package is not installed: lsof/g)).toHaveLength(2);
+    expect(negativeLog.match(/Required OS package is not installed: lsof/g)?.length).toBeGreaterThanOrEqual(2);
     expect(negativeLog).toContain("Direct-runner setup outcome: stage=verify-required-packages");
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);

@@ -26,6 +26,44 @@ warm_observed_control() {
   E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
   dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
   ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
+  # Capture the native resolver evidence while the signed Ubuntu indices are
+  # still available. The observed-layout test deliberately removes all source
+  # files below, so recomputing the transaction later would be non-authoritative.
+  python3 - <<'PY'
+import importlib.util, pathlib, re, subprocess, sys
+path = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')
+sys.path.insert(0, str(path.parent))
+spec = importlib.util.spec_from_file_location('mirror', path)
+mirror = importlib.util.module_from_spec(spec); spec.loader.exec_module(mirror)
+packages = mirror.required('firefox')
+depends = subprocess.check_output([
+    'apt-cache', 'depends', '--recurse', '--no-recommends', '--no-suggests',
+    '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
+], text=True)
+providers = mirror.installed_package_providers()
+lines = depends.splitlines()
+choices = []
+for index, line in enumerate(lines[:-1]):
+    match = re.match(r'^\s*\|(?:Pre)?Depends:\s*<([^>]+)>', line)
+    if not match:
+        continue
+    virtual = match.group(1)
+    next_name = lines[index + 1].strip().split(':')[0]
+    choices.extend((virtual, concrete) for concrete in providers.get(virtual, ())
+                   if concrete == next_name)
+if not choices:
+    raise SystemExit('fixture requires a leading alternative selected by an installed provider')
+virtual, concrete = sorted(choices)[0]
+rows = mirror.transaction([], packages)
+if not rows:
+    raise SystemExit('fixture requires an unrelated concrete transaction row')
+if concrete in mirror.resolved_package_names(rows):
+    raise SystemExit('installed leading-alternative provider unexpectedly appears in transaction')
+pathlib.Path('/tmp/microsoft-provider-name').write_text(concrete)
+pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
+    f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
+    f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
+PY
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
@@ -86,43 +124,7 @@ write_microsoft_catalog() {
   elif [ "$supplies_required" = 2 ]; then
     printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   elif [ "$supplies_required" = 3 ]; then
-    provider=$(python3 - <<'PY'
-import importlib.util, pathlib, subprocess, sys
-path = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')
-sys.path.insert(0, str(path.parent))
-spec = importlib.util.spec_from_file_location('mirror', path)
-mirror = importlib.util.module_from_spec(spec); spec.loader.exec_module(mirror)
-packages = mirror.required('firefox')
-depends = subprocess.check_output([
-    'apt-cache', 'depends', '--recurse', '--no-recommends', '--no-suggests',
-    '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
-], text=True)
-providers = mirror.installed_package_providers()
-lines = depends.splitlines()
-choices = []
-for index, line in enumerate(lines[:-1]):
-    match = __import__('re').match(r'^\s*\|(?:Pre)?Depends:\s*<([^>]+)>', line)
-    if not match:
-        continue
-    virtual = match.group(1)
-    next_name = lines[index + 1].strip().split(':')[0]
-    for concrete in providers.get(virtual, ()):
-        if concrete == next_name:
-            choices.append((virtual, concrete))
-if not choices:
-    raise SystemExit('fixture requires a leading alternative selected by an installed provider')
-virtual, concrete = sorted(choices)[0]
-rows = mirror.transaction([], packages)
-if not rows:
-    raise SystemExit('fixture requires an unrelated concrete transaction row')
-if concrete in mirror.resolved_package_names(rows):
-    raise SystemExit('installed leading-alternative provider unexpectedly appears in transaction')
-pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
-    f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
-    f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
-print(concrete)
-PY
-)
+    provider=$(cat /tmp/microsoft-provider-name)
     printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
   else
     printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
