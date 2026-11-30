@@ -53,8 +53,12 @@ export function verifyNegativeGateEvidence(scenario, run, jobs) {
     expectStep("Build server debug image", "success");
     const cacheConclusion = step("Export server debug image cache");
     const diagnosticConclusion = step("Report incomplete server debug image cache export");
-    const validCacheState = (cacheConclusion === "success" && diagnosticConclusion === "skipped")
-        || (cacheConclusion === "failure" && diagnosticConclusion === "success");
+    // The Jobs API reports a step guarded by `continue-on-error` as successful
+    // even when its expression-level outcome was a failure.  The following
+    // diagnostic is conditioned on that raw outcome, so its successful
+    // execution is the authoritative signal for a tolerated export failure.
+    const validCacheState = cacheConclusion === "success"
+        && (diagnosticConclusion === "skipped" || diagnosticConclusion === "success");
     if (!validCacheState) {
         throw new Error(
             `${scenario}: cache ${cacheConclusion} and diagnostic ${diagnosticConclusion} are inconsistent`,

@@ -82,6 +82,32 @@ describe("unmasked server debug-image gate evidence", () => {
         );
     });
 
+    test.each(["native-smoke-failure", "offline-smoke-failure"])(
+        "accepts a masked optional cache failure alongside the intended %s",
+        (scenario) => {
+            const { run, jobs } = evidence(scenario);
+            // GitHub's Jobs API masks the continue-on-error export failure as
+            // success; the successful diagnostic preserves the raw outcome.
+            setStep(jobs, names.cache, "success");
+            setStep(jobs, names.diagnostic, "success");
+            expect(() => verifyNegativeGateEvidence(scenario, run, jobs)).not.toThrow();
+        },
+    );
+
+    test.each([
+        ["cancelled", "success"],
+        ["skipped", "success"],
+        ["success", "failure"],
+        ["success", "cancelled"],
+    ])("rejects cache %s with diagnostic %s", (cache, diagnostic) => {
+        const { run, jobs } = evidence("native-smoke-failure");
+        setStep(jobs, names.cache, cache);
+        setStep(jobs, names.diagnostic, diagnostic);
+        expect(() => verifyNegativeGateEvidence("native-smoke-failure", run, jobs)).toThrow(
+            new RegExp(`cache ${cache} and diagnostic ${diagnostic} are inconsistent`),
+        );
+    });
+
     test("matches only the exact head and newly dispatched unique attempt", () => {
         const match = { verificationToken: "44-2-build-failure-nonce", headSha: "new", dispatchedAfter: 2_000 };
         const oldAttempt = {
