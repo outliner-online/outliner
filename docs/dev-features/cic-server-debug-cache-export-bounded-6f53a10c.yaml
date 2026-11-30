@@ -14,3 +14,4 @@ changes:
 tests:
   - scripts/tests/env-server-debug-cache-export-bounded-6f53a10c.spec.ts
   - scripts/tests/env-server-debug-cache-evidence-6f53a10c.spec.ts
+  - scripts/tests/env-server-debug-negative-gate-evidence-6f53a10c.spec.ts

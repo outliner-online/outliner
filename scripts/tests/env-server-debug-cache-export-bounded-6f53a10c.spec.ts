@@ -141,6 +141,7 @@ describe("server debug image cache export", () => {
             HEAD_REF: "${{ github.event.pull_request.head.ref || github.ref_name }}",
             HEAD_SHA: "${{ github.event.pull_request.head.sha || github.sha }}",
             PARENT_RUN_ID: "${{ github.run_id }}",
+            PARENT_RUN_ATTEMPT: "${{ github.run_attempt }}",
         });
     });
 });

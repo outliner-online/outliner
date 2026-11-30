@@ -1,71 +1,142 @@
+import { randomUUID } from "node:crypto";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 const scenarios = ["build-failure", "native-smoke-failure", "offline-smoke-failure"];
-const repository = required("REPOSITORY");
-const headRef = required("HEAD_REF");
-const headSha = required("HEAD_SHA");
-const parentRunId = required("PARENT_RUN_ID");
-const token = required("GH_TOKEN");
-const headers = {
-    Accept: "application/vnd.github+json",
-    Authorization: `Bearer ${token}`,
-    "X-GitHub-Api-Version": "2022-11-28",
-};
 
-for (const scenario of scenarios) {
-    const verificationToken = `${parentRunId}-${scenario}`;
-    await github(`/repos/${repository}/actions/workflows/ci-docker-build.yml/dispatches`, {
-        method: "POST",
-        body: JSON.stringify({
-            ref: headRef,
-            inputs: {
-                "debug-verification-scenario": scenario,
-                "verification-token": verificationToken,
-            },
-        }),
-    });
-
-    const run = await waitForRun(verificationToken);
-    if (run.head_sha !== headSha) {
-        throw new Error(`${scenario}: dispatched ${run.head_sha}, expected exact head ${headSha}`);
-    }
-    const completed = await waitForCompletion(run.id);
-    if (completed.conclusion !== "failure") {
-        throw new Error(`${scenario}: unmasked debug-image gate concluded ${completed.conclusion}, expected failure`);
-    }
-    console.log(`${scenario}: observed blocking failure in ${completed.html_url}`);
+export function findMatchingRun(runs, { verificationToken, headSha, dispatchedAfter }) {
+    const title = `Docker Build gate ${verificationToken}`;
+    return runs.find((run) =>
+        run.display_title === title
+        && run.head_sha === headSha
+        && Date.parse(run.created_at) >= dispatchedAfter
+    );
 }
 
-async function waitForRun(verificationToken) {
+export function verifyNegativeGateEvidence(scenario, run, jobs) {
+    if (run.conclusion !== "failure") {
+        throw new Error(`${scenario}: workflow concluded ${run.conclusion}, expected failure`);
+    }
+    const expectedName = `Build server debug image (${scenario})`;
+    const matchingJobs = jobs.filter((job) => job.name === expectedName);
+    if (matchingJobs.length !== 1) {
+        throw new Error(`${scenario}: expected one native debug job, found ${matchingJobs.length}`);
+    }
+    const job = matchingJobs[0];
+    if (job.conclusion !== "failure") {
+        throw new Error(`${scenario}: native debug job concluded ${job.conclusion}, expected failure`);
+    }
+    const step = (name) => {
+        const matches = job.steps.filter((candidate) => candidate.name === name);
+        if (matches.length !== 1) throw new Error(`${scenario}: expected one ${name} step, found ${matches.length}`);
+        return matches[0].conclusion;
+    };
+    const expectStep = (name, conclusion) => {
+        const actual = step(name);
+        if (actual !== conclusion) throw new Error(`${scenario}: ${name} concluded ${actual}, expected ${conclusion}`);
+    };
+
+    expectStep("Checkout repository", "success");
+    expectStep("Set up Docker Buildx", "success");
+    expectStep("Verify controlled server debug-image outcome", "success");
+    expectStep("Upload server debug-image control evidence", "success");
+
+    if (scenario === "build-failure") {
+        expectStep("Build server debug image", "failure");
+        expectStep("Export server debug image cache", "skipped");
+        expectStep("Report incomplete server debug image cache export", "skipped");
+        expectStep("Verify native modules load in the built image", "skipped");
+        expectStep("Verify both SQLite bindings and SQL engines in the debug image", "skipped");
+        return;
+    }
+
+    expectStep("Build server debug image", "success");
+    const cacheConclusion = step("Export server debug image cache");
+    const diagnosticConclusion = step("Report incomplete server debug image cache export");
+    const validCacheState = (cacheConclusion === "success" && diagnosticConclusion === "skipped")
+        || (cacheConclusion === "failure" && diagnosticConclusion === "success");
+    if (!validCacheState) {
+        throw new Error(
+            `${scenario}: cache ${cacheConclusion} and diagnostic ${diagnosticConclusion} are inconsistent`,
+        );
+    }
+    expectStep(
+        "Verify native modules load in the built image",
+        scenario === "native-smoke-failure" ? "failure" : "success",
+    );
+    expectStep(
+        "Verify both SQLite bindings and SQL engines in the debug image",
+        scenario === "offline-smoke-failure" ? "failure" : "success",
+    );
+}
+
+async function main() {
+    const repository = required("REPOSITORY");
+    const headRef = required("HEAD_REF");
+    const headSha = required("HEAD_SHA");
+    const parentRunId = required("PARENT_RUN_ID");
+    const parentRunAttempt = required("PARENT_RUN_ATTEMPT");
+    const token = required("GH_TOKEN");
+    const headers = {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+    };
+
+    const github = async (path, init = {}) => {
+        const response = await fetch(`https://api.github.com${path}`, { ...init, headers });
+        if (response.status === 204) return undefined;
+        if (!response.ok) throw new Error(`GitHub API ${response.status}: ${await response.text()}`);
+        return response.json();
+    };
+
+    for (const scenario of scenarios) {
+        const verificationToken = `${parentRunId}-${parentRunAttempt}-${scenario}-${randomUUID()}`;
+        const dispatchedAfter = Date.now() - 1_000;
+        await github(`/repos/${repository}/actions/workflows/ci-docker-build.yml/dispatches`, {
+            method: "POST",
+            body: JSON.stringify({
+                ref: headRef,
+                inputs: {
+                    "debug-verification-scenario": scenario,
+                    "verification-token": verificationToken,
+                },
+            }),
+        });
+
+        const run = await waitForRun(github, repository, headRef, {
+            verificationToken,
+            headSha,
+            dispatchedAfter,
+        });
+        const completed = await waitForCompletion(github, repository, run.id);
+        const jobs = await github(`/repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+        verifyNegativeGateEvidence(scenario, completed, jobs.jobs);
+        console.log(`${scenario}: observed intended blocking failure in ${completed.html_url}`);
+    }
+}
+
+async function waitForRun(github, repository, headRef, match) {
     for (let attempt = 0; attempt < 60; attempt++) {
         const response = await github(
             `/repos/${repository}/actions/workflows/ci-docker-build.yml/runs?event=workflow_dispatch&branch=${
                 encodeURIComponent(headRef)
             }&per_page=20`,
         );
-        const run = response.workflow_runs.find((candidate) =>
-            candidate.display_title === `Docker Build gate ${verificationToken}`
-        );
+        const run = findMatchingRun(response.workflow_runs, match);
         if (run) return run;
         await delay(2_000);
     }
-    throw new Error(`Timed out locating dispatched run ${verificationToken}`);
+    throw new Error(`Timed out locating dispatched run ${match.verificationToken}`);
 }
 
-async function waitForCompletion(runId) {
+async function waitForCompletion(github, repository, runId) {
     for (let attempt = 0; attempt < 180; attempt++) {
         const run = await github(`/repos/${repository}/actions/runs/${runId}`);
         if (run.status === "completed") return run;
         await delay(2_000);
     }
     throw new Error(`Timed out waiting for dispatched run ${runId}`);
-}
-
-async function github(path, init = {}) {
-    const response = await fetch(`https://api.github.com${path}`, { ...init, headers });
-    if (response.status === 204) return undefined;
-    if (!response.ok) throw new Error(`GitHub API ${response.status}: ${await response.text()}`);
-    return response.json();
 }
 
 function required(name) {
@@ -77,3 +148,5 @@ function required(name) {
 function delay(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
