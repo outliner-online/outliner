@@ -44,7 +44,7 @@ assertOutcomes("cache-error", { cache_outcome: "failure", diagnostic_outcome: "s
 assertOutcomes("cache-timeout", { cache_outcome: "failure", diagnostic_outcome: "success" });
 assertTiming("cache-error", (duration, bound) => duration < bound, "prompt cache error did not finish before bound");
 assertTiming("cache-timeout", (duration, bound) => duration >= bound, "delayed cache export did not reach bound");
-for (const scenario of ["normal", "cache-error", "cache-timeout"]) {
+for (const scenario of ["normal", "cache-healthy", "cache-error", "cache-timeout"]) {
     const value = evidence.get(scenario);
     if (!value.native_image_id || value.native_image_id !== value.offline_image_id) {
         throw new Error(`${scenario}: smoke steps did not report the same non-empty image identity`);

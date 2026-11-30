@@ -73,6 +73,12 @@ test("aggregates executed debug-image scenario outcomes and rejects missing prod
     expect(() => runVerifier(directory)).toThrow(/cache-healthy: expected cache_outcome=success, got failure/);
     healthy.cache_outcome = "success";
     healthy.diagnostic_outcome = "skipped";
+    healthy.offline_image_id = "sha256:stale";
+    fs.writeFileSync(path.join(directory, "cache-healthy.json"), JSON.stringify(healthy));
+    expect(() => runVerifier(directory)).toThrow(
+        /cache-healthy: smoke steps did not report the same non-empty image identity/,
+    );
+    healthy.offline_image_id = healthy.native_image_id;
     fs.writeFileSync(path.join(directory, "cache-healthy.json"), JSON.stringify(healthy));
 
     const timeout = JSON.parse(fs.readFileSync(path.join(directory, "cache-timeout.json"), "utf8"));
