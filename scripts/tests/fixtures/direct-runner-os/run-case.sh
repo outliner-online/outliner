@@ -386,16 +386,16 @@ PY
     E2E_OS_BUDGET_SECONDS=15 bash /fixture/scripts/setup-direct-runner-os.sh
     ;;
   missing)
-    # A real warm browser cache cannot make an absent package pass verification.
+    # Keep the real acquisition and setup path, but remove lsof immediately
+    # after each APT package transaction to model an incomplete installation.
     bash /fixture/scripts/setup-direct-runner-os.sh
     dpkg --remove --force-depends lsof
     test -d /root/.cache/ms-playwright
+    cat > /etc/apt/apt.conf.d/99fixture-missing-package <<'EOF'
+DPkg::Post-Invoke { "dpkg --remove --force-depends lsof >/dev/null 2>&1 || true"; };
+EOF
     echo MISSING_DEPENDENCY_CONTROL
-    # This genuine APT success only downloads; it cannot prove installation.
-    apt-get -y --download-only install lsof
-    echo REAL_DOWNLOAD_ONLY_COMPLETED
-    source /fixture/scripts/common-functions.sh
-    verify_required_os_packages lsof
+    bash /fixture/scripts/setup-direct-runner-os.sh
     ;;
   *) exit 64 ;;
 esac
