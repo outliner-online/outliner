@@ -112,7 +112,7 @@ describe("server debug image cache export", () => {
         expect(workflow.on.workflow_call.inputs["debug-verification-scenario"].default).toBe("suite");
         expect(workflow.jobs["server-image"].if).toContain("inputs.debug-verification-scenario == 'suite'");
         expect(job.strategy["fail-fast"]).toBe(false);
-        for (const scenario of ["normal", "cache-error", "cache-timeout"]) {
+        for (const scenario of ["normal", "cache-healthy", "cache-error", "cache-timeout"]) {
             expect(job.strategy.matrix.scenario).toContain(`\"${scenario}\"`);
         }
         for (const scenario of ["build-failure", "native-smoke-failure", "offline-smoke-failure"]) {
@@ -120,6 +120,7 @@ describe("server debug image cache export", () => {
         }
         expect(workflow.on.workflow_dispatch.inputs["debug-verification-scenario"].options).toEqual([
             "normal",
+            "cache-healthy",
             "cache-error",
             "cache-timeout",
             "build-failure",
@@ -127,6 +128,7 @@ describe("server debug image cache export", () => {
             "offline-smoke-failure",
         ]);
         for (const scenario of [
+            "cache-healthy",
             "cache-error",
             "cache-timeout",
             "build-failure",
@@ -136,8 +138,10 @@ describe("server debug image cache export", () => {
             expect(verifyControl.run).toContain(`${scenario})`);
         }
         expect(verifyControl.if).toBe("always()");
+        expect(verifyControl.run).toContain("normal|cache-error)");
         expect(verifyControl.run).toContain('test "$CACHE_OUTCOME" = success');
         expect(verifyControl.run).toContain('test "$CACHE_OUTCOME" = failure');
+        expect(verifyControl.run).toContain("success:skipped|failure:success");
         expect(verifyControl.run).toContain('test "$DIAGNOSTIC_OUTCOME" = success');
         expect(verifyControl.run).toContain('test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"');
         expect(verifyControl.run).toContain('test "$CACHE_DURATION_SECONDS" -ge "$CACHE_BOUND_SECONDS"');

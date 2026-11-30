@@ -9,6 +9,7 @@ if (process.env.MATRIX_RESULT !== "success") {
 
 const expected = new Set([
     "normal",
+    "cache-healthy",
     "cache-error",
     "cache-timeout",
 ]);
@@ -27,11 +28,18 @@ if (evidence.size !== expected.size) {
 
 assertOutcomes("normal", {
     build_outcome: "success",
+    native_outcome: "success",
+    offline_outcome: "success",
+});
+assertOptionalCacheOutcome("normal");
+assertOutcomes("cache-healthy", {
+    build_outcome: "success",
     cache_outcome: "success",
     diagnostic_outcome: "skipped",
     native_outcome: "success",
     offline_outcome: "success",
 });
+assertOptionalCacheOutcome("cache-error");
 assertOutcomes("cache-error", { cache_outcome: "failure", diagnostic_outcome: "success" });
 assertOutcomes("cache-timeout", { cache_outcome: "failure", diagnostic_outcome: "success" });
 assertTiming("cache-error", (duration, bound) => duration < bound, "prompt cache error did not finish before bound");
@@ -49,6 +57,18 @@ function assertOutcomes(scenario, outcomes) {
         if (value[key] !== expectedValue) {
             throw new Error(`${scenario}: expected ${key}=${expectedValue}, got ${value[key]}`);
         }
+    }
+}
+
+function assertOptionalCacheOutcome(scenario) {
+    const value = evidence.get(scenario);
+    const healthy = value.cache_outcome === "success" && value.diagnostic_outcome === "skipped";
+    const diagnosedFailure = value.cache_outcome === "failure" && value.diagnostic_outcome === "success";
+    if (!healthy && !diagnosedFailure) {
+        throw new Error(
+            `${scenario}: optional cache outcome was not healthy or visibly diagnosed `
+                + `(cache=${value.cache_outcome}, diagnostic=${value.diagnostic_outcome})`,
+        );
     }
 }
 

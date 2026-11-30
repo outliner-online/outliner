@@ -24,6 +24,13 @@ test("aggregates executed debug-image scenario outcomes and rejects missing prod
             native_outcome: "success",
             offline_outcome: "success",
         },
+        "cache-healthy": {
+            build_outcome: "success",
+            cache_outcome: "success",
+            diagnostic_outcome: "skipped",
+            native_outcome: "success",
+            offline_outcome: "success",
+        },
         "cache-error": {
             cache_outcome: "failure",
             diagnostic_outcome: "success",
@@ -49,11 +56,24 @@ test("aggregates executed debug-image scenario outcomes and rejects missing prod
     normal.cache_outcome = "failure";
     normal.diagnostic_outcome = "success";
     fs.writeFileSync(path.join(directory, "normal.json"), JSON.stringify(normal));
-    expect(() => runVerifier(directory)).toThrow(/normal: expected cache_outcome=success, got failure/);
+    expect(() => runVerifier(directory)).not.toThrow();
+
+    normal.diagnostic_outcome = "skipped";
+    fs.writeFileSync(path.join(directory, "normal.json"), JSON.stringify(normal));
+    expect(() => runVerifier(directory)).toThrow(/optional cache outcome was not healthy or visibly diagnosed/);
 
     normal.cache_outcome = "success";
     normal.diagnostic_outcome = "skipped";
     fs.writeFileSync(path.join(directory, "normal.json"), JSON.stringify(normal));
+
+    const healthy = JSON.parse(fs.readFileSync(path.join(directory, "cache-healthy.json"), "utf8"));
+    healthy.cache_outcome = "failure";
+    healthy.diagnostic_outcome = "success";
+    fs.writeFileSync(path.join(directory, "cache-healthy.json"), JSON.stringify(healthy));
+    expect(() => runVerifier(directory)).toThrow(/cache-healthy: expected cache_outcome=success, got failure/);
+    healthy.cache_outcome = "success";
+    healthy.diagnostic_outcome = "skipped";
+    fs.writeFileSync(path.join(directory, "cache-healthy.json"), JSON.stringify(healthy));
 
     const timeout = JSON.parse(fs.readFileSync(path.join(directory, "cache-timeout.json"), "utf8"));
     timeout.cache_duration_seconds = "2";

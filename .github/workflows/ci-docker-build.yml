@@ -26,6 +26,7 @@ on:
         default: normal
         options:
           - normal
+          - cache-healthy
           - cache-error
           - cache-timeout
           - build-failure
@@ -176,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-error","cache-timeout"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
+        scenario: ${{ fromJSON(inputs.debug-verification-scenario == 'suite' && '["normal","cache-healthy","cache-error","cache-timeout"]' || format('["{0}"]', inputs.debug-verification-scenario)) }}
     permissions:
       contents: read
 
@@ -367,17 +368,24 @@ jobs:
             fs.writeFileSync(`job_logs/server-debug-image-${process.env.SCENARIO}.json`, JSON.stringify(evidence) + "\n");
           '
           case "$SCENARIO" in
-            normal)
+            normal|cache-error)
               test "$BUILD_OUTCOME" = success
-              test "$CACHE_OUTCOME" = success
-              test "$DIAGNOSTIC_OUTCOME" = skipped
+              case "$CACHE_OUTCOME:$DIAGNOSTIC_OUTCOME" in
+                success:skipped|failure:success) ;;
+                *) exit 1 ;;
+              esac
+              if test "$SCENARIO" = cache-error; then
+                test "$CACHE_OUTCOME" = failure
+                test "$DIAGNOSTIC_OUTCOME" = success
+                test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"
+              fi
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
-            cache-error)
-              test "$CACHE_OUTCOME" = failure
-              test "$DIAGNOSTIC_OUTCOME" = success
-              test "$CACHE_DURATION_SECONDS" -lt "$CACHE_BOUND_SECONDS"
+            cache-healthy)
+              test "$BUILD_OUTCOME" = success
+              test "$CACHE_OUTCOME" = success
+              test "$DIAGNOSTIC_OUTCOME" = skipped
               test "$NATIVE_OUTCOME" = success
               test "$OFFLINE_OUTCOME" = success
               ;;
