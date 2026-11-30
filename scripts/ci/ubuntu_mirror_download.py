@@ -492,7 +492,7 @@ def copy_sources(etc, destination, sources, mirrors, omit_unrelated_microsoft=Fa
 
 def transaction(options, packages):
     output = subprocess.check_output(['apt-get', *options, '--simulate', '--no-install-recommends', 'install', *packages],
-                                     env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=10)
+                                     env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
     return [line for line in output.splitlines() if line.startswith(('Inst ', 'Conf ', 'Remv '))]
 
 

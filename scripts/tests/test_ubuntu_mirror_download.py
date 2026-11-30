@@ -60,6 +60,12 @@ class Pipeline(unittest.TestCase):
 
 class MicrosoftCatalog(unittest.TestCase):
     now=datetime(2026,11,29,tzinfo=timezone.utc)
+    def test_transaction_allows_cold_private_indices_to_resolve(self):
+        with patch.object(m.subprocess,'check_output',return_value='Inst selected (1 Ubuntu:26.04 [amd64])\n') as check:
+            self.assertEqual(m.transaction(['-o','Dir::State::lists=/tmp/private'],['required']),
+                             ['Inst selected (1 Ubuntu:26.04 [amd64])'])
+        self.assertEqual(check.call_args.kwargs['timeout'],30)
+
     def test_current_release_without_optional_valid_until_is_accepted(self):
         m.validate_release_current('Date: Fri, 27 Nov 2026 12:52:57 +0000\n',self.now)
     def test_expired_and_stale_catalogs_are_rejected(self):
