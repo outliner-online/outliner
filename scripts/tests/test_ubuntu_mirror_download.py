@@ -95,10 +95,27 @@ class MicrosoftCatalog(unittest.TestCase):
         dependencies='''required\n  Depends: <recursive-virtual>\n'''
         transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
         installed=''
-        selected='Package: selected-package\n\n'
+        selected='Package: selected-package\nProvides: recursive-virtual\n\n'
         with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
             self.assertEqual(m.dependency_closure_names([],['required'],transaction),
                              {'required','recursive-virtual','selected-package'})
+
+    def test_installed_provider_of_leading_alternative_survives_unrelated_transaction(self):
+        dependencies='''required\n |Depends: <virtual-a>\n  Depends: fallback-a\n'''
+        installed='actual-provider-a\tvirtual-a\tii \n'
+        transaction=['Conf unrelated-pending (1 Ubuntu:26.04 [amd64])']
+        selected='Package: unrelated-pending\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','virtual-a','fallback-a','actual-provider-a','unrelated-pending'})
+
+    def test_unrelated_transaction_does_not_resolve_mandatory_virtual(self):
+        dependencies='''required\n  Depends: <virtual-a>\n'''
+        transaction=['Inst unrelated-pending (1 Ubuntu:26.04 [amd64])']
+        selected='Package: unrelated-pending\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'',selected]):
+            with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
+                m.dependency_closure_names([],['required'],transaction)
 
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):

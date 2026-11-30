@@ -367,17 +367,20 @@ def dependency_closure_names(options, packages, transaction_rows=()):
     ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
     transaction_names = resolved_package_names(transaction_rows)
     names = set(packages) | transaction_names
-    virtuals = set()
+    virtuals = {}
     for line in output.splitlines():
         match = re.match(r'^\s*(\|?)(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
         if match:
             name = match.group(2)
             names.add(name)
-            # APT prefixes every unselected branch of an alternative group
-            # with "|".  It is not part of the selected dependency closure,
-            # so it must not make an otherwise concrete selection ambiguous.
-            if '<' in line and not match.group(1):
-                virtuals.add(name)
+            if '<' in line:
+                # A leading "|" identifies a possible alternative, not proof
+                # that the arm is unused.  In particular, apt-cache prints it
+                # for an alternative satisfied by an already-installed
+                # concrete provider which apt-get need not put in its
+                # transaction.  Retain every evidenced provider; only a
+                # providerless alternative may safely be omitted.
+                virtuals[name] = bool(match.group(1))
     providers = installed_package_providers()
     if transaction_names:
         candidate_output = subprocess.check_output([
@@ -385,15 +388,14 @@ def dependency_closure_names(options, packages, transaction_rows=()):
         ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
         for virtual, concrete in package_providers(candidate_output).items():
             providers.setdefault(virtual, set()).update(concrete)
-    for virtual in virtuals:
+    for virtual, is_alternative in virtuals.items():
         concrete = providers.get(virtual)
         if not concrete:
-            # Recursive apt-cache output can retain an unselected virtual
-            # branch after apt-get has produced a concrete transaction.  In
-            # that case the authoritative simulation proves that no provider
-            # from that branch participates.  With no concrete transaction,
-            # however, an unresolved virtual edge remains ambiguous.
-            if not transaction_names:
+            # A transaction row for some other package says nothing about a
+            # mandatory unresolved virtual edge.  Fail closed unless APT
+            # marked this as an alternative for which no concrete provider is
+            # installed or selected.
+            if not is_alternative:
                 raise ValueError('ambiguous-virtual-dependency')
             continue
         names.update(concrete)
