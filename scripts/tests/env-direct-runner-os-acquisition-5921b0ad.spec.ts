@@ -229,6 +229,10 @@ test("a proven unrelated Microsoft 403 is excluded only from private package res
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("proof=microsoft-source-independence status=established");
+    expect(log).toContain("LEADING_VIRTUAL ");
+    expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
+    expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
+    expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
     expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
     expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
     expect(log).toContain("MICROSOFT_UNRELATED_403_READY");

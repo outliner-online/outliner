@@ -97,14 +97,30 @@ depends = subprocess.check_output([
     'apt-cache', 'depends', '--recurse', '--no-recommends', '--no-suggests',
     '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
 ], text=True)
-virtuals = {line.split('<', 1)[1].split('>', 1)[0] for line in depends.splitlines()
-            if 'Depends: <' in line}
 providers = mirror.installed_package_providers()
-choices = sorted((virtual, concrete) for virtual in virtuals
-                 for concrete in providers.get(virtual, ()))
+lines = depends.splitlines()
+choices = []
+for index, line in enumerate(lines[:-1]):
+    match = __import__('re').match(r'^\s*\|(?:Pre)?Depends:\s*<([^>]+)>', line)
+    if not match:
+        continue
+    virtual = match.group(1)
+    next_name = lines[index + 1].strip().split(':')[0]
+    for concrete in providers.get(virtual, ()):
+        if concrete == next_name:
+            choices.append((virtual, concrete))
 if not choices:
-    raise SystemExit('fixture requires an installed concrete virtual provider')
-print(choices[0][1])
+    raise SystemExit('fixture requires a leading alternative selected by an installed provider')
+virtual, concrete = sorted(choices)[0]
+rows = mirror.transaction([], packages)
+if not rows:
+    raise SystemExit('fixture requires an unrelated concrete transaction row')
+if concrete in mirror.resolved_package_names(rows):
+    raise SystemExit('installed leading-alternative provider unexpectedly appears in transaction')
+pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
+    f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
+    f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
+print(concrete)
 PY
 )
     printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
@@ -193,6 +209,14 @@ case "$1" in
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
     start_microsoft_refusal 3
+    cat /tmp/microsoft-provider-preconditions
+    grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
+    provider=$(sed -n 's/^INSTALLED_SELECTED_PROVIDER //p' /tmp/microsoft-provider-preconditions)
+    test -n "$provider"
+    grep -Fxq "PROVIDER_ABSENT_FROM_TRANSACTION $provider" /tmp/microsoft-provider-preconditions
+    grep -Eq '^UNRELATED_TRANSACTION (Inst|Conf|Remv) ' /tmp/microsoft-provider-preconditions
+    test "$(gzip -dc /tmp/microsoft-repo/main/binary-amd64/Packages.gz)" = \
+      "$(printf 'Package: %s\nVersion: 99\nArchitecture: amd64' "$provider")"
     # Certificate-store maintenance is intentionally completed before the
     # observed runner layout is installed. This keeps the fixture's effective
     # APT source contract deterministic across base-image hook changes.
