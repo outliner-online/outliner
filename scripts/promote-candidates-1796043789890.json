@@ -1,0 +1,101 @@
+{
+  "timestamp": "2026-11-30T13:03:09.890Z",
+  "rules": [
+    "no-console",
+    "no-unused-vars"
+  ],
+  "candidates": [
+    {
+      "file": "client/src/lib/yjsService.svelte.ts",
+      "rule": "no-console",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.552Z",
+      "score": 35
+    },
+    {
+      "file": "client/src/lib/yjsService.svelte.ts",
+      "rule": "no-unused-vars",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.552Z",
+      "score": 35
+    },
+    {
+      "file": "client/src/lib/debug.ts",
+      "rule": "no-console",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/debug.ts",
+      "rule": "no-unused-vars",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/env.ts",
+      "rule": "no-console",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/env.ts",
+      "rule": "no-unused-vars",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/foreignEditor.ts",
+      "rule": "no-console",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/foreignEditor.ts",
+      "rule": "no-unused-vars",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/linkPreviewHandler.ts",
+      "rule": "no-console",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    },
+    {
+      "file": "client/src/lib/linkPreviewHandler.ts",
+      "rule": "no-unused-vars",
+      "currentStatus": "clean",
+      "lastModified": "2026-11-30T13:00:44.549Z",
+      "score": 33
+    }
+  ],
+  "proposedChanges": {
+    "no-console": {
+      "files": [
+        "client/src/lib/yjsService.svelte.ts",
+        "client/src/lib/debug.ts",
+        "client/src/lib/env.ts",
+        "client/src/lib/foreignEditor.ts",
+        "client/src/lib/linkPreviewHandler.ts"
+      ],
+      "severity": "error"
+    },
+    "no-unused-vars": {
+      "files": [
+        "client/src/lib/yjsService.svelte.ts",
+        "client/src/lib/debug.ts",
+        "client/src/lib/env.ts",
+        "client/src/lib/foreignEditor.ts",
+        "client/src/lib/linkPreviewHandler.ts"
+      ],
+      "severity": "error"
+    }
+  }
+}
