@@ -64,7 +64,11 @@ describe("ENV-5997c1a0: attempt job read retries", () => {
         const calls: string[] = [];
         const fetchWithoutIds = controlledFetch([200], calls);
         const outcomes = await collectNew4ShardOutcomes(
-            "outliner-online/outliner", "retry-fixture", 1, "fixture-token", async url => {
+            "outliner-online/outliner",
+            "retry-fixture",
+            1,
+            "fixture-token",
+            async url => {
                 const result = await fetchWithoutIds(url);
                 const payload = await result.json() as { jobs?: Array<{ id?: number; }>; };
                 if (payload.jobs) {
