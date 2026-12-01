@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StartupWorkflowTest(unittest.TestCase):
-    def run_case(self, mode, project='core-8', expired=False, artifact_check=None):
+    def run_case(self, mode, project='core-8', expired=False, artifact_check=None,
+                 outer_delay=0):
         with tempfile.TemporaryDirectory(prefix='all-shard-startup-') as directory:
             root = Path(directory)
             (root / 'job_logs').mkdir()
@@ -32,10 +33,50 @@ class StartupWorkflowTest(unittest.TestCase):
             wrapper = wrapper.replace('--timeout-seconds=360', '--timeout-seconds=2')
             wrapper = wrapper.replace('--job-budget-seconds=1320', '--job-budget-seconds=60')
             wrapper = wrapper.replace('--grace-seconds=10', '--grace-seconds=0.15')
+            if mode == 'gap_recover':
+                # Delay retry setup after the first command has returned. The
+                # gap must not be reported as time consumed by attempt one.
+                wrapper = wrapper.replace('    attempt=$((attempt + 1))',
+                                          '    sleep .3\n    attempt=$((attempt + 1))')
             (root / 'scripts/ci/run-e2e-startup.sh').write_text(wrapper)
             fixture = ROOT / 'scripts/tests/fixtures/bounded-startup'
             (root / 'scripts/ci-e2e-start.sh').symlink_to(fixture / 'start.sh')
             (root / 'scripts/control.py').symlink_to(fixture / 'control.py')
+            if mode in ('late_completion', 'post_validation_delay', 'batched_recover'):
+                # Hold the real completion-file validation across the original
+                # deadline without changing the production supervisor command.
+                (root / 'sitecustomize.py').write_text('''
+import pathlib
+import sys
+import time
+
+original_read_text = pathlib.Path.read_text
+progress_delayed = False
+completion_validated = False
+def delayed_completion_read(path, *args, **kwargs):
+    global completion_validated, progress_delayed
+    if (sys.argv[0].endswith('run-bounded-e2e.py')
+            and str(path).endswith('-startup-completed.json')
+            and __import__('os').environ['CONTROL_MODE'] == 'late_completion'):
+        time.sleep(.8)
+    if (sys.argv[0].endswith('run-bounded-e2e.py') and path.name == 'progress.json'
+            and path.exists() and not progress_delayed
+            and __import__('os').environ['CONTROL_MODE'] == 'batched_recover'):
+        progress_delayed = True
+        time.sleep(2.2)
+    result = original_read_text(path, *args, **kwargs)
+    if (sys.argv[0].endswith('run-bounded-e2e.py')
+            and str(path).endswith('-startup-completed.json')
+            and __import__('os').environ['CONTROL_MODE'] == 'post_validation_delay'):
+        completion_validated = True
+    if (sys.argv[0].endswith('run-bounded-e2e.py') and path.name == 'progress.json'
+            and completion_validated and not progress_delayed
+            and __import__('os').environ['CONTROL_MODE'] == 'post_validation_delay'):
+        progress_delayed = True
+        time.sleep(2.2)
+    return result
+pathlib.Path.read_text = delayed_completion_read
+''')
             # Seed a previous execution's completion. Production must replace it.
             marker = root / f'job_logs/{project}-startup-completed.json'
             marker.write_text('{"status":"completed"}')
@@ -51,38 +92,81 @@ class StartupWorkflowTest(unittest.TestCase):
             env = {**os.environ, 'E2E_PROJECT': project, 'E2E_EXECUTION_ID': 'fixture-1',
                    'CONTROL_MODE': mode, 'SECRET_SENTINEL': sentinel,
                    'WRITE_SERVICE_FILES': '1' if artifact_check else ''}
+            if mode in ('late_completion', 'post_validation_delay', 'batched_recover'):
+                env['PYTHONPATH'] = str(root) + os.pathsep + env.get('PYTHONPATH', '')
             unrelated = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'])
             wall_started = time.time()
             before = time.monotonic()
             try:
                 result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command], cwd=root,
                                         env=env, capture_output=True, text=True, timeout=10)
+                # Model the hosted fixture being descheduled after the supervisor
+                # has returned but before the outer timer is sampled.
+                time.sleep(outer_delay)
                 elapsed = time.monotonic() - before
-                expected = 124 if expired or mode in ('pre', 'post', 'late') else 7 if mode == 'failure' else 0
-                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                expected = 124 if expired or mode in ('pre', 'post', 'late', 'late_completion', 'post_validation_delay', 'batched_recover') else 7 if mode == 'failure' else 0
+                record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
+                self.assertEqual(result.returncode, expected,
+                                 result.stdout + result.stderr + json.dumps(record, indent=2))
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
                 self.assertIsNone(unrelated.poll(), 'cleanup touched an unrelated process')
-                record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
                 self.assertEqual(record['exit_code'], expected)
                 self.assertEqual(record['shard'], project)
                 self.assertEqual(record['execution_id'], 'fixture-1')
-                self.assertAlmostEqual(record['elapsed_seconds'], elapsed, delta=.5)
+                self.assertGreaterEqual(elapsed + .1, record['elapsed_seconds'])
                 self.assertEqual((root / 'launched').exists(), expected == 0)
                 self.assertEqual((root / 'ready').exists(), not expired and mode not in ('pre', 'failure'))
                 self.assertEqual(marker.exists(), expected == 0)
-                self.assertLess(elapsed, 3.5)
+                # The subprocess timeout is the outer harness fail-safe. Compare its
+                # scheduling/finalization overhead with supervisor evidence instead
+                # of treating all wall time as proof that the startup budget renewed.
+                outside_supervisor = elapsed - record['elapsed_seconds']
+                self.assertGreater(outside_supervisor, -.1)
+                self.assertLess(outside_supervisor, 7.5,
+                                f'outer harness stalled after supervisor: {record}')
                 if not expired:
-                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'late', 'failure') else 1)
+                    self.assertEqual(int((root / 'attempts').read_text()), 2 if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else 1)
                 else:
                     self.assertFalse((root / 'attempts').exists())
                 if mode in ('pre', 'post', 'late') and not expired:
-                    self.assertGreater(elapsed, 1.9)
-                    self.assertLess(elapsed, 2.7)
+                    self.assertGreater(record['cleanup_started_seconds'], 1.9)
+                    self.assertLess(record['cleanup_started_seconds'], 2.25)
+                    self.assertLess(record['cleanup_finished_seconds'], 2.7)
                     self.assertLessEqual(record['budget_seconds'], 2)
                     self.assertEqual(record['phase'], 'pre_readiness' if mode == 'pre' else 'post_readiness')
                 if mode == 'recover':
-                    self.assertGreater(elapsed, .7)
-                    self.assertLess(elapsed, 2)
+                    self.assertGreater(record['elapsed_seconds'], .7)
+                    self.assertLess(record['elapsed_seconds'], 2)
+                intervals = record.get('attempt_intervals', [])
+                if not expired:
+                    self.assertEqual([entry['attempt'] for entry in intervals],
+                                     [1, 2] if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
+                    self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
+                                        for entry in intervals))
+                if mode == 'late':
+                    first, second = intervals
+                    self.assertLess(first['ended_seconds'], 1.2)
+                    self.assertLess(second['ended_seconds'], 2.7)
+                    self.assertLess(second['ended_seconds'] - second['started_seconds'], 1.6)
+                    self.assertEqual(second['last_phase'], 'post_readiness')
+                    self.assertAlmostEqual(second['ended_seconds'],
+                                           record['cleanup_started_seconds'], delta=.1)
+                    self.assertGreater(record['cleanup_finished_seconds'],
+                                       second['ended_seconds'] + .1)
+                if mode == 'gap_recover':
+                    first, second = intervals
+                    self.assertGreater(second['started_seconds'] - first['ended_seconds'], .2)
+                    self.assertLess(first['ended_seconds'] - first['started_seconds'], .4)
+                if mode == 'batched_recover':
+                    first, second = intervals
+                    self.assertLessEqual(record['budget_seconds'], 2)
+                    self.assertGreaterEqual(record['cleanup_started_seconds'], 2)
+                    self.assertLess(record['cleanup_started_seconds'], 3.5)
+                    self.assertLess(record['cleanup_finished_seconds'], 3.8)
+                    self.assertGreater(first['ended_seconds'] - first['started_seconds'], .5)
+                    self.assertLessEqual(first['ended_seconds'], second['started_seconds'])
+                    self.assertLess(first['ended_seconds'] - first['started_seconds'], 1.2)
+                    self.assertGreater(second['ended_seconds'] - second['started_seconds'], .1)
                 if expected:
                     self.assertEqual(record.get('remaining_processes', []), [])
                 # Run the shipped always() evidence check even after failure.
@@ -124,8 +208,26 @@ class StartupWorkflowTest(unittest.TestCase):
     def test_retry_completes_inside_original_deadline(self):
         self.run_case('recover')
 
+    def test_retry_scheduling_gap_is_not_charged_to_failed_attempt(self):
+        self.run_case('gap_recover')
+
+    def test_immediate_failure_still_retains_both_attempts(self):
+        self.run_case('fast_recover')
+
+    def test_batched_transitions_retain_attempt_timing(self):
+        self.run_case('batched_recover')
+
     def test_retry_does_not_renew_deadline(self):
         self.run_case('late')
+
+    def test_completion_validation_crossing_deadline_cannot_launch(self):
+        self.run_case('late_completion')
+
+    def test_post_validation_evidence_delay_cannot_launch(self):
+        self.run_case('post_validation_delay')
+
+    def test_outer_delay_is_not_reported_as_startup_overrun(self):
+        self.run_case('late', outer_delay=.8)
 
     def test_exhausted_job_relative_budget_does_not_launch(self):
         self.run_case('success', expired=True)
