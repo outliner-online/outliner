@@ -19,7 +19,7 @@ const job = (index: number, startedAt: string, conclusion = "success") => ({
     conclusion,
 });
 
-function observedAttemptFetch(rerunSecondShard: boolean) {
+function observedAttemptFetch(rerunSecondShard: boolean, calls: string[]) {
     const payloads = new Map([
         ["/attempts/1", { run_started_at: "2026-11-21T10:00:00Z" }],
         ["/attempts/1/jobs", { jobs: [job(1, "2026-11-21T10:01:00Z"), job(2, "2026-11-21T10:01:00Z")] }],
@@ -33,7 +33,13 @@ function observedAttemptFetch(rerunSecondShard: boolean) {
             ],
         }],
     ]);
+    let attemptTwoJobsReads = 0;
     return async (url: string) => {
+        const route = new URL(url).pathname + new URL(url).search;
+        calls.push(route);
+        if (route.includes("/attempts/2/jobs") && attemptTwoJobsReads++ === 0) {
+            return { ok: false, status: 502, json: async () => ({}) };
+        }
         const suffix = [...payloads.keys()].find(key =>
             url.includes(key) && (key.endsWith("jobs") === url.includes("/jobs"))
         );
@@ -52,12 +58,13 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         const runId = "44926075930";
         const commit = "merge-head";
         writeAttemptOneArtifacts(directory, runId, commit);
+        const calls: string[] = [];
         const outcomes = await collectNew4ShardOutcomes(
             "outliner-online/outliner",
             runId,
             2,
             "fixture-token",
-            observedAttemptFetch(rerunSecondShard),
+            observedAttemptFetch(rerunSecondShard, calls),
         );
         const outcomesFile = path.join(directory, "outcomes.json");
         fs.writeFileSync(outcomesFile, JSON.stringify(outcomes));
@@ -65,8 +72,20 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         // rather than bypassing that wiring by invoking the verifier directly.
         const result = runRequiredCheck(directory, outcomesFile, runId, commit);
         expect(result.status).toBe(expectedStatus);
-        expect(outcomes.shards[1].attempt).toBe(1);
-        expect(outcomes.shards[2].attempt).toBe(rerunSecondShard ? 2 : 1);
+        const run = `/repos/outliner-online/outliner/actions/runs/${runId}`;
+        expect(calls).toEqual([
+            `${run}/attempts/1`,
+            `${run}/attempts/1/jobs?per_page=100`,
+            `${run}/attempts/2`,
+            `${run}/attempts/2/jobs?per_page=100`,
+            `${run}/attempts/2/jobs?per_page=100`,
+        ]);
+        expect(outcomes.shards).toEqual({
+            1: { attempt: 1, conclusion: "success", jobId: 11 },
+            2: rerunSecondShard
+                ? { attempt: 2, conclusion: "failure", jobId: 22 }
+                : { attempt: 1, conclusion: "success", jobId: 21 },
+        });
     });
 
     it("keeps the calling workflow and unchanged Firefox verification connected", () => {
