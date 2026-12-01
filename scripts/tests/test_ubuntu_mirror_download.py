@@ -267,6 +267,7 @@ class Unsupported(unittest.TestCase):
             'microsoft-unrelated-403','unavailable','slow','missing',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',workflow)
+        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',workflow)
         self.assertIn(b'    timeout-minutes: 30\n',workflow)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)

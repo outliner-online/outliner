@@ -87,7 +87,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: direct-runner-os-regression-${{ github.run_id }}-${{ github.run_attempt }}
-          path: job_logs/direct-runner-os-regression.log
+          path: job_logs/direct-runner-os-regression*.log
           retention-days: 2
 
   direct-runner-os-provisioning-failure:
