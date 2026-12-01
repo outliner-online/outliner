@@ -257,6 +257,17 @@ class Unsupported(unittest.TestCase):
         added = ("      - name: Verify mirror-only control and owned-child cleanup\n"
                  "        run: python3 -m unittest discover -s scripts/tests -p 'test_ubuntu_mirror*.py' -v\n").encode()
         self.assertEqual(workflow.count(added),1)
+        groups=re.findall(rb"            '([^']+)'",workflow)
+        groups=[group.decode().split(',') for group in groups
+                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
+        self.assertEqual(len(groups),2)
+        self.assertEqual(sorted(value for group in groups for value in group),sorted([
+            'success','observed-layout-failover','observed-lookalike-rejected',
+            'observed-unsafe-rejected','observed-total-failure-no-legacy',
+            'microsoft-unrelated-403','unavailable','slow','missing',
+            'nonroot-success','nonroot-playwright-slow']))
+        self.assertIn(b'wait "$pid" || status=$?',workflow)
+        self.assertIn(b'    timeout-minutes: 30\n',workflow)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)
         self.assertIn('budget > 600',text)

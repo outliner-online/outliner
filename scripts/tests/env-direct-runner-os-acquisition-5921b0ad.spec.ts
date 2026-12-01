@@ -13,7 +13,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const image = process.env.DIRECT_RUNNER_OS_PREBUILT_IMAGE ?? `outliner-direct-os-regression:${process.pid}`;
 const owner = randomUUID().slice(0, 8);
-const scenarios = [
+const allScenarios = [
     "success",
     "observed-layout-failover",
     "observed-lookalike-rejected",
@@ -26,6 +26,13 @@ const scenarios = [
     "nonroot-success",
     "nonroot-playwright-slow",
 ];
+const requestedScenarios = process.env.DIRECT_RUNNER_OS_SCENARIOS?.split(",").filter(Boolean);
+if (requestedScenarios?.some(scenario => !allScenarios.includes(scenario))) {
+    throw new Error("DIRECT_RUNNER_OS_SCENARIOS contains an unknown scenario");
+}
+const scenarios = requestedScenarios ?? allScenarios;
+const enabled = new Set(scenarios);
+const scenarioTest = (scenario: string) => enabled.has(scenario) ? test : test.skip;
 const preparedContainers = new Set<string>();
 const containerName = (scenario: string) => `outliner-direct-os-${process.pid}-${owner}-${scenario}`;
 let buildContext: string | undefined;
@@ -154,7 +161,9 @@ afterAll(() => {
         try {
             if (buildContext) rmSync(buildContext, { recursive: true, force: true });
         } finally {
-            spawnSync("docker", ["image", "rm", "-f", image], { encoding: "utf8", timeout: 30000 });
+            if (!process.env.DIRECT_RUNNER_OS_PREBUILT_IMAGE) {
+                spawnSync("docker", ["image", "rm", "-f", image], { encoding: "utf8", timeout: 30000 });
+            }
         }
     }
     if (cleanup) {
@@ -180,7 +189,7 @@ function run(scenario: string, limit: number) {
     return { result, elapsed, log: output(result) };
 }
 
-test("required packages are acquired and an independent browser actually executes", () => {
+scenarioTest("success")("required packages are acquired and an independent browser actually executes", () => {
     const { result, elapsed, log } = run("success", 650000);
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
@@ -188,59 +197,70 @@ test("required packages are acquired and an independent browser actually execute
     expect(log).toContain("INDEPENDENT_BROWSER_EXECUTED");
 }, 660000);
 
-test("observed runner layout uses authenticated failover and executes Firefox", () => {
-    const { result, elapsed, log } = run("observed-layout-failover", 650000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(610000);
-    expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
-    expect(log).toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
-}, 660000);
+scenarioTest("observed-layout-failover")("observed runner layout uses authenticated failover and executes Firefox",
+    () => {
+        const { result, elapsed, log } = run("observed-layout-failover", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
+        expect(log).toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+    }, 660000);
 
-test("observed lookalike stays on bounded legacy setup without mirror failover", () => {
-    const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(610000);
-    expect(log).toContain("profile=unsupported reason=unsupported-suite-source-layout");
-    expect(log).toContain("OBSERVED_LOOKALIKE_LEGACY_ONLY");
-    expect(log).not.toContain("APT-MIRROR stage=download-retry");
-}, 660000);
+scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded legacy setup without mirror failover",
+    () => {
+        const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("profile=unsupported reason=unsupported-suite-source-layout");
+        expect(log).toContain("OBSERVED_LOOKALIKE_LEGACY_ONLY");
+        expect(log).not.toContain("APT-MIRROR stage=download-retry");
+    }, 660000);
 
-test("observed unsafe metadata fails before legacy acquisition or readiness", () => {
-    const { result, elapsed, log } = run("observed-unsafe-rejected", 650000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(610000);
-    expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
-    expect(log).toContain("OBSERVED_UNSAFE_REJECTED");
-    expect(log).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
-    expect(log).not.toContain("Direct-runner stage: ready");
-}, 660000);
+scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before legacy acquisition or readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-unsafe-rejected", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
+        expect(log).toContain("OBSERVED_UNSAFE_REJECTED");
+        expect(log).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    }, 660000);
 
-test("observed layout total transport failure cannot enter legacy or readiness", () => {
-    const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(610000);
-    expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
-    expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
-    expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
-}, 660000);
+scenarioTest("observed-total-failure-no-legacy")(
+    "observed layout total transport failure cannot enter legacy or readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
+        expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
+        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+    },
+    660000,
+);
 
-test("a proven unrelated Microsoft 403 is excluded only from private package resolution", () => {
-    const { result, elapsed, log } = run("microsoft-unrelated-403", 650000);
-    expect(result.status).toBe(0);
-    expect(elapsed).toBeLessThan(610000);
-    expect(log).toContain("proof=microsoft-source-independence status=established");
-    expect(log).toContain("LEADING_VIRTUAL ");
-    expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
-    expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
-    expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
-    expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
-    expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
-    expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
-    expect(log).toContain("stage=ready exit=0");
-}, 660000);
+scenarioTest("microsoft-unrelated-403")(
+    "a proven unrelated Microsoft 403 is excluded only from private package resolution",
+    () => {
+        const { result, elapsed, log } = run("microsoft-unrelated-403", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("proof=microsoft-source-independence status=established");
+        expect(log).toContain("LEADING_VIRTUAL ");
+        expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
+        expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
+        expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
+        expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
+        expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
+        expect(log).toContain("stage=ready exit=0");
+    },
+    660000,
+);
 
 for (const scenario of ["unavailable", "slow"]) {
-    test(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {
+    scenarioTest(scenario)(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {
         const { result, elapsed, log } = run(scenario, 30000);
         expect(result.status).not.toBeNull();
         expect(result.status).not.toBe(0);
@@ -259,7 +279,7 @@ for (const scenario of ["unavailable", "slow"]) {
     }, 40000);
 }
 
-test("a real warm browser cache cannot hide a removed required dependency", () => {
+scenarioTest("missing")("a real warm browser cache cannot hide a removed required dependency", () => {
     const { result, elapsed, log } = run("missing", 650000);
     expect(result.status).toBe(1);
     expect(elapsed).toBeLessThan(610000);
@@ -271,7 +291,7 @@ test("a real warm browser cache cannot hide a removed required dependency", () =
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 
-test("a nonroot runner retains its own cache and executes the locked Firefox", () => {
+scenarioTest("nonroot-success")("a nonroot runner retains its own cache and executes the locked Firefox", () => {
     const { result, elapsed, log } = run("nonroot-success", 650000);
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
@@ -279,11 +299,15 @@ test("a nonroot runner retains its own cache and executes the locked Firefox", (
     expect(log).toContain("INDEPENDENT_NONROOT_FIREFOX_EXECUTED");
 }, 660000);
 
-test("nonroot Playwright acquisition closes its tee pipeline and root acquisition within the budget", () => {
-    const { result, log } = run("nonroot-playwright-slow", 850000);
-    expect(result.status).toBe(0);
-    const record = JSON.parse(log.split("NONROOT_PIPELINE_OUTCOME ")[1].split("\n")[0]);
-    expect([124, 137]).toContain(record.exit);
-    expect(record.elapsedMs).toBeLessThan(33000);
-    expect(record.activeAcquisition).toEqual([]);
-}, 860000);
+scenarioTest("nonroot-playwright-slow")(
+    "nonroot Playwright acquisition closes its tee pipeline and root acquisition within the budget",
+    () => {
+        const { result, log } = run("nonroot-playwright-slow", 850000);
+        expect(result.status).toBe(0);
+        const record = JSON.parse(log.split("NONROOT_PIPELINE_OUTCOME ")[1].split("\n")[0]);
+        expect([124, 137]).toContain(record.exit);
+        expect(record.elapsedMs).toBeLessThan(33000);
+        expect(record.activeAcquisition).toEqual([]);
+    },
+    860000,
+);
