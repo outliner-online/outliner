@@ -416,9 +416,13 @@ def dependency_closure_names(options, packages, transaction_rows=()):
             # mandatory unresolved virtual edge.  Fail closed unless APT
             # marked this as an alternative for which no concrete provider is
             # installed or selected.
-            relevant = set(packages) | transaction_names | {
-                package for package, concrete_names in providers.items() if package in concrete_names
-            }
+            # The recursive listing includes dependency edges from candidate
+            # versions of packages that merely happen to be installed.  Those
+            # edges are not selected by this transaction.  Already-satisfied
+            # virtual edges are evidenced by installed_package_providers()
+            # above; only roots and concrete transaction selections can make a
+            # still-providerless edge authoritative here.
+            relevant = set(packages) | transaction_names
             parents = virtual_parents.get(virtual, {None})
             if not is_alternative and (None in parents or parents & relevant):
                 raise ValueError('ambiguous-virtual-dependency')
