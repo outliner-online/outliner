@@ -90,6 +90,15 @@ class MicrosoftCatalog(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
                 m.dependency_closure_names([],['required'])
 
+    def test_recursive_virtual_candidates_are_retained(self):
+        dependencies='''required
+  Depends: <virtual-from-recursive-branch>
+    available-provider
+'''
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'']):
+            self.assertEqual(m.dependency_closure_names([],['required']),
+                             {'required','virtual-from-recursive-branch','available-provider'})
+
     def test_unselected_virtual_alternative_does_not_make_closure_ambiguous(self):
         dependencies='''required\n |Depends: <unselected-virtual>\n  Depends: selected-package\n'''
         installed='selected-package\t\tii \n'

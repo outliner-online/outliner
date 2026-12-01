@@ -368,11 +368,14 @@ def dependency_closure_names(options, packages, transaction_rows=()):
     transaction_names = resolved_package_names(transaction_rows)
     names = set(packages) | transaction_names
     virtuals = {}
+    dependency_providers = {}
+    pending_virtual = None
     for line in output.splitlines():
         match = re.match(r'^\s*(\|?)(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
         if match:
             name = match.group(2)
             names.add(name)
+            pending_virtual = None
             if '<' in line:
                 # A leading "|" identifies a possible alternative, not proof
                 # that the arm is unused.  In particular, apt-cache prints it
@@ -381,7 +384,20 @@ def dependency_closure_names(options, packages, transaction_rows=()):
                 # transaction.  Retain every evidenced provider; only a
                 # providerless alternative may safely be omitted.
                 virtuals[name] = bool(match.group(1))
+                pending_virtual = name
+            continue
+        # apt-cache lists the concrete candidates for a virtual dependency as
+        # further-indented lines immediately below that dependency.  Retain
+        # all of them: this deliberately over-approximates unselected recursive
+        # branches and prevents those branches from becoming false ambiguity.
+        provider = re.match(r'^\s{4,}([^\s<]+)\s*$', line)
+        if pending_virtual and provider:
+            dependency_providers.setdefault(pending_virtual, set()).add(provider.group(1).split(':')[0])
+        elif line.strip():
+            pending_virtual = None
     providers = installed_package_providers()
+    for virtual, concrete in dependency_providers.items():
+        providers.setdefault(virtual, set()).update(concrete)
     if transaction_names:
         candidate_output = subprocess.check_output([
             'apt-cache', *options, 'show', '--no-all-versions', *sorted(transaction_names),
