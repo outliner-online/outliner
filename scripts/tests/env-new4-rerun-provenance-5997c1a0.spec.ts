@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { collectNew4ShardOutcomes } from "../ci/collect-new4-shard-outcomes.mjs";
-import { runRequiredCheck, writeAttemptOneArtifacts } from "./helpers/new4-gate-fixture";
+import { runRequiredCheck, writeAttemptOneArtifacts, writeSuccessfulShardArtifact } from "./helpers/new4-gate-fixture";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const temporary: string[] = [];
@@ -19,7 +19,7 @@ const job = (index: number, startedAt: string, conclusion = "success") => ({
     conclusion,
 });
 
-function observedAttemptFetch(rerunSecondShard: boolean, calls: string[]) {
+function observedAttemptFetch(rerunSecondShard: "none" | "success" | "failure", calls: string[]) {
     const payloads = new Map([
         ["/attempts/1", { run_started_at: "2026-11-21T10:00:00Z" }],
         ["/attempts/1/jobs", { jobs: [job(1, "2026-11-21T10:01:00Z"), job(2, "2026-11-21T10:01:00Z")] }],
@@ -29,7 +29,9 @@ function observedAttemptFetch(rerunSecondShard: boolean, calls: string[]) {
                 // GitHub repeats retained jobs in the later attempt response with their original timestamps.
                 job(1, "2026-11-21T10:01:00Z"),
                 job(2, "2026-11-21T10:01:00Z"),
-                ...(rerunSecondShard ? [job(2, "2026-11-21T11:01:00Z", "failure")] : []),
+                ...(rerunSecondShard === "none"
+                    ? []
+                    : [job(2, "2026-11-21T11:01:00Z", rerunSecondShard)]),
             ],
         }],
     ]);
@@ -50,14 +52,18 @@ function observedAttemptFetch(rerunSecondShard: boolean, calls: string[]) {
 
 describe("ENV-5997c1a0: failed-job rerun provenance", () => {
     it.each([
-        [false, 0, "retains successful evidence when neither target shard reruns"],
-        [true, 1, "rejects stale success when a target shard genuinely reruns and fails"],
+        ["none", 0, "retains successful evidence when neither target shard reruns"],
+        ["success", 0, "accepts a successful second-shard rerun after a recovered jobs read"],
+        ["failure", 1, "rejects stale success when a target shard genuinely reruns and fails"],
     ])("%s", async (rerunSecondShard, expectedStatus, _description) => {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), "new4-rerun-"));
         temporary.push(directory);
         const runId = "44926075930";
         const commit = "merge-head";
         writeAttemptOneArtifacts(directory, runId, commit);
+        if (rerunSecondShard === "success") {
+            writeSuccessfulShardArtifact(directory, runId, commit, 2, 2);
+        }
         const calls: string[] = [];
         const outcomes = await collectNew4ShardOutcomes(
             "outliner-online/outliner",
@@ -82,9 +88,9 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         ]);
         expect(outcomes.shards).toEqual({
             1: { attempt: 1, conclusion: "success", jobId: 11 },
-            2: rerunSecondShard
-                ? { attempt: 2, conclusion: "failure", jobId: 22 }
-                : { attempt: 1, conclusion: "success", jobId: 21 },
+            2: rerunSecondShard === "none"
+                ? { attempt: 1, conclusion: "success", jobId: 21 }
+                : { attempt: 2, conclusion: rerunSecondShard, jobId: 22 },
         });
     });
 
