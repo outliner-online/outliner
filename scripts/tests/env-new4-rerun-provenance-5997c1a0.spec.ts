@@ -1,5 +1,4 @@
 /** @feature ENV-5997c1a0 */
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { collectNew4ShardOutcomes } from "../ci/collect-new4-shard-outcomes.mjs";
+import { runRequiredCheck, writeAttemptOneArtifacts } from "./helpers/new4-gate-fixture";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const temporary: string[] = [];
@@ -40,60 +40,6 @@ function observedAttemptFetch(rerunSecondShard: boolean) {
         const payload = suffix && payloads.get(suffix);
         return { ok: Boolean(payload), status: payload ? 200 : 404, json: async () => payload };
     };
-}
-
-function writeAttemptOneArtifacts(directory: string, runId: string, commit: string) {
-    const cases = [
-        { file: "new/first.spec.ts", line: 1, titles: ["first"] },
-        { file: "new/second.spec.ts", line: 2, titles: ["second"] },
-    ];
-    for (const index of [1, 2]) {
-        const executionId = `${runId}-1`;
-        const logs = path.join(directory, `e2e-artifacts-chromium-new-4-${index}-${executionId}`, "job_logs");
-        fs.mkdirSync(logs, { recursive: true });
-        const owned = [cases[index - 1]];
-        fs.writeFileSync(path.join(logs, `new-4-full-${executionId}.json`), JSON.stringify({
-            cases: cases.map(test => ({ ...test, project: "new-4", browser: "chromium" })),
-        }));
-        fs.writeFileSync(path.join(logs, `new-4-${index}-expected-${executionId}.json`), JSON.stringify({
-            cases: owned.map(test => ({ ...test, project: "new-4", browser: "chromium" })),
-        }));
-        fs.writeFileSync(path.join(logs, "execution-context.json"), JSON.stringify({
-            browserEngine: "chromium",
-            project: "new-4",
-            ciShard: `new-4-${index}`,
-            executionId,
-            commit,
-            status: "success",
-        }));
-        fs.writeFileSync(path.join(logs, `new-4-${index}-execution-${executionId}.json`), JSON.stringify({
-            mode: "execution",
-            status: "passed",
-            engine: "chromium",
-            project: "new-4",
-            ciShard: `new-4-${index}`,
-            shard: `${index}/2`,
-            executionId,
-            commit,
-            cases: owned.map(test => ({ ...test, attempts: [{ retry: 0, status: "passed" }] })),
-        }));
-    }
-}
-
-function runRequiredCheck(directory: string, outcomesFile: string, runId: string, commit: string) {
-    const workflow = parse(fs.readFileSync(path.join(root, ".github/workflows/ci-test-e2e.yml"), "utf8"));
-    const step = workflow.jobs["new-4-complete"].steps.at(-1);
-    const command = step.run
-        .replaceAll("new-4-evidence/outcomes.json", "__OUTCOMES_FILE__")
-        .replaceAll("new-4-evidence", JSON.stringify(directory))
-        .replaceAll("__OUTCOMES_FILE__", JSON.stringify(outcomesFile))
-        .replaceAll('"${{ github.run_id }}"', JSON.stringify(runId))
-        .replaceAll('"${{ github.run_attempt }}"', '"2"')
-        .replaceAll('"${{ github.sha }}"', JSON.stringify(commit));
-    return spawnSync("bash", ["-c", command], {
-        cwd: root,
-        env: { ...process.env, COLLECTION_RESULT: "success" },
-    });
 }
 
 describe("ENV-5997c1a0: failed-job rerun provenance", () => {

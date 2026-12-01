@@ -1,6 +1,22 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
+const JOBS_READ_MAX_ATTEMPTS = 3;
+
+async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
+    const url =
+        `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
+    const options = { headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } };
+    for (let read = 1; read <= JOBS_READ_MAX_ATTEMPTS; read++) {
+        const response = await fetchImpl(url, options);
+        if (response.ok) return response.json();
+        if (response.status !== 502 || read === JOBS_READ_MAX_ATTEMPTS) {
+            throw new Error(`Cannot read jobs for attempt ${attempt}: HTTP ${response.status}`);
+        }
+    }
+    throw new Error(`Cannot read jobs for attempt ${attempt}: retry budget exhausted`);
+}
+
 export async function collectNew4ShardOutcomes(repository, runId, currentAttempt, token, fetchImpl = fetch) {
     const shards = {};
     for (let attempt = 1; attempt <= currentAttempt; attempt++) {
@@ -12,12 +28,7 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
         const attemptStartedAt = new Date((await runResponse.json()).run_started_at).getTime();
         if (!Number.isFinite(attemptStartedAt)) throw new Error(`Workflow attempt ${attempt} has no start time`);
 
-        const jobsResponse = await fetchImpl(
-            `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
-            { headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } },
-        );
-        if (!jobsResponse.ok) throw new Error(`Cannot read jobs for attempt ${attempt}: ${jobsResponse.status}`);
-        const payload = await jobsResponse.json();
+        const payload = await readAttemptJobs(repository, runId, attempt, token, fetchImpl);
         for (const index of [1, 2]) {
             const name = `e2e-test (new-4-${index})`;
             const jobs = payload.jobs.filter(job =>
