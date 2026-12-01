@@ -99,6 +99,18 @@ class MicrosoftCatalog(unittest.TestCase):
             self.assertEqual(m.dependency_closure_names([],['required']),
                              {'required','virtual-from-recursive-branch','available-provider'})
 
+    def test_providerless_virtual_in_unselected_recursive_branch_is_ignored(self):
+        dependencies='''required
+  Depends: selected-package
+unselected-recursive-package
+  Depends: <providerless-virtual>
+'''
+        transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
+        selected='Package: selected-package\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'',selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','selected-package','providerless-virtual'})
+
     def test_unselected_virtual_alternative_does_not_make_closure_ambiguous(self):
         dependencies='''required\n |Depends: <unselected-virtual>\n  Depends: selected-package\n'''
         installed='selected-package\t\tii \n'

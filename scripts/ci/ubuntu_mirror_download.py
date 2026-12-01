@@ -368,8 +368,10 @@ def dependency_closure_names(options, packages, transaction_rows=()):
     transaction_names = resolved_package_names(transaction_rows)
     names = set(packages) | transaction_names
     virtuals = {}
+    virtual_parents = {}
     dependency_providers = {}
     pending_virtual = None
+    current_package = None
     for line in output.splitlines():
         match = re.match(r'^\s*(\|?)(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
         if match:
@@ -384,6 +386,7 @@ def dependency_closure_names(options, packages, transaction_rows=()):
                 # transaction.  Retain every evidenced provider; only a
                 # providerless alternative may safely be omitted.
                 virtuals[name] = bool(match.group(1))
+                virtual_parents.setdefault(name, set()).add(current_package)
                 pending_virtual = name
             continue
         # apt-cache lists the concrete candidates for a virtual dependency as
@@ -395,6 +398,8 @@ def dependency_closure_names(options, packages, transaction_rows=()):
             dependency_providers.setdefault(pending_virtual, set()).add(provider.group(1).split(':')[0])
         elif line.strip():
             pending_virtual = None
+        if line and not line[0].isspace():
+            current_package = line.split(':')[0]
     providers = installed_package_providers()
     for virtual, concrete in dependency_providers.items():
         providers.setdefault(virtual, set()).update(concrete)
@@ -411,7 +416,11 @@ def dependency_closure_names(options, packages, transaction_rows=()):
             # mandatory unresolved virtual edge.  Fail closed unless APT
             # marked this as an alternative for which no concrete provider is
             # installed or selected.
-            if not is_alternative:
+            relevant = set(packages) | transaction_names | {
+                package for package, concrete_names in providers.items() if package in concrete_names
+            }
+            parents = virtual_parents.get(virtual, {None})
+            if not is_alternative and (None in parents or parents & relevant):
                 raise ValueError('ambiguous-virtual-dependency')
             continue
         names.update(concrete)
