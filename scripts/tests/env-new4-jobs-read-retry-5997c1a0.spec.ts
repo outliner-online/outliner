@@ -60,6 +60,28 @@ describe("ENV-5997c1a0: attempt job read retries", () => {
         expect(gate.status, gate.stderr.toString()).toBe(0);
     });
 
+    it("rejects successful job responses without authoritative job IDs despite passing artifacts", async () => {
+        const calls: string[] = [];
+        const fetchWithoutIds = controlledFetch([200], calls);
+        const outcomes = await collectNew4ShardOutcomes(
+            "outliner-online/outliner", "retry-fixture", 1, "fixture-token", async url => {
+                const result = await fetchWithoutIds(url);
+                const payload = await result.json() as { jobs?: Array<{ id?: number; }>; };
+                if (payload.jobs) {
+                    for (const job of payload.jobs) delete job.id;
+                }
+                return { ...result, json: async () => payload };
+            },
+        );
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), "new4-invalid-job-"));
+        temporary.push(directory);
+        writeAttemptOneArtifacts(directory, "retry-fixture", "retry-sha");
+        const outcomesFile = path.join(directory, "outcomes.json");
+        fs.writeFileSync(outcomesFile, JSON.stringify(outcomes));
+        const gate = runRequiredCheck(directory, outcomesFile, "retry-fixture", "retry-sha", 1);
+        expect(gate.status).not.toBe(0);
+    });
+
     it("exhausts a three-read budget without emitting unverified outcomes", async () => {
         const calls: string[] = [];
         await expect(collectNew4ShardOutcomes(
