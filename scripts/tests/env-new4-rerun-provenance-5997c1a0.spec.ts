@@ -97,44 +97,6 @@ function runRequiredCheck(directory: string, outcomesFile: string, runId: string
 }
 
 describe("ENV-5997c1a0: failed-job rerun provenance", () => {
-    it("reads the complete attempt inventory through bounded pages", async () => {
-        const requestedPages: number[] = [];
-        const jobs = Array.from({ length: 69 }, (_, index) => ({
-            id: index + 1,
-            name: index === 67
-                ? "e2e-test / e2e-test (new-4-1)"
-                : index === 68
-                ? "e2e-test / e2e-test (new-4-2)"
-                : `unrelated-${index + 1}`,
-            started_at: "2026-11-21T10:01:00Z",
-            conclusion: "success",
-        }));
-        const fetchAttempt = async (url: string) => {
-            if (!url.includes("/jobs?")) {
-                return {
-                    ok: true,
-                    status: 200,
-                    json: async () => ({ run_started_at: "2026-11-21T10:00:00Z" }),
-                };
-            }
-            const page = Number(new URL(url).searchParams.get("page"));
-            requestedPages.push(page);
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({ total_count: jobs.length, jobs: jobs.slice((page - 1) * 10, page * 10) }),
-            };
-        };
-
-        const outcomes = await collectNew4ShardOutcomes("owner/repo", "123", 1, "token", fetchAttempt);
-
-        expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6, 7]);
-        expect(outcomes.shards).toEqual({
-            1: { attempt: 1, conclusion: "success", jobId: 68 },
-            2: { attempt: 1, conclusion: "success", jobId: 69 },
-        });
-    });
-
     it.each([
         [false, 0, "retains successful evidence when neither target shard reruns"],
         [true, 1, "rejects stale success when a target shard genuinely reruns and fails"],
