@@ -18,9 +18,52 @@ if proxy:
 PY
 
 warm_observed_control() {
+  # The warm-up is fixture provisioning, not the behavior under test. Use the
+  # authenticated Ubuntu endpoints here so a transient/plain-HTTP egress
+  # restriction cannot consume the scenario's production acquisition budget.
+  sed -i 's#http://archive.ubuntu.com/#https://archive.ubuntu.com/#g; s#http://security.ubuntu.com/#https://security.ubuntu.com/#g' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
   E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
   dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
   ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
+  # Capture the native resolver evidence while the signed Ubuntu indices are
+  # still available. The observed-layout test deliberately removes all source
+  # files below, so recomputing the transaction later would be non-authoritative.
+  python3 - <<'PY'
+import importlib.util, pathlib, re, subprocess, sys
+path = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')
+sys.path.insert(0, str(path.parent))
+spec = importlib.util.spec_from_file_location('mirror', path)
+mirror = importlib.util.module_from_spec(spec); spec.loader.exec_module(mirror)
+packages = mirror.required('firefox')
+depends = subprocess.check_output([
+    'apt-cache', 'depends', '--recurse', '--no-recommends', '--no-suggests',
+    '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
+], text=True)
+providers = mirror.installed_package_providers()
+lines = depends.splitlines()
+choices = []
+for index, line in enumerate(lines[:-1]):
+    match = re.match(r'^\s*\|(?:Pre)?Depends:\s*<([^>]+)>', line)
+    if not match:
+        continue
+    virtual = match.group(1)
+    next_name = lines[index + 1].strip().split(':')[0]
+    choices.extend((virtual, concrete) for concrete in providers.get(virtual, ())
+                   if concrete == next_name)
+if not choices:
+    raise SystemExit('fixture requires a leading alternative selected by an installed provider')
+virtual, concrete = sorted(choices)[0]
+rows = mirror.transaction([], packages)
+if not rows:
+    raise SystemExit('fixture requires an unrelated concrete transaction row')
+if concrete in mirror.resolved_package_names(rows):
+    raise SystemExit('installed leading-alternative provider unexpectedly appears in transaction')
+pathlib.Path('/tmp/microsoft-provider-name').write_text(concrete)
+pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
+    f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
+    f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
+PY
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
@@ -72,7 +115,151 @@ start_first_mirror() {
   grep -q OBSERVED_FIRST_MIRROR_LISTENING /tmp/first-mirror.log
 }
 
+write_microsoft_catalog() {
+  local supplies_required=${1:-0}
+  local stale_catalog=${2:-0}
+  mkdir -p /tmp/microsoft-repo/main/binary-amd64
+  if [ "$supplies_required" = 1 ]; then
+    printf 'Package: lsof\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  elif [ "$supplies_required" = 2 ]; then
+    printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  elif [ "$supplies_required" = 3 ]; then
+    provider=$(cat /tmp/microsoft-provider-name)
+    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
+  else
+    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+  fi
+  gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
+  size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
+  digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  if [ "$stale_catalog" = 1 ]; then
+    release_date='Sat, 01 Jan 2000 00:00:00 +0000'
+    valid_until='Sun, 02 Jan 2000 00:00:00 +0000'
+  else
+    release_date=$(date -Ru)
+    valid_until=$(date -Ru -d '+1 day')
+  fi
+  printf 'Suite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
+    "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
+  GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
+  if [ ! -d "$GNUPGHOME" ]; then
+    mkdir -m 700 "$GNUPGHOME"
+    gpg --batch --passphrase '' --quick-generate-key 'Microsoft fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+  fi
+  gpg --batch --yes --output /tmp/microsoft-repo/Release.gpg --detach-sign /tmp/microsoft-repo/Release
+  gpg --batch --yes --output /usr/share/keyrings/microsoft-prod.gpg --export
+}
+
+start_microsoft_refusal() {
+  local supplies_required=${1:-0}
+  local stale_catalog=${2:-0}
+  echo '127.0.0.1 packages.microsoft.com' >> /etc/hosts
+  echo 'Acquire::https::Proxy::packages.microsoft.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  # Serve a real TLS response with the fixture's trusted certificate.  APT
+  # performs normal certificate verification before observing the controlled
+  # HTTP outcome.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=packages.microsoft.com -addext 'subjectAltName=DNS:packages.microsoft.com' \
+    -keyout /tmp/microsoft.key -out /usr/local/share/ca-certificates/microsoft-fixture.crt >/dev/null 2>&1
+  update-ca-certificates >/dev/null
+  write_microsoft_catalog "$supplies_required" "$stale_catalog"
+  cat > /tmp/microsoft-403.py <<'PY'
+import http.server, pathlib, ssl, urllib.parse
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def empty_response(self, status):
+        self.send_response(status); self.send_header('Content-Length', '0')
+        self.end_headers(); self.wfile.flush()
+    def do_GET(self):
+        print('MICROSOFT_SOURCE_REQUEST ' + self.path, flush=True)
+        prefix = '/ubuntu/26.04/prod/dists/resolute/'
+        path = urllib.parse.urlsplit(self.path).path
+        if path == prefix + 'InRelease':
+            print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
+            self.empty_response(403); return
+        if path == prefix + 'Release' and not self.headers.get('User-Agent', '').startswith('Python-urllib/'):
+            print('MICROSOFT_SOURCE_RESPONSE 403 ' + path, flush=True)
+            self.empty_response(403); return
+        relative = path.removeprefix(prefix)
+        target = pathlib.Path('/tmp/microsoft-repo') / relative
+        if not path.startswith(prefix) or not target.is_file():
+            print('MICROSOFT_SOURCE_RESPONSE 404 ' + path, flush=True)
+            self.empty_response(404); return
+        data = target.read_bytes()
+        print('MICROSOFT_SOURCE_RESPONSE 200 ' + path, flush=True)
+        self.send_response(200); self.send_header('Content-Length', str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+    def log_message(self, *_): pass
+server = http.server.ThreadingHTTPServer(('0.0.0.0', 443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain('/usr/local/share/ca-certificates/microsoft-fixture.crt', '/tmp/microsoft.key')
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print('MICROSOFT_SOURCE_LISTENING', flush=True)
+server.serve_forever()
+PY
+  python3 -u /tmp/microsoft-403.py >/tmp/microsoft-source.log 2>&1 &
+  microsoft_pid=$!
+  trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
+  grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log
+  printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
+}
+
 case "$1" in
+  microsoft-unrelated-403)
+    warm_observed_control
+    # Reuse this provisioned container for the overlap and stale-catalog
+    # controls before the successful unrelated-source acquisition.
+    start_microsoft_refusal 3
+    cat /tmp/microsoft-provider-preconditions
+    grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
+    provider=$(sed -n 's/^INSTALLED_SELECTED_PROVIDER //p' /tmp/microsoft-provider-preconditions)
+    test -n "$provider"
+    grep -Fxq "PROVIDER_ABSENT_FROM_TRANSACTION $provider" /tmp/microsoft-provider-preconditions
+    grep -Eq '^UNRELATED_TRANSACTION (Inst|Conf|Remv) ' /tmp/microsoft-provider-preconditions
+    test "$(gzip -dc /tmp/microsoft-repo/main/binary-amd64/Packages.gz)" = \
+      "$(printf 'Package: %s\nVersion: 99\nArchitecture: amd64' "$provider")"
+    # Certificate-store maintenance is intentionally completed before the
+    # observed runner layout is installed. This keeps the fixture's effective
+    # APT source contract deterministic across base-image hook changes.
+    write_observed_layout
+    test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
+      https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
+    grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
+    test "$status" -ne 0
+    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
+    echo MICROSOFT_UNPROVEN_403_REJECTED
+
+    write_microsoft_catalog 0 1
+    : > /tmp/microsoft-source.log
+    status=0
+    E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
+    test "$status" -ne 0
+    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
+    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
+    ! grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log
+    echo MICROSOFT_STALE_403_REJECTED
+
+    write_microsoft_catalog
+    : > /tmp/microsoft-source.log
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
+    grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
+    grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
+    if ! grep -q 'MICROSOFT_SOURCE_REQUEST .*/InRelease' /tmp/microsoft-source.log; then
+      echo 'fixture expected the real APT InRelease request' >&2; exit 1
+    fi
+    if ! grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log; then
+      echo 'fixture expected the real APT 403 response' >&2; exit 1
+    fi
+    grep -q 'MICROSOFT_SOURCE_REQUEST .*/Release.gpg' /tmp/microsoft-source.log
+    test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
+    grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
+    echo MICROSOFT_UNRELATED_403_READY
+    ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
     # below then removes lsof and every cached package byte before exercising
@@ -225,16 +412,16 @@ PY
     E2E_OS_BUDGET_SECONDS=15 bash /fixture/scripts/setup-direct-runner-os.sh
     ;;
   missing)
-    # A real warm browser cache cannot make an absent package pass verification.
+    # Keep the real acquisition and setup path, but remove lsof immediately
+    # after each APT package transaction to model an incomplete installation.
     bash /fixture/scripts/setup-direct-runner-os.sh
     dpkg --remove --force-depends lsof
     test -d /root/.cache/ms-playwright
+    cat > /etc/apt/apt.conf.d/99fixture-missing-package <<'EOF'
+DPkg::Post-Invoke { "dpkg --remove --force-depends lsof >/dev/null 2>&1 || true"; };
+EOF
     echo MISSING_DEPENDENCY_CONTROL
-    # This genuine APT success only downloads; it cannot prove installation.
-    apt-get -y --download-only install lsof
-    echo REAL_DOWNLOAD_ONLY_COMPLETED
-    source /fixture/scripts/common-functions.sh
-    verify_required_os_packages lsof
+    bash /fixture/scripts/setup-direct-runner-os.sh
     ;;
   *) exit 64 ;;
 esac
