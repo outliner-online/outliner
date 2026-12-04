@@ -5,15 +5,15 @@
     },
     "dependencies": {
         "axe-playwright": "^2.2.2",
-        "libpg-query": "18.2.4"
+        "libpg-query": "18.3.0"
     },
     "devDependencies": {
         "@dprint/dockerfile": "0.8.0",
         "@dprint/json": "0.26.0",
-        "@dprint/markdown": "0.29.0",
+        "@dprint/markdown": "0.29.1",
         "@dprint/toml": "0.10.0",
         "@dprint/typescript": "0.101.0",
-        "dprint": "0.65.0",
+        "dprint": "0.66.0",
         "dprint-plugin-malva": "0.16.1",
         "dprint-plugin-markup": "0.28.0",
         "dprint-plugin-yaml": "0.6.0",
