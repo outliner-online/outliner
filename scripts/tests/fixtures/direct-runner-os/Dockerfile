@@ -3,7 +3,7 @@ FROM ubuntu:26.04
 # libraries are acquired by the real setup implementation in each fresh run.
 RUN --mount=type=secret,id=environment-ca \
     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates nodejs npm openjdk-21-jre-headless sudo python3 curl \
+        ca-certificates nodejs npm openjdk-21-jre-headless sudo python3 curl gnupg \
     && if [ -f /run/secrets/environment-ca ]; then \
       cp /run/secrets/environment-ca /usr/local/share/ca-certificates/environment-proxy-ca.crt; \
       update-ca-certificates; fi \

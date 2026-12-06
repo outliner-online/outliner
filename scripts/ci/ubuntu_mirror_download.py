@@ -4,6 +4,9 @@ No host source/config mutation. Unsupported profiles return78 for legacy setup.
 """
 import argparse
 import ctypes
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import gzip
 import importlib.util
 import hashlib
 import json
@@ -18,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from urllib.parse import urlsplit
 from ubuntu_mirror_candidate import COMPONENTS, fallback_plan, source_fields
 
@@ -160,6 +164,273 @@ def profile(etc):
     return sources, mirrors, plan
 
 
+def unrelated_microsoft_source(text):
+    """Recognize only the runner image's public Ubuntu 26.04 Microsoft feed.
+
+    The setup contract contains no Microsoft packages.  Resolution is still
+    performed below with this source absent, so this shape check is only the
+    narrow gate that permits that proof to be attempted.
+    """
+    meaningful = [line.strip() for line in text.splitlines()
+                  if line.strip() and not line.lstrip().startswith('#')]
+    if len(meaningful) != 1:
+        return False
+    try:
+        tokens = shlex.split(meaningful[0], comments=True)
+    except ValueError:
+        return False
+    if not tokens or tokens.pop(0) != 'deb':
+        return False
+    if not tokens or not tokens[0].startswith('['):
+        return False
+    option_tokens = []
+    while tokens:
+        token = tokens.pop(0)
+        option_tokens.append(token)
+        if token.endswith(']'):
+            break
+    options = ' '.join(option_tokens)[1:-1].split()
+    allowed = {'arch=amd64,arm64,armhf', 'signed-by=/usr/share/keyrings/microsoft-prod.gpg'}
+    if set(options) != allowed or len(tokens) != 3:
+        return False
+    uri, suite, component = tokens
+    return (uri.rstrip('/') == 'https://packages.microsoft.com/ubuntu/26.04/prod'
+            and suite == 'resolute' and component == 'main')
+
+
+def has_unrelated_microsoft_source(etc):
+    matches = []
+    for path in sorted((etc / 'sources.list.d').iterdir()):
+        if path.suffix not in ('.list', '.sources') or path.name == 'ubuntu.sources':
+            continue
+        text = read_public(path, 16384)
+        if 'packages.microsoft.com' in text:
+            matches.append(unrelated_microsoft_source(text))
+    return matches == [True]
+
+
+def microsoft_403_only(text):
+    base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
+    lines = text.splitlines()
+    failure_lines = [line for line in lines if line.startswith('E: Failed to fetch ')]
+    error_indexes = [index for index, line in enumerate(lines) if re.match(r'^Err:\d+\s+', line)]
+    # APT may fall back from a refused InRelease request to Release before it
+    # emits either a Failed-to-fetch line or the newer "does not have a
+    # Release file" diagnostic. Both paths name the same exact signed-index
+    # source; no other failed acquisition is made non-blocking.
+    allowed = {base + 'InRelease', base + 'Release'}
+    repository_error = re.compile(
+        r'https://packages\.microsoft\.com/ubuntu/26\.04/prod resolute (?:InRelease|Release)$')
+    errors_are_exact = bool(error_indexes)
+    for index in error_indexes:
+        error = re.sub(r'^Err:\d+\s+', '', lines[index])
+        status = lines[index + 1] if index + 1 < len(lines) else ''
+        if ((error not in allowed and repository_error.fullmatch(error) is None)
+                or re.match(r'^\s*403\s+Forbidden(?:\s|\[|$)', status) is None):
+            errors_are_exact = False
+            break
+    failure_is_exact = len(failure_lines) == 1 and any(
+        failure_lines[0].startswith('E: Failed to fetch ' + target + ' ') for target in allowed)
+    if failure_is_exact and re.search(r'\s403\s+Forbidden(?:\s|\[|$)', failure_lines[0]) is None:
+        failure_is_exact = False
+    return errors_are_exact and (failure_is_exact or not failure_lines)
+
+
+def validate_release_current(release, now=None):
+    """Validate freshness used only as evidence for source independence."""
+    release_fields = {}
+    for line in release.splitlines():
+        field, separator, value = line.partition(':')
+        if separator and not line.startswith((' ', '\t')):
+            release_fields[field] = value.strip()
+    try:
+        release_date = parsedate_to_datetime(release_fields['Date'])
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError('microsoft-catalog-validity-missing') from error
+    if release_date.tzinfo is None:
+        raise ValueError('microsoft-catalog-validity-missing')
+    valid_until = None
+    if 'Valid-Until' in release_fields:
+        try:
+            valid_until = parsedate_to_datetime(release_fields['Valid-Until'])
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError('microsoft-catalog-validity-missing') from error
+        if valid_until.tzinfo is None:
+            raise ValueError('microsoft-catalog-validity-missing')
+    now = now or datetime.now(timezone.utc)
+    # APT enforces a publisher's Valid-Until when present.  This separate
+    # independence proof additionally refuses a catalog older than one week:
+    # old signed metadata cannot prove the current source has no dependency.
+    if (release_date > now + timedelta(seconds=10)
+            or release_date < now - timedelta(days=7)
+            or (valid_until is not None and valid_until < now)):
+        raise ValueError('microsoft-catalog-not-current')
+
+
+def participating_architectures():
+    native = subprocess.check_output(['dpkg', '--print-architecture'], text=True, timeout=3).strip()
+    foreign = subprocess.check_output(['dpkg', '--print-foreign-architectures'], text=True, timeout=3).split()
+    architectures = {native, *foreign}
+    if not architectures or any(not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value) for value in architectures):
+        raise ValueError('unsupported-package-architecture')
+    return architectures
+
+
+def microsoft_catalog_packages(directory, architectures):
+    base = 'https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/'
+    indexes = tuple('main/binary-' + architecture + '/Packages.gz' for architecture in sorted(architectures))
+    paths = ('Release', 'Release.gpg', *indexes)
+    downloaded = {}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for relative in paths:
+        target = directory / ('microsoft-' + relative.replace('/', '-'))
+        with opener.open(base + relative, timeout=15) as response:
+            data = response.read(32 * 1024 * 1024 + 1)
+        if len(data) > 32 * 1024 * 1024:
+            raise ValueError('microsoft-catalog-too-large')
+        target.write_bytes(data)
+        downloaded[relative] = target
+    subprocess.check_call([
+        'gpgv', '--keyring', '/usr/share/keyrings/microsoft-prod.gpg',
+        str(downloaded['Release.gpg']), str(downloaded['Release'])],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    release = downloaded['Release'].read_text()
+    validate_release_current(release)
+    expected = {}
+    for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
+        if name in indexes:
+            expected[name] = (digest, int(size))
+    names = set()
+    for index in indexes:
+        package_bytes = downloaded[index].read_bytes()
+        if expected.get(index) != (hashlib.sha256(package_bytes).hexdigest(), len(package_bytes)):
+            raise ValueError('microsoft-catalog-hash-mismatch')
+        for line in gzip.decompress(package_bytes).decode('utf-8').splitlines():
+            field, separator, value = line.partition(':')
+            if separator and field in ('Package', 'Provides'):
+                for name in value.split(','):
+                    normalized = re.sub(r'\s*\(.*', '', name).strip().split(':')[0]
+                    if normalized:
+                        names.add(normalized)
+    return names
+
+
+def resolved_package_names(transaction_rows):
+    names = set()
+    for row in transaction_rows:
+        match = re.match(r'^(?:Inst|Conf|Remv)\s+(\S+)', row)
+        if match:
+            names.add(match.group(1).split(':')[0])
+    return names
+
+
+def package_providers(output):
+    providers = {}
+    for paragraph in output.split('\n\n'):
+        fields = {}
+        for line in paragraph.splitlines():
+            field, separator, value = line.partition(':')
+            if separator and not line.startswith((' ', '\t')):
+                fields[field] = value.strip()
+        package = fields.get('Package', '').split(':')[0]
+        if package:
+            providers.setdefault(package, set()).add(package)
+        for provided in fields.get('Provides', '').split(','):
+            name = re.sub(r'\s*\(.*', '', provided).strip().split(':')[0]
+            if package and name:
+                providers.setdefault(name, set()).add(package)
+    return providers
+
+
+def installed_package_providers():
+    output = subprocess.check_output([
+        'dpkg-query', '-W', '-f=${binary:Package}\t${Provides}\t${db:Status-Abbrev}\n',
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=10)
+    providers = {}
+    for line in output.splitlines():
+        package, provided, status = line.split('\t', 2)
+        if not status.startswith('ii'):
+            continue
+        package = package.split(':')[0]
+        providers.setdefault(package, set()).add(package)
+        for value in provided.split(','):
+            name = re.sub(r'\s*\(.*', '', value).strip().split(':')[0]
+            if name:
+                providers.setdefault(name, set()).add(package)
+    return providers
+
+
+def dependency_closure_names(options, packages, transaction_rows=()):
+    output = subprocess.check_output([
+        'apt-cache', *options, 'depends', '--recurse', '--no-recommends', '--no-suggests',
+        '--no-conflicts', '--no-breaks', '--no-replaces', '--no-enhances', *packages,
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
+    transaction_names = resolved_package_names(transaction_rows)
+    names = set(packages) | transaction_names
+    virtuals = {}
+    virtual_parents = {}
+    dependency_providers = {}
+    pending_virtual = None
+    current_package = None
+    for line in output.splitlines():
+        match = re.match(r'^\s*(\|?)(?:Pre)?Depends:\s*(?:<)?([^\s>:]+)', line)
+        if match:
+            name = match.group(2)
+            names.add(name)
+            pending_virtual = None
+            if '<' in line:
+                # A leading "|" identifies a possible alternative, not proof
+                # that the arm is unused.  In particular, apt-cache prints it
+                # for an alternative satisfied by an already-installed
+                # concrete provider which apt-get need not put in its
+                # transaction.  Retain every evidenced provider; only a
+                # providerless alternative may safely be omitted.
+                virtuals[name] = bool(match.group(1))
+                virtual_parents.setdefault(name, set()).add(current_package)
+                pending_virtual = name
+            continue
+        # apt-cache lists the concrete candidates for a virtual dependency as
+        # further-indented lines immediately below that dependency.  Retain
+        # all of them: this deliberately over-approximates unselected recursive
+        # branches and prevents those branches from becoming false ambiguity.
+        provider = re.match(r'^\s{4,}([^\s<]+)\s*$', line)
+        if pending_virtual and provider:
+            dependency_providers.setdefault(pending_virtual, set()).add(provider.group(1).split(':')[0])
+        elif line.strip():
+            pending_virtual = None
+        if line and not line[0].isspace():
+            current_package = line.split(':')[0]
+    providers = installed_package_providers()
+    for virtual, concrete in dependency_providers.items():
+        providers.setdefault(virtual, set()).update(concrete)
+    if transaction_names:
+        candidate_output = subprocess.check_output([
+            'apt-cache', *options, 'show', '--no-all-versions', *sorted(transaction_names),
+        ], env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
+        for virtual, concrete in package_providers(candidate_output).items():
+            providers.setdefault(virtual, set()).update(concrete)
+    for virtual, is_alternative in virtuals.items():
+        concrete = providers.get(virtual)
+        if not concrete:
+            # A transaction row for some other package says nothing about a
+            # mandatory unresolved virtual edge.  Fail closed unless APT
+            # marked this as an alternative for which no concrete provider is
+            # installed or selected.
+            # The recursive listing includes dependency edges from candidate
+            # versions of packages that merely happen to be installed.  Those
+            # edges are not selected by this transaction.  Already-satisfied
+            # virtual edges are evidenced by installed_package_providers()
+            # above; only roots and concrete transaction selections can make a
+            # still-providerless edge authoritative here.
+            relevant = set(packages) | transaction_names
+            parents = virtual_parents.get(virtual, {None})
+            if not is_alternative and (None in parents or parents & relevant):
+                raise ValueError('ambiguous-virtual-dependency')
+            continue
+        names.update(concrete)
+    return names
+
+
 def effective_sources_supported():
     # Query ONLY public path/boolean settings, not full apt-config output,
     # proxies, authentication or environment contents.
@@ -225,13 +496,16 @@ def apt_options():
             '-o', 'Acquire::Check-Date=true', '-o', 'Acquire::Check-Valid-Until=true']
 
 
-def copy_sources(etc, destination, sources, mirrors):
+def copy_sources(etc, destination, sources, mirrors, omit_unrelated_microsoft=False):
     parts = destination / 'sources.list.d'
-    parts.mkdir(mode=0o755)
+    parts.mkdir(mode=0o755, exist_ok=True)
     for path in sorted((etc / 'sources.list.d').iterdir()):
         if path.suffix not in ('.list', '.sources'):
             continue
         text = read_public(path, 16384)
+        if omit_unrelated_microsoft and unrelated_microsoft_source(text):
+            print('APT-MIRROR source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution', flush=True)
+            continue
         for uri in re.findall(r'https?://[^\s\]]+', text):
             value = urlsplit(uri)
             if value.username or value.password or value.query or value.fragment:
@@ -241,13 +515,13 @@ def copy_sources(etc, destination, sources, mirrors):
         target.chmod(0o644)
     (destination / 'mirrors.txt').write_text(mirrors)
     (destination / 'mirrors.txt').chmod(0o644)
-    (destination / 'lists').mkdir(mode=0o755)
+    (destination / 'lists').mkdir(mode=0o755, exist_ok=True)
     return ['-o', 'Dir::Etc::sourceparts=' + str(parts), '-o', 'Dir::State::lists=' + str(destination / 'lists')]
 
 
 def transaction(options, packages):
     output = subprocess.check_output(['apt-get', *options, '--simulate', '--no-install-recommends', 'install', *packages],
-                                     env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=10)
+                                     env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=30)
     return [line for line in output.splitlines() if line.startswith(('Inst ', 'Conf ', 'Remv '))]
 
 
@@ -294,16 +568,16 @@ def retry_evidence(code, text):
     return True, 'target-pool-native-fetch-failure'
 
 
-def pipeline(run, resolve, options, packages, remaining, make_retry):
+def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
     # run is the bounded root supervisor. No phase-specific short deadline for dpkg.
-    status = run('update', ['apt-get', *options, 'update'], remaining())
+    status = run(stage_prefix + 'update', ['apt-get', *options, 'update'], remaining())
     if status:
         return status
     expected = resolve(options, packages)
     first = min(FIRST_SECONDS, (remaining() - RESERVE_SECONDS) / 2)
     if first <= 0:
         return 124
-    status = run('download-first', ['apt-get', *options, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], first)
+    status = run(stage_prefix + 'download-first', ['apt-get', *options, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], first)
     if status:
         if status not in (100, 124):
             return status
@@ -314,7 +588,7 @@ def pipeline(run, resolve, options, packages, remaining, make_retry):
         if retry_time <= 0:
             return 124
         start_retry = time.monotonic()
-        status = run('retry-update', ['apt-get', *retry, 'update'], retry_time)
+        status = run(stage_prefix + 'retry-update', ['apt-get', *retry, 'update'], retry_time)
         if status:
             return status
         if resolve(retry, packages) != expected:
@@ -322,13 +596,13 @@ def pipeline(run, resolve, options, packages, remaining, make_retry):
         retry_time = min(retry_time - (time.monotonic() - start_retry), remaining() - RESERVE_SECONDS)
         if retry_time <= 0:
             return 124
-        status = run('download-retry', ['apt-get', *retry, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], retry_time)
+        status = run(stage_prefix + 'download-retry', ['apt-get', *retry, '--download-only', '--yes', '--no-install-recommends', 'install', *packages], retry_time)
         if status:
             return status
         options = retry
     if resolve(options, packages) != expected:
         return 64
-    return run('install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining())
+    return run(stage_prefix + 'install-no-download', ['apt-get', *options, '--no-download', '--yes', '--no-install-recommends', 'install', *packages], remaining(), allow_dpkg_mutation=True)
 
 
 def main(browser, deadline_ms, etc=Path('/etc/apt')):
@@ -363,9 +637,11 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         directory = Path(temp)
         directory.chmod(0o755)
         stage_logs = {}
+        microsoft_independence_candidate = has_unrelated_microsoft_source(etc)
+        initial_options = apt_options()
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
         print('APT-MIRROR dpkg-before=' + before_dpkg, flush=True)
-        def run(stage, argv, seconds):
+        def run(stage, argv, seconds, *, allow_dpkg_mutation=False):
             print('APT-MIRROR stage=' + stage + ' started=' + str(time.time()) + ' budget=' + str(round(seconds, 2)), flush=True)
             log = directory / (stage + '.log')
             if log.exists():
@@ -373,7 +649,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             code = supervise(argv, seconds, log)
             after_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
             print('APT-MIRROR dpkg-after-stage=' + stage + ' hash=' + after_dpkg, flush=True)
-            if code != 125 and stage != 'install-no-download' and after_dpkg != before_dpkg:
+            if code != 125 and not allow_dpkg_mutation and after_dpkg != before_dpkg:
                 code = 64
             # APT already logs public acquisition evidence in the legacy path.
             # Keep bounded output for diagnosis; no environment/config dump.
@@ -387,8 +663,8 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             sys.stdout.buffer.write(data);sys.stdout.flush()
             print('APT-MIRROR stage=' + stage + ' exit=' + str(code) + ' ended=' + str(time.time()), flush=True)
             return code
-        def retry(code):
-            evidence = stage_logs.get('download-first')
+        def retry(code, omit_microsoft=False, stage_prefix=''):
+            evidence = stage_logs.get(stage_prefix + 'download-first')
             if not evidence or evidence['code'] != code or not evidence['complete']:
                 print('APT-MIRROR fallback-refused reason=incomplete-download-first-evidence', flush=True)
                 return None
@@ -399,8 +675,52 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 return None
             # Use a fresh private copy. Never overwrite the image mirror/source files.
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
-            return [*apt_options(), *copy_sources(etc, directory, actual, plan['private_mirrorlist'])]
-        result = pipeline(run, transaction, apt_options(), packages, remaining, retry)
+            return [*apt_options(), *copy_sources(
+                etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
+        result = pipeline(run, transaction, initial_options, packages, remaining, retry)
+        update_evidence = stage_logs.get('update')
+        if (result and microsoft_independence_candidate and update_evidence
+                and update_evidence['complete'] and microsoft_403_only(
+                    update_evidence['path'].read_text(errors='replace'))):
+            print('APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403', flush=True)
+            actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
+            private_options = [*apt_options(), *copy_sources(
+                etc, directory, actual, plan['private_mirrorlist'], True)]
+            catalog = microsoft_catalog_packages(directory, participating_architectures())
+            def resolve_without_microsoft(options, required_packages):
+                try:
+                    rows = transaction(options, required_packages)
+                except subprocess.TimeoutExpired:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=native-simulation reason=timeout', flush=True)
+                    raise
+                except subprocess.CalledProcessError as error:
+                    code = error.returncode if isinstance(error.returncode, int) and 0 <= error.returncode <= 255 else 'other'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=native-simulation reason=native-exit code=' + str(code), flush=True)
+                    raise
+                try:
+                    closure = dependency_closure_names(options, required_packages, rows)
+                except ValueError as error:
+                    reason = 'ambiguous-virtual' if str(error) == 'ambiguous-virtual-dependency' else 'invalid-evidence'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=' + reason, flush=True)
+                    raise
+                except subprocess.TimeoutExpired:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=timeout', flush=True)
+                    raise
+                except subprocess.CalledProcessError as error:
+                    code = error.returncode if isinstance(error.returncode, int) and 0 <= error.returncode <= 255 else 'other'
+                    print('APT-MIRROR proof=microsoft-source-independence phase=provider-closure reason=native-exit code=' + str(code), flush=True)
+                    raise
+                overlap = closure & catalog
+                if overlap:
+                    print('APT-MIRROR proof=microsoft-source-independence phase=overlap-verdict result=required-package-overlap', flush=True)
+                    print('APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap', flush=True)
+                    raise ValueError('microsoft-source-required')
+                print('APT-MIRROR proof=microsoft-source-independence phase=overlap-verdict result=independent', flush=True)
+                return rows
+            result = pipeline(run, resolve_without_microsoft, private_options, packages,
+                              remaining, lambda code: retry(code, True, 'independence-'), 'independence-')
+            print('APT-MIRROR proof=microsoft-source-independence status=' +
+                  ('established' if result == 0 else 'failed'), flush=True)
         return result
     finally:
         if result != 125:

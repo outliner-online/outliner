@@ -1,5 +1,6 @@
 """Real own-process cleanup + synthetic APT command adapters. No real APT/network."""
 import fcntl
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
@@ -19,7 +20,7 @@ spec=importlib.util.spec_from_file_location('download',ROOT/'scripts/ci/ubuntu_m
 class Pipeline(unittest.TestCase):
     def exercise(self,statuses,drift=False):
         calls=[];statuses=dict(statuses)
-        def run(stage,argv,cap):calls.append((stage,argv,cap));return statuses.get(stage,0)
+        def run(stage,argv,cap,**kwargs):calls.append((stage,argv,cap,kwargs));return statuses.get(stage,0)
         def resolve(opts,pkgs):return ['changed'] if drift and 'retry' in opts else ['same']
         result=m.pipeline(run,resolve,['normal'],['a','b'],lambda:500,lambda code:['retry'])
         return result,calls
@@ -28,6 +29,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual([x[0] for x in calls],['update','download-first','install-no-download'])
         self.assertIn('--download-only',calls[1][1]);self.assertIn('--no-download',calls[-1][1])
         self.assertEqual(calls[1][2],150);self.assertEqual(calls[-1][2],500)
+        self.assertEqual(calls[-1][3],{'allow_dpkg_mutation':True})
     def test_slow_first_then_one_retry(self):
         code,calls=self.exercise({'download-first':124});self.assertEqual(code,0)
         self.assertEqual([x[0] for x in calls],['update','download-first','retry-update','download-retry','install-no-download'])
@@ -55,6 +57,105 @@ class Pipeline(unittest.TestCase):
         options=m.apt_options()
         for expected in ('APT::Get::AllowUnauthenticated=false','Acquire::Check-Date=true','Acquire::Check-Valid-Until=true','APT::Update::Error-Mode=any'):
             self.assertIn(expected,options)
+
+class MicrosoftCatalog(unittest.TestCase):
+    now=datetime(2026,11,29,tzinfo=timezone.utc)
+    def test_transaction_allows_cold_private_indices_to_resolve(self):
+        with patch.object(m.subprocess,'check_output',return_value='Inst selected (1 Ubuntu:26.04 [amd64])\n') as check:
+            self.assertEqual(m.transaction(['-o','Dir::State::lists=/tmp/private'],['required']),
+                             ['Inst selected (1 Ubuntu:26.04 [amd64])'])
+        self.assertEqual(check.call_args.kwargs['timeout'],30)
+
+    def test_current_release_without_optional_valid_until_is_accepted(self):
+        m.validate_release_current('Date: Fri, 27 Nov 2026 12:52:57 +0000\n',self.now)
+    def test_expired_and_stale_catalogs_are_rejected(self):
+        for release in (
+            'Date: Sat, 28 Nov 2026 00:00:00 +0000\nValid-Until: Sat, 28 Nov 2026 12:00:00 +0000\n',
+            'Date: Sat, 01 Jan 2000 00:00:00 +0000\n',
+        ):
+            with self.subTest(release=release):
+                with self.assertRaisesRegex(ValueError,'microsoft-catalog-not-current'):
+                    m.validate_release_current(release,self.now)
+    def test_dependency_closure_includes_already_satisfied_dependencies(self):
+        dependencies='''lsof\n  Depends: libc6\n |Depends: libtirpc3\n  Depends: <virtual-abi>\n'''
+        installed='installed-provider\tvirtual-abi\tii \n'
+        transaction=['Inst selected-provider (1 Ubuntu:26.04 [amd64])']
+        selected='Package: selected-provider\nProvides: selected-virtual\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['lsof'],transaction),
+                             {'lsof','libc6','libtirpc3','virtual-abi','installed-provider','selected-provider'})
+
+    def test_unresolved_virtual_dependency_fails_closed(self):
+        with patch.object(m.subprocess,'check_output',side_effect=['Depends: <unknown-abi>\n','']):
+            with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
+                m.dependency_closure_names([],['required'])
+
+    def test_recursive_virtual_candidates_are_retained(self):
+        dependencies='''required
+  Depends: <virtual-from-recursive-branch>
+    available-provider
+'''
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'']):
+            self.assertEqual(m.dependency_closure_names([],['required']),
+                             {'required','virtual-from-recursive-branch','available-provider'})
+
+    def test_providerless_virtual_in_unselected_recursive_branch_is_ignored(self):
+        dependencies='''required
+  Depends: selected-package
+unselected-recursive-package
+  Depends: <providerless-virtual>
+'''
+        transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
+        selected='Package: selected-package\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'',selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','selected-package','providerless-virtual'})
+
+    def test_providerless_candidate_edge_of_installed_package_is_ignored(self):
+        dependencies='''required
+  Depends: selected-package
+installed-but-unselected-candidate
+  Depends: <providerless-candidate-virtual>
+'''
+        transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
+        installed='installed-but-unselected-candidate\t\tii \n'
+        selected='Package: selected-package\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','selected-package','providerless-candidate-virtual'})
+
+    def test_unselected_virtual_alternative_does_not_make_closure_ambiguous(self):
+        dependencies='''required\n |Depends: <unselected-virtual>\n  Depends: selected-package\n'''
+        installed='selected-package\t\tii \n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed]):
+            self.assertEqual(m.dependency_closure_names([],['required']),
+                             {'required','unselected-virtual','selected-package'})
+
+    def test_concrete_transaction_disambiguates_recursive_virtual_branch(self):
+        dependencies='''required\n  Depends: <recursive-virtual>\n'''
+        transaction=['Inst selected-package (1 Ubuntu:26.04 [amd64])']
+        installed=''
+        selected='Package: selected-package\nProvides: recursive-virtual\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','recursive-virtual','selected-package'})
+
+    def test_installed_provider_of_leading_alternative_survives_unrelated_transaction(self):
+        dependencies='''required\n |Depends: <virtual-a>\n  Depends: fallback-a\n'''
+        installed='actual-provider-a\tvirtual-a\tii \n'
+        transaction=['Conf unrelated-pending (1 Ubuntu:26.04 [amd64])']
+        selected='Package: unrelated-pending\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,installed,selected]):
+            self.assertEqual(m.dependency_closure_names([],['required'],transaction),
+                             {'required','virtual-a','fallback-a','actual-provider-a','unrelated-pending'})
+
+    def test_unrelated_transaction_does_not_resolve_mandatory_virtual(self):
+        dependencies='''required\n  Depends: <virtual-a>\n'''
+        transaction=['Inst unrelated-pending (1 Ubuntu:26.04 [amd64])']
+        selected='Package: unrelated-pending\n\n'
+        with patch.object(m.subprocess,'check_output',side_effect=[dependencies,'',selected]):
+            with self.assertRaisesRegex(ValueError,'ambiguous-virtual-dependency'):
+                m.dependency_closure_names([],['required'],transaction)
 
 class OwnProcesses(unittest.TestCase):
     def test_native_failure_status(self):
@@ -86,6 +187,47 @@ time.sleep(60)
             self.assertEqual(m.supervise([sys.executable,'-c',script],.2,Path(d)/'log'),124)
 
 class Unsupported(unittest.TestCase):
+    def test_only_exact_microsoft_403_is_recoverable(self):
+        target='https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease'
+        evidence=f'Err:6 {target}\n  403  Forbidden [IP: 127.0.0.1 443]\nE: Failed to fetch {target}  403  Forbidden\n'
+        self.assertTrue(m.microsoft_403_only(evidence))
+        release=evidence.replace('/InRelease', '/Release')
+        self.assertTrue(m.microsoft_403_only(release))
+        no_fetch='Err:7 https://packages.microsoft.com/ubuntu/26.04/prod resolute Release\n  403  Forbidden [IP: 127.0.0.1 443]\nE: The repository does not have a Release file.\n'
+        self.assertTrue(m.microsoft_403_only(no_fetch))
+        self.assertFalse(m.microsoft_403_only(evidence.replace('403  Forbidden', '429  Too Many Requests')))
+        self.assertFalse(m.microsoft_403_only(evidence + 'E: Failed to fetch https://archive.ubuntu.com/missing  404\n'))
+        self.assertFalse(m.microsoft_403_only(no_fetch + 'Err:8 https://archive.ubuntu.com/missing\n  404 Not Found\n'))
+        mixed=('Err:5 https://archive.ubuntu.com/ubuntu resolute InRelease\n  403 Forbidden\n' +
+               evidence.replace('403  Forbidden\n','503  Service Unavailable\n'))
+        self.assertFalse(m.microsoft_403_only(mixed))
+
+    def test_resolved_names_include_arch_qualified_transaction_packages(self):
+        rows=['Inst lsof:amd64 (1 Ubuntu:26.04 [amd64])', 'Conf libc6 (2 Ubuntu:26.04 [amd64])']
+        self.assertEqual(m.resolved_package_names(rows), {'lsof', 'libc6'})
+
+    def test_only_exact_runner_microsoft_source_is_an_independence_candidate(self):
+        exact=('deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] '
+               'https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n')
+        self.assertTrue(m.unrelated_microsoft_source(exact))
+        for changed in (
+            exact.replace('resolute main', 'resolute main universe'),
+            exact.replace('microsoft-prod.gpg', 'other.gpg'),
+            exact.replace('/26.04/', '/24.04/'),
+            exact + 'deb https://example.invalid resolute main\n',
+        ):
+            self.assertFalse(m.unrelated_microsoft_source(changed))
+
+    def test_source_set_requires_exactly_one_recognised_microsoft_feed(self):
+        exact=('deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] '
+               'https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n')
+        with tempfile.TemporaryDirectory() as d:
+            parts=Path(d)/'sources.list.d';parts.mkdir()
+            (parts/'microsoft-prod.list').write_text(exact)
+            self.assertTrue(m.has_unrelated_microsoft_source(Path(d)))
+            (parts/'second.list').write_text(exact)
+            self.assertFalse(m.has_unrelated_microsoft_source(Path(d)))
+
     def test_missing_or_unrecognised_profile_never_runs_apt(self):
         with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:
             self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,Path(d)),78)
@@ -115,6 +257,18 @@ class Unsupported(unittest.TestCase):
         added = ("      - name: Verify mirror-only control and owned-child cleanup\n"
                  "        run: python3 -m unittest discover -s scripts/tests -p 'test_ubuntu_mirror*.py' -v\n").encode()
         self.assertEqual(workflow.count(added),1)
+        groups=re.findall(rb"            '([^']+)'",workflow)
+        groups=[group.decode().split(',') for group in groups
+                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
+        self.assertEqual(len(groups),2)
+        self.assertEqual(sorted(value for group in groups for value in group),sorted([
+            'success','observed-layout-failover','observed-lookalike-rejected',
+            'observed-unsafe-rejected','observed-total-failure-no-legacy',
+            'microsoft-unrelated-403','unavailable','slow','missing',
+            'nonroot-success','nonroot-playwright-slow']))
+        self.assertIn(b'wait "$pid" || status=$?',workflow)
+        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',workflow)
+        self.assertIn(b'    timeout-minutes: 30\n',workflow)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)
         self.assertIn('budget > 600',text)
@@ -139,7 +293,7 @@ elif '--no-download' in args:
     data['installs']+=1;state.write_text(json.dumps(data))
 ''')
             deadline=time.monotonic()+4
-            def run(stage,argv,cap):
+            def run(stage,argv,cap,**kwargs):
                 return m.supervise([sys.executable,str(script),str(root),*argv[1:]],cap,root/'log')
             def retry(code):
                 self.assertEqual(code,124)
