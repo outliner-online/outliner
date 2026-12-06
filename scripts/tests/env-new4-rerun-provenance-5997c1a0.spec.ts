@@ -1,5 +1,4 @@
 /** @feature ENV-5997c1a0 */
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { collectNew4ShardOutcomes } from "../ci/collect-new4-shard-outcomes.mjs";
+import { runRequiredCheck, writeAttemptOneArtifacts, writeSuccessfulShardArtifact } from "./helpers/new4-gate-fixture";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const temporary: string[] = [];
@@ -19,7 +19,7 @@ const job = (index: number, startedAt: string, conclusion = "success") => ({
     conclusion,
 });
 
-function observedAttemptFetch(rerunSecondShard: boolean) {
+function observedAttemptFetch(rerunSecondShard: "none" | "success" | "failure", calls: string[]) {
     const payloads = new Map([
         ["/attempts/1", { run_started_at: "2026-11-21T10:00:00Z" }],
         ["/attempts/1/jobs", { jobs: [job(1, "2026-11-21T10:01:00Z"), job(2, "2026-11-21T10:01:00Z")] }],
@@ -29,11 +29,19 @@ function observedAttemptFetch(rerunSecondShard: boolean) {
                 // GitHub repeats retained jobs in the later attempt response with their original timestamps.
                 job(1, "2026-11-21T10:01:00Z"),
                 job(2, "2026-11-21T10:01:00Z"),
-                ...(rerunSecondShard ? [job(2, "2026-11-21T11:01:00Z", "failure")] : []),
+                ...(rerunSecondShard === "none"
+                    ? []
+                    : [job(2, "2026-11-21T11:01:00Z", rerunSecondShard)]),
             ],
         }],
     ]);
+    let attemptTwoJobsReads = 0;
     return async (url: string) => {
+        const route = new URL(url).pathname + new URL(url).search;
+        calls.push(route);
+        if (route.includes("/attempts/2/jobs") && attemptTwoJobsReads++ === 0) {
+            return { ok: false, status: 502, json: async () => ({}) };
+        }
         const suffix = [...payloads.keys()].find(key =>
             url.includes(key) && (key.endsWith("jobs") === url.includes("/jobs"))
         );
@@ -42,76 +50,27 @@ function observedAttemptFetch(rerunSecondShard: boolean) {
     };
 }
 
-function writeAttemptOneArtifacts(directory: string, runId: string, commit: string) {
-    const cases = [
-        { file: "new/first.spec.ts", line: 1, titles: ["first"] },
-        { file: "new/second.spec.ts", line: 2, titles: ["second"] },
-    ];
-    for (const index of [1, 2]) {
-        const executionId = `${runId}-1`;
-        const logs = path.join(directory, `e2e-artifacts-chromium-new-4-${index}-${executionId}`, "job_logs");
-        fs.mkdirSync(logs, { recursive: true });
-        const owned = [cases[index - 1]];
-        fs.writeFileSync(path.join(logs, `new-4-full-${executionId}.json`), JSON.stringify({
-            cases: cases.map(test => ({ ...test, project: "new-4", browser: "chromium" })),
-        }));
-        fs.writeFileSync(path.join(logs, `new-4-${index}-expected-${executionId}.json`), JSON.stringify({
-            cases: owned.map(test => ({ ...test, project: "new-4", browser: "chromium" })),
-        }));
-        fs.writeFileSync(path.join(logs, "execution-context.json"), JSON.stringify({
-            browserEngine: "chromium",
-            project: "new-4",
-            ciShard: `new-4-${index}`,
-            executionId,
-            commit,
-            status: "success",
-        }));
-        fs.writeFileSync(path.join(logs, `new-4-${index}-execution-${executionId}.json`), JSON.stringify({
-            mode: "execution",
-            status: "passed",
-            engine: "chromium",
-            project: "new-4",
-            ciShard: `new-4-${index}`,
-            shard: `${index}/2`,
-            executionId,
-            commit,
-            cases: owned.map(test => ({ ...test, attempts: [{ retry: 0, status: "passed" }] })),
-        }));
-    }
-}
-
-function runRequiredCheck(directory: string, outcomesFile: string, runId: string, commit: string) {
-    const workflow = parse(fs.readFileSync(path.join(root, ".github/workflows/ci-test-e2e.yml"), "utf8"));
-    const step = workflow.jobs["new-4-complete"].steps.at(-1);
-    const command = step.run
-        .replaceAll("new-4-evidence/outcomes.json", "__OUTCOMES_FILE__")
-        .replaceAll("new-4-evidence", JSON.stringify(directory))
-        .replaceAll("__OUTCOMES_FILE__", JSON.stringify(outcomesFile))
-        .replaceAll('"${{ github.run_id }}"', JSON.stringify(runId))
-        .replaceAll('"${{ github.run_attempt }}"', '"2"')
-        .replaceAll('"${{ github.sha }}"', JSON.stringify(commit));
-    return spawnSync("bash", ["-c", command], {
-        cwd: root,
-        env: { ...process.env, COLLECTION_RESULT: "success" },
-    });
-}
-
 describe("ENV-5997c1a0: failed-job rerun provenance", () => {
     it.each([
-        [false, 0, "retains successful evidence when neither target shard reruns"],
-        [true, 1, "rejects stale success when a target shard genuinely reruns and fails"],
+        ["none", 0, "retains successful evidence when neither target shard reruns"],
+        ["success", 0, "accepts a successful second-shard rerun after a recovered jobs read"],
+        ["failure", 1, "rejects stale success when a target shard genuinely reruns and fails"],
     ])("%s", async (rerunSecondShard, expectedStatus, _description) => {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), "new4-rerun-"));
         temporary.push(directory);
         const runId = "44926075930";
         const commit = "merge-head";
         writeAttemptOneArtifacts(directory, runId, commit);
+        if (rerunSecondShard !== "none") {
+            writeSuccessfulShardArtifact(directory, runId, commit, 2, 2);
+        }
+        const calls: string[] = [];
         const outcomes = await collectNew4ShardOutcomes(
             "outliner-online/outliner",
             runId,
             2,
             "fixture-token",
-            observedAttemptFetch(rerunSecondShard),
+            observedAttemptFetch(rerunSecondShard, calls),
         );
         const outcomesFile = path.join(directory, "outcomes.json");
         fs.writeFileSync(outcomesFile, JSON.stringify(outcomes));
@@ -119,8 +78,24 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         // rather than bypassing that wiring by invoking the verifier directly.
         const result = runRequiredCheck(directory, outcomesFile, runId, commit);
         expect(result.status).toBe(expectedStatus);
-        expect(outcomes.shards[1].attempt).toBe(1);
-        expect(outcomes.shards[2].attempt).toBe(rerunSecondShard ? 2 : 1);
+        if (rerunSecondShard === "failure") {
+            expect(result.stderr).toContain("new-4-2 job concluded failure");
+            expect(result.stderr).not.toContain("Cannot read execution context");
+        }
+        const run = `/repos/outliner-online/outliner/actions/runs/${runId}`;
+        expect(calls).toEqual([
+            `${run}/attempts/1`,
+            `${run}/attempts/1/jobs?per_page=100`,
+            `${run}/attempts/2`,
+            `${run}/attempts/2/jobs?per_page=100`,
+            `${run}/attempts/2/jobs?per_page=100`,
+        ]);
+        expect(outcomes.shards).toEqual({
+            1: { attempt: 1, conclusion: "success", jobId: 11 },
+            2: rerunSecondShard === "none"
+                ? { attempt: 1, conclusion: "success", jobId: 21 }
+                : { attempt: 2, conclusion: rerunSecondShard, jobId: 22 },
+        });
     });
 
     it("keeps the calling workflow and unchanged Firefox verification connected", () => {

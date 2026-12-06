@@ -57,7 +57,7 @@ test("a real failing native shard makes the production required-check invocation
     const failingFile = path.join(fixture, firstShard.cases[0].file);
     fs.writeFileSync(failingFile, fs.readFileSync(failingFile, "utf8").replace("toBe(1)", "toBe(2)"));
 
-    const outcomes: Record<number, { attempt: number; conclusion: string; }> = {};
+    const outcomes: Record<number, { attempt: number; conclusion: string; jobId: number; }> = {};
     for (const index of [1, 2]) {
         const logs = path.join(evidence, `e2e-artifacts-chromium-new-4-${index}-${executionId}`, "job_logs");
         fs.mkdirSync(logs, { recursive: true });
@@ -74,7 +74,11 @@ test("a real failing native shard makes the production required-check invocation
             NEW4_NATIVE_SHARD: `${index}/2`,
             NEW4_EXECUTION_REPORT: executionReport,
         });
-        outcomes[index] = { attempt: 1, conclusion: result.status === 0 ? "success" : "failure" };
+        outcomes[index] = {
+            attempt: 1,
+            conclusion: result.status === 0 ? "success" : "failure",
+            jobId: 100 + index,
+        };
         fs.writeFileSync(path.join(logs, "execution-context.json"), JSON.stringify({
             browserEngine: "chromium",
             project: "new-4",

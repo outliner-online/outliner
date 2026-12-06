@@ -26,7 +26,10 @@ const joined = [];
 for (const index of [1, 2]) {
     const prefix = `e2e-artifacts-chromium-new-4-${index}-${runId}-`;
     const outcome = outcomes.shards?.[index];
-    if (!outcome || !Number.isInteger(outcome.attempt) || outcome.attempt > currentAttempt) {
+    if (
+        !outcome || !Number.isInteger(outcome.attempt) || outcome.attempt > currentAttempt
+        || !Number.isSafeInteger(outcome.jobId) || outcome.jobId < 1
+    ) {
         throw new Error(`No authoritative new-4-${index} job outcome exists for this run`);
     }
     if (outcome.conclusion !== "success") failures.push(`new-4-${index} job concluded ${outcome.conclusion}`);

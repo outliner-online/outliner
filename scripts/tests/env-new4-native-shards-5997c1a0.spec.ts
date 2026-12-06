@@ -125,8 +125,8 @@ describe("ENV-5997c1a0: complete native new-4 sharding", () => {
                 runId: run,
                 currentAttempt: 2,
                 shards: {
-                    1: { attempt, conclusion: "success" },
-                    2: { attempt: secondAttempt, conclusion: secondConclusion },
+                    1: { attempt, conclusion: "success", jobId: 101 },
+                    2: { attempt: secondAttempt, conclusion: secondConclusion, jobId: 102 },
                 },
             }));
         writeOutcomes();
