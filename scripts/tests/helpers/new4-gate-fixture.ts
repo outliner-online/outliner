@@ -73,5 +73,6 @@ export function runRequiredCheck(
     return spawnSync("bash", ["-c", command], {
         cwd: root,
         env: { ...process.env, COLLECTION_RESULT: "success" },
+        encoding: "utf8",
     });
 }

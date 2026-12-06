@@ -61,7 +61,7 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         const runId = "44926075930";
         const commit = "merge-head";
         writeAttemptOneArtifacts(directory, runId, commit);
-        if (rerunSecondShard === "success") {
+        if (rerunSecondShard !== "none") {
             writeSuccessfulShardArtifact(directory, runId, commit, 2, 2);
         }
         const calls: string[] = [];
@@ -78,6 +78,10 @@ describe("ENV-5997c1a0: failed-job rerun provenance", () => {
         // rather than bypassing that wiring by invoking the verifier directly.
         const result = runRequiredCheck(directory, outcomesFile, runId, commit);
         expect(result.status).toBe(expectedStatus);
+        if (rerunSecondShard === "failure") {
+            expect(result.stderr).toContain("new-4-2 job concluded failure");
+            expect(result.stderr).not.toContain("Cannot read execution context");
+        }
         const run = `/repos/outliner-online/outliner/actions/runs/${runId}`;
         expect(calls).toEqual([
             `${run}/attempts/1`,
