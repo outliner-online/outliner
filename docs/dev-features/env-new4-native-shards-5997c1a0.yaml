@@ -7,3 +7,4 @@ tests:
 - scripts/tests/env-new4-required-check-failure-5997c1a0.spec.ts
 - scripts/tests/env-new4-rerun-provenance-5997c1a0.spec.ts
 - scripts/tests/env-new4-jobs-read-retry-5997c1a0.spec.ts
+- scripts/tests/env-new4-interrupted-pagination-5997c1a0.spec.ts

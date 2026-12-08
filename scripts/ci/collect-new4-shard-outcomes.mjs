@@ -1,43 +1,93 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const JOBS_READ_MAX_ATTEMPTS = 3;
+const READ_MAX_ATTEMPTS = 3;
+const headers = token => ({ Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` });
 
-async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
-    const url =
-        `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
-    const options = { headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } };
-    for (let read = 1; read <= JOBS_READ_MAX_ATTEMPTS; read++) {
-        const response = await fetchImpl(url, options);
-        if (response.ok) return response.json();
-        if (response.status !== 502 || read === JOBS_READ_MAX_ATTEMPTS) {
-            throw new Error(`Cannot read jobs for attempt ${attempt}: HTTP ${response.status}`);
+async function readJson(url, options, description, fetchImpl, retry502 = false) {
+    for (let read = 1; read <= READ_MAX_ATTEMPTS; read++) {
+        let response;
+        try {
+            response = await fetchImpl(url, options);
+        } catch (error) {
+            if (read === READ_MAX_ATTEMPTS) {
+                throw new Error(`${description}: interrupted read budget exhausted`, { cause: error });
+            }
+            continue;
+        }
+        if (!response.ok) {
+            if (retry502 && response.status === 502 && read < READ_MAX_ATTEMPTS) continue;
+            throw new Error(`${description}: HTTP ${response.status}`);
+        }
+        let body;
+        try {
+            body = await response.text();
+        } catch (error) {
+            if (read === READ_MAX_ATTEMPTS) {
+                throw new Error(`${description}: interrupted read budget exhausted`, { cause: error });
+            }
+            continue;
+        }
+        try {
+            return JSON.parse(body);
+        } catch (error) {
+            throw new Error(`${description}: malformed JSON`, { cause: error });
         }
     }
-    throw new Error(`Cannot read jobs for attempt ${attempt}: retry budget exhausted`);
+    throw new Error(`${description}: retry budget exhausted`);
+}
+
+async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
+    const base =
+        `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
+    const jobs = [];
+    let totalCount;
+    for (let page = 1;; page++) {
+        const url = page === 1 ? base : `${base}&page=${page}`;
+        const payload = await readJson(url, { headers: headers(token) }, `Cannot read jobs for attempt ${attempt}`,
+            fetchImpl, true);
+        if (
+            !payload || !Number.isSafeInteger(payload.total_count) || payload.total_count < 0
+            || !Array.isArray(payload.jobs)
+        ) {
+            throw new Error(`Jobs response for attempt ${attempt} is invalid`);
+        }
+        if (totalCount === undefined) totalCount = payload.total_count;
+        if (payload.total_count !== totalCount || jobs.length + payload.jobs.length > totalCount) {
+            throw new Error(`Jobs response for attempt ${attempt} is incomplete or inconsistent`);
+        }
+        jobs.push(...payload.jobs);
+        if (jobs.length === totalCount) return jobs;
+        if (payload.jobs.length === 0 || payload.jobs.length < 100) {
+            throw new Error(`Jobs response for attempt ${attempt} is incomplete`);
+        }
+    }
 }
 
 export async function collectNew4ShardOutcomes(repository, runId, currentAttempt, token, fetchImpl = fetch) {
     const shards = {};
     for (let attempt = 1; attempt <= currentAttempt; attempt++) {
-        const runResponse = await fetchImpl(
-            `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}`,
-            { headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` } },
-        );
-        if (!runResponse.ok) throw new Error(`Cannot read workflow attempt ${attempt}: ${runResponse.status}`);
-        const attemptStartedAt = new Date((await runResponse.json()).run_started_at).getTime();
+        const runUrl = `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}`;
+        const run = await readJson(runUrl, { headers: headers(token) }, `Cannot read workflow attempt ${attempt}`,
+            fetchImpl);
+        const attemptStartedAt = new Date(run?.run_started_at).getTime();
         if (!Number.isFinite(attemptStartedAt)) throw new Error(`Workflow attempt ${attempt} has no start time`);
 
-        const payload = await readAttemptJobs(repository, runId, attempt, token, fetchImpl);
+        const allJobs = await readAttemptJobs(repository, runId, attempt, token, fetchImpl);
         for (const index of [1, 2]) {
             const name = `e2e-test (new-4-${index})`;
-            const jobs = payload.jobs.filter(job =>
-                (job.name === name || job.name.endsWith(` / ${name}`))
+            const jobs = allJobs.filter(job =>
+                job && typeof job.name === "string"
+                && (job.name === name || job.name.endsWith(` / ${name}`))
                 && new Date(job.started_at).getTime() >= attemptStartedAt
             );
             if (jobs.length > 1) throw new Error(`Workflow attempt ${attempt} contains duplicate ${name} jobs`);
             if (jobs.length === 1) {
-                shards[index] = { attempt, conclusion: jobs[0].conclusion, jobId: jobs[0].id };
+                const job = jobs[0];
+                if (!Number.isSafeInteger(job.id) || job.id < 1 || typeof job.conclusion !== "string") {
+                    throw new Error(`Workflow attempt ${attempt} contains invalid ${name} evidence`);
+                }
+                shards[index] = { attempt, conclusion: job.conclusion, jobId: job.id };
             }
         }
     }

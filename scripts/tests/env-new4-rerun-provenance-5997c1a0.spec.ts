@@ -22,9 +22,13 @@ const job = (index: number, startedAt: string, conclusion = "success") => ({
 function observedAttemptFetch(rerunSecondShard: "none" | "success" | "failure", calls: string[]) {
     const payloads = new Map([
         ["/attempts/1", { run_started_at: "2026-11-21T10:00:00Z" }],
-        ["/attempts/1/jobs", { jobs: [job(1, "2026-11-21T10:01:00Z"), job(2, "2026-11-21T10:01:00Z")] }],
+        ["/attempts/1/jobs", {
+            total_count: 2,
+            jobs: [job(1, "2026-11-21T10:01:00Z"), job(2, "2026-11-21T10:01:00Z")],
+        }],
         ["/attempts/2", { run_started_at: "2026-11-21T11:00:00Z" }],
         ["/attempts/2/jobs", {
+            total_count: rerunSecondShard === "none" ? 2 : 3,
             jobs: [
                 // GitHub repeats retained jobs in the later attempt response with their original timestamps.
                 job(1, "2026-11-21T10:01:00Z"),
@@ -40,13 +44,13 @@ function observedAttemptFetch(rerunSecondShard: "none" | "success" | "failure", 
         const route = new URL(url).pathname + new URL(url).search;
         calls.push(route);
         if (route.includes("/attempts/2/jobs") && attemptTwoJobsReads++ === 0) {
-            return { ok: false, status: 502, json: async () => ({}) };
+            return { ok: false, status: 502, text: async () => "{}" };
         }
         const suffix = [...payloads.keys()].find(key =>
             url.includes(key) && (key.endsWith("jobs") === url.includes("/jobs"))
         );
         const payload = suffix && payloads.get(suffix);
-        return { ok: Boolean(payload), status: payload ? 200 : 404, json: async () => payload };
+        return { ok: Boolean(payload), status: payload ? 200 : 404, text: async () => JSON.stringify(payload) };
     };
 }
 

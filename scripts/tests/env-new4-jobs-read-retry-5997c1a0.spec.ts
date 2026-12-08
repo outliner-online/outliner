@@ -12,7 +12,7 @@ afterEach(() => temporary.splice(0).forEach(directory => fs.rmSync(directory, { 
 const response = (status: number, payload = {}) => ({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => payload,
+    text: async () => JSON.stringify(payload),
 });
 
 function controlledFetch(jobStatuses: number[], calls: string[]) {
@@ -22,6 +22,7 @@ function controlledFetch(jobStatuses: number[], calls: string[]) {
         if (!route.includes("/jobs")) return response(200, { run_started_at: "2026-11-21T10:00:00Z" });
         const status = jobStatuses.shift() ?? 500;
         return response(status, {
+            total_count: 2,
             jobs: [1, 2].map(index => ({
                 id: 100 + index,
                 name: `e2e-test / e2e-test (new-4-${index})`,
@@ -60,30 +61,23 @@ describe("ENV-5997c1a0: attempt job read retries", () => {
         expect(gate.status, gate.stderr.toString()).toBe(0);
     });
 
-    it("rejects successful job responses without authoritative job IDs despite passing artifacts", async () => {
+    it("rejects successful job responses without authoritative job IDs", async () => {
         const calls: string[] = [];
         const fetchWithoutIds = controlledFetch([200], calls);
-        const outcomes = await collectNew4ShardOutcomes(
+        await expect(collectNew4ShardOutcomes(
             "outliner-online/outliner",
             "retry-fixture",
             1,
             "fixture-token",
             async url => {
                 const result = await fetchWithoutIds(url);
-                const payload = await result.json() as { jobs?: Array<{ id?: number; }>; };
+                const payload = JSON.parse(await result.text()) as { jobs?: Array<{ id?: number; }>; };
                 if (payload.jobs) {
                     for (const job of payload.jobs) delete job.id;
                 }
-                return { ...result, json: async () => payload };
+                return { ...result, text: async () => JSON.stringify(payload) };
             },
-        );
-        const directory = fs.mkdtempSync(path.join(os.tmpdir(), "new4-invalid-job-"));
-        temporary.push(directory);
-        writeAttemptOneArtifacts(directory, "retry-fixture", "retry-sha");
-        const outcomesFile = path.join(directory, "outcomes.json");
-        fs.writeFileSync(outcomesFile, JSON.stringify(outcomes));
-        const gate = runRequiredCheck(directory, outcomesFile, "retry-fixture", "retry-sha", 1);
-        expect(gate.status).not.toBe(0);
+        )).rejects.toThrow("contains invalid e2e-test (new-4-1) evidence");
     });
 
     it("exhausts a three-read budget without emitting unverified outcomes", async () => {
