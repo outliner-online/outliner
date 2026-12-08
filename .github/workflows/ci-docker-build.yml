@@ -470,6 +470,7 @@ jobs:
         run: node scripts/ci/verify-server-debug-image-negative-gates.mjs
 
       - name: Upload server debug-image negative-gate evidence
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: server-debug-image-negative-gates

@@ -1,6 +1,11 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
+    createEvidenceRecorder,
     findMatchingRun,
     negativeGateEvidenceRecord,
     observationBudget,
@@ -44,14 +49,22 @@ function evidence(scenario: string) {
         [names.upload]: "success",
     };
     return {
-        run: { id: 123, run_attempt: 1, head_sha: "abc", conclusion: "failure" },
+        run: { id: 123, run_attempt: 1, head_sha: "abc", status: "completed", conclusion: "failure" },
         jobs: [{
             id: 456,
+            run_id: 123,
+            run_attempt: 1,
+            head_sha: "abc",
+            status: "completed",
             name: `Build server debug image (${scenario})`,
             conclusion: "failure",
             steps: Object.entries(conclusions).map(([name, conclusion]) => ({ name, conclusion })),
         }],
     };
+}
+
+function listing(jobs: ReturnType<typeof evidence>["jobs"]) {
+    return { total_count: jobs.length, jobs };
 }
 
 function setStep(jobs: ReturnType<typeof evidence>["jobs"], name: string, conclusion: string) {
@@ -76,7 +89,7 @@ describe("unmasked server debug-image gate evidence", () => {
     test("retains the native run, job, and step conclusions as parent evidence", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         Object.assign(run, { id: 123, run_attempt: 2, head_sha: "abc" });
-        Object.assign(jobs[0], { id: 456 });
+        Object.assign(jobs[0], { id: 456, run_attempt: 2 });
         const record = negativeGateEvidenceRecord("native-smoke-failure", run, jobs);
         expect(record).toMatchObject({
             scenario: "native-smoke-failure",
@@ -163,7 +176,7 @@ describe("unmasked server debug-image gate evidence", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         const pendingJobs = structuredClone(jobs);
         pendingJobs[0].steps.find((step) => step.name === names.upload)!.conclusion = undefined as unknown as string;
-        const responses = [{ jobs: [] }, { jobs: pendingJobs }, { jobs }];
+        const responses = [listing([]), listing(pendingJobs), listing(jobs)];
         const events: string[] = [];
         const github = async (_path: string, init?: { method?: string; }) => {
             if (init?.method === "DELETE") {
@@ -187,7 +200,7 @@ describe("unmasked server debug-image gate evidence", () => {
         const calls: string[] = [];
         const github = async (path: string, init?: { method?: string; }) => {
             calls.push(init?.method ?? "GET");
-            return path.includes("/jobs?") ? { jobs: [] } : undefined;
+            return path.includes("/jobs?") ? listing([]) : undefined;
         };
 
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "build-failure", run, {
@@ -206,7 +219,7 @@ describe("unmasked server debug-image gate evidence", () => {
         const events: string[] = [];
         const github = async (_path: string, init?: { method?: string; }) => {
             events.push(init?.method ?? "GET");
-            return { jobs };
+            return listing(jobs);
         };
 
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "offline-smoke-failure", run, {
@@ -217,6 +230,241 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(events).toEqual(["GET"]);
     });
 
+    test.each([
+        { run_attempt: 2 },
+        { run_id: 124 },
+        { head_sha: "other" },
+        { run_attempt: undefined },
+        { run_id: undefined },
+        { head_sha: undefined },
+        { id: 0 },
+        { status: undefined },
+    ])("rejects mismatching or invalid native evidence %j before effects", async (change) => {
+        const { run, jobs } = evidence("build-failure");
+        Object.assign(jobs[0], change);
+        const events: string[] = [];
+        const github = async (path: string, init?: { method?: string; }) => {
+            events.push(init?.method ?? path);
+            return listing(jobs);
+        };
+        await expect(observeVerifyRecordAndDelete(github, "owner/repo", "build-failure", run, {
+            record: () => events.push("record"),
+        })).rejects.toThrow(/build-failure: (invalid|.*mismatching)/);
+        expect(events).toEqual(["/repos/owner/repo/actions/runs/123/attempts/1/jobs?per_page=100"]);
+    });
+
+    test.each(["duplicate job", "duplicate native name", "truncated", "missing count", "missing jobs"])(
+        "rejects %s without recording or deleting",
+        async (kind) => {
+            const { run, jobs } = evidence("build-failure");
+            const response = kind === "duplicate job"
+                ? listing([...jobs, jobs[0]])
+                : kind === "duplicate native name"
+                ? listing([...jobs, { ...jobs[0], id: 457 }])
+                : kind === "truncated"
+                ? { jobs, total_count: 101 }
+                : kind === "missing count"
+                ? { jobs }
+                : { total_count: 1 };
+            const events: string[] = [];
+            await expect(observeVerifyRecordAndDelete(async (_path: string, init?: { method?: string; }) => {
+                events.push(init?.method ?? "GET");
+                return response;
+            }, "owner/repo", "build-failure", run, {
+                record: () => events.push("record"),
+            })).rejects.toThrow(/build-failure:/);
+            expect(events).toEqual(["GET"]);
+        },
+    );
+
+    test("waits for in-progress status even with a failure conclusion, using the pinned attempt", async () => {
+        const { run, jobs } = evidence("build-failure");
+        run.run_attempt = 2;
+        jobs[0].run_attempt = 2;
+        const pending = structuredClone(jobs);
+        pending[0].status = "in_progress";
+        const responses = [listing(pending), listing(jobs)];
+        const events: string[] = [];
+        await observeVerifyRecordAndDelete(async (path: string, init?: { method?: string; }) => {
+            events.push(init?.method ?? path);
+            // Mutating the caller's object must not redirect observation or deletion.
+            run.id = 999;
+            run.run_attempt = 3;
+            return responses.shift();
+        }, "owner/repo", "build-failure", run, {
+            attempts: 2,
+            wait: async () => {
+                events.push("wait");
+            },
+            record: (record: { runId: number; runAttempt: number; }) => {
+                expect(record).toMatchObject({ runId: 123, runAttempt: 2 });
+                events.push("record");
+            },
+        });
+        expect(events).toEqual([
+            "/repos/owner/repo/actions/runs/123/attempts/2/jobs?per_page=100",
+            "wait",
+            "/repos/owner/repo/actions/runs/123/attempts/2/jobs?per_page=100",
+            "record",
+            "DELETE",
+        ]);
+    });
+
+    test("keeps in-progress jobs pending through exhaustion despite terminal conclusions", async () => {
+        const { run, jobs } = evidence("build-failure");
+        jobs[0].status = "in_progress";
+        const events: string[] = [];
+        await expect(observeVerifyRecordAndDelete(async (_path: string, init?: { method?: string; }) => {
+            events.push(init?.method ?? "GET");
+            return listing(jobs);
+        }, "owner/repo", "build-failure", run, {
+            attempts: 2,
+            wait: async () => undefined,
+            record: () => events.push("record"),
+        })).rejects.toThrow(/build-failure: timed out.*nonterminal \(in_progress\)/);
+        expect(events).toEqual(["GET", "GET"]);
+    });
+
+    test("production recorder atomically persists before deletion and retains evidence after later failure", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-evidence-"));
+        const filename = join(directory, "evidence.json");
+        const record = createEvidenceRecorder(filename);
+        const events: string[] = [];
+        try {
+            for (const scenario of ["build-failure", "native-smoke-failure"]) {
+                const { run, jobs } = evidence(scenario);
+                await observeVerifyRecordAndDelete(async (path: string, init?: { method?: string; }) => {
+                    if (init?.method === "DELETE") {
+                        expect(path).toBe("/repos/owner/repo/actions/runs/123");
+                        const saved = JSON.parse(readFileSync(filename, "utf8"));
+                        expect(saved).toHaveLength(events.length + 1);
+                        expect(saved.at(-1)).toEqual(negativeGateEvidenceRecord(scenario, run, jobs));
+                        expect(readdirSync(directory)).toEqual(["evidence.json"]);
+                        events.push("delete");
+                    }
+                    return listing(jobs);
+                }, "owner/repo", scenario, run, { record });
+            }
+            const saved = readFileSync(filename, "utf8");
+            const { run, jobs } = evidence("offline-smoke-failure");
+            setStep(jobs, names.oracle, "failure");
+            await expect(observeVerifyRecordAndDelete(async (_path: string, init?: { method?: string; }) => {
+                expect(init?.method).toBeUndefined();
+                return listing(jobs);
+            }, "owner/repo", "offline-smoke-failure", run, { record })).rejects.toThrow(/expected success/);
+            expect(readFileSync(filename, "utf8")).toBe(saved);
+            expect(events).toEqual(["delete", "delete"]);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    test("production main writes before simulated deletion and exits failed with earlier evidence retained", () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-main-"));
+        const preload = join(directory, "controlled-fetch.mjs");
+        const first = evidence("build-failure");
+        const second = evidence("native-smoke-failure");
+        second.jobs[0].run_attempt = 2;
+        // Local transport fixture only: every fetch is intercepted, with no network fallback.
+        writeFileSync(preload, `
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            const first = ${JSON.stringify(first)};
+            const second = ${JSON.stringify(second)};
+            let selected;
+            let title;
+            const calls = [];
+            globalThis.fetch = async (url, init) => {
+                const path = new URL(url).pathname + new URL(url).search;
+                calls.push([path, init.method ?? "GET"]);
+                fs.writeFileSync("calls.json", JSON.stringify(calls));
+                let data;
+                if (path.endsWith("/dispatches")) {
+                    const inputs = JSON.parse(init.body).inputs;
+                    selected = inputs["debug-verification-scenario"] === "build-failure" ? first : second;
+                    title = "Docker Build gate " + inputs["verification-token"];
+                    return { status: 204 };
+                } else if (path.includes("/runs?")) {
+                    data = { workflow_runs: [{ ...selected.run, display_title: title,
+                        created_at: new Date().toISOString() }] };
+                } else if (path === "/repos/owner/repo/actions/runs/123/attempts/1") {
+                    data = selected.run;
+                } else if (path === "/repos/owner/repo/actions/runs/123/attempts/1/jobs?per_page=100") {
+                    data = { total_count: selected.jobs.length, jobs: selected.jobs };
+                } else if (path === "/repos/owner/repo/actions/runs/123" && init.method === "DELETE") {
+                    const saved = JSON.parse(fs.readFileSync("job_logs/server-debug-image-negative-gates.json", "utf8"));
+                    assert.equal(saved.length, 1);
+                    assert.equal(saved[0].scenario, "build-failure");
+                    assert.equal(saved[0].runAttempt, 1);
+                    return { status: 204 };
+                } else {
+                    throw new Error("Unexpected fixture request: " + path);
+                }
+                return { status: 200, ok: true, json: async () => data };
+            };
+        `);
+        try {
+            const script = fileURLToPath(
+                new URL("../ci/verify-server-debug-image-negative-gates.mjs", import.meta.url),
+            );
+            const output = openSync(join(directory, "process.log"), "w");
+            let result;
+            try {
+                result = spawnSync(process.execPath, ["--import", preload, script], {
+                    cwd: directory,
+                    stdio: ["ignore", output, output],
+                    timeout: 5_000,
+                    env: {
+                        ...process.env,
+                        REPOSITORY: "owner/repo",
+                        HEAD_REF: "fixture",
+                        HEAD_SHA: "abc",
+                        PARENT_RUN_ID: "44",
+                        PARENT_RUN_ATTEMPT: "1",
+                        GH_TOKEN: "local-fixture",
+                    },
+                });
+            } finally {
+                closeSync(output);
+            }
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(1);
+            expect(readFileSync(join(directory, "process.log"), "utf8")).toContain(
+                "native-smoke-failure: invalid, duplicate, or mismatching",
+            );
+            const saved = JSON.parse(
+                readFileSync(join(directory, "job_logs/server-debug-image-negative-gates.json"), "utf8"),
+            );
+            expect(saved).toEqual([negativeGateEvidenceRecord("build-failure", first.run, first.jobs)]);
+            const calls = JSON.parse(readFileSync(join(directory, "calls.json"), "utf8"));
+            expect(calls.filter((call: string[]) => call[1] === "DELETE")).toHaveLength(1);
+            expect(calls.filter((call: string[]) => call[0].endsWith("/dispatches"))).toHaveLength(2);
+            expect(calls).toHaveLength(9);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
+    test("production recording failure prevents deletion", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-write-failure-"));
+        const filename = join(directory, "blocked");
+        mkdirSync(filename);
+        const { run, jobs } = evidence("build-failure");
+        const events: string[] = [];
+        try {
+            await expect(observeVerifyRecordAndDelete(async (_path: string, init?: { method?: string; }) => {
+                events.push(init?.method ?? "GET");
+                return listing(jobs);
+            }, "owner/repo", "build-failure", run, {
+                record: createEvidenceRecorder(filename),
+            })).rejects.toThrow();
+            expect(events).toEqual(["GET"]);
+            expect(readdirSync(directory)).toEqual(["blocked"]);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
     test("leaves an explicit three-scenario reserve inside the parent timeout", () => {
         const workflow = readFileSync(new URL("../../.github/workflows/ci-docker-build.yml", import.meta.url), "utf8");
         const parentJob = workflow.match(
@@ -225,6 +473,11 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(parentJob).toContain(
             `timeout-minutes: ${observationBudget.parentTimeoutMilliseconds / 60_000}`,
         );
+        expect(parentJob).toContain("name: Upload server debug-image negative-gate evidence\n        if: always()");
+        expect(parentJob).not.toContain("continue-on-error:");
+        const script = readFileSync(new URL("../ci/verify-server-debug-image-negative-gates.mjs", import.meta.url),
+            "utf8");
+        expect(script).toContain("const record = createEvidenceRecorder();");
         const pollingPerScenario = observationBudget.runDiscovery.attempts
                 * observationBudget.runDiscovery.intervalMilliseconds
             + observationBudget.runCompletion.attempts
