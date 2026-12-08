@@ -277,13 +277,13 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
             job_sets = executor.map(fetch_jobs, attempts)
             for (run_id, attempt, attempt_run), jobs in zip(attempts, job_sets):
                 for job in jobs:
-                    if job.get("run_id", run_id) != run_id or job.get("run_attempt", attempt) != attempt:
+                    if job.get("run_id") != run_id or job.get("run_attempt") != attempt:
                         raise ValueError("Job belongs to a different run or attempt")
                 if diagnostics is not None:
                     diagnostics.observe(workflow.path, attempt_run, jobs, runs)
                 candidates = []
                 for job in jobs:
-                    if job.get("run_attempt", attempt) != attempt:
+                    if job.get("run_attempt") != attempt:
                         raise ValueError("Job belongs to a different run attempt")
                     if job.get("status") != "completed" or job.get("conclusion") not in {"success", "failure", "timed_out"}:
                         continue
