@@ -241,7 +241,8 @@ class Unsupported(unittest.TestCase):
                 self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,root),78)
                 pipeline.assert_not_called()
     def test_workflow_and_existing_outer_boundary_unchanged(self):
-        workflow=(ROOT/'.github/workflows/ci-infrastructure.yml').read_bytes()
+        workflow=(ROOT/'.github/workflows/ci-test-e2e.yml').read_bytes()
+        infrastructure=(ROOT/'.github/workflows/ci-infrastructure.yml').read_bytes()
         # Checkout is shallow in CI: assert the supported contract directly,
         # never require an unavailable historical parent object.
         import re
@@ -256,8 +257,9 @@ class Unsupported(unittest.TestCase):
         self.assertIn(b'  selection-coverage:',workflow)
         added = ("      - name: Verify mirror-only control and owned-child cleanup\n"
                  "        run: python3 -m unittest discover -s scripts/tests -p 'test_ubuntu_mirror*.py' -v\n").encode()
-        self.assertEqual(workflow.count(added),1)
-        groups=re.findall(rb"            '([^']+)'",workflow)
+        self.assertEqual(workflow.count(added),0)
+        self.assertEqual(infrastructure.count(added),1)
+        groups=re.findall(rb"            '([^']+)'",infrastructure)
         groups=[group.decode().split(',') for group in groups
                 if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
         self.assertEqual(len(groups),2)
@@ -266,9 +268,9 @@ class Unsupported(unittest.TestCase):
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
             'microsoft-unrelated-403','unavailable','slow','missing',
             'nonroot-success','nonroot-playwright-slow']))
-        self.assertIn(b'wait "$pid" || status=$?',workflow)
-        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',workflow)
-        self.assertIn(b'    timeout-minutes: 30\n',workflow)
+        self.assertIn(b'wait "$pid" || status=$?',infrastructure)
+        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',infrastructure)
+        self.assertIn(b'    timeout-minutes: 30\n',infrastructure)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)
         self.assertIn('budget > 600',text)
