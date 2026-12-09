@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
 import { createServer } from "vite";
@@ -68,6 +68,14 @@ describe.each([false, true])(
                         }
                     }
                 }
+                // The nested serve must retain the virtual layout used by the
+                // production-build guard, so native coverage sees the same files
+                // regardless of which tests a shard executes (Paraglide 3.5).
+                const generated = resolve(server.config.root, "src/paraglide./src/lib/paraglide");
+                expect(existsSync(resolve(generated, "messages.virtual.d.ts"))).toBe(true);
+                expect(existsSync(resolve(generated, "messages/en.js"))).toBe(false);
+                expect(existsSync(resolve(generated, "messages/ja.js"))).toBe(false);
+                expect(existsSync(resolve(generated, "messages/_index.js"))).toBe(false);
                 const utilities = await server.ssrLoadModule("/src/lib/cursor/index.ts");
                 expect(utilities.formatBold("text")).toBe("[[text]]");
                 expect(typeof utilities.searchItem).toBe("function");
