@@ -241,7 +241,7 @@ class Unsupported(unittest.TestCase):
                 self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,root),78)
                 pipeline.assert_not_called()
     def test_workflow_and_existing_outer_boundary_unchanged(self):
-        workflow=(ROOT/'.github/workflows/ci-test-e2e.yml').read_bytes()
+        workflow=(ROOT/'.github/workflows/ci-infrastructure.yml').read_bytes()
         # Checkout is shallow in CI: assert the supported contract directly,
         # never require an unavailable historical parent object.
         import re

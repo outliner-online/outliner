@@ -45,6 +45,10 @@ test("every other CI job waits directly for PR guards", () => {
         "yaml-tests-check",
         "lint-diff-lines",
         "playwright-version",
+        "ci-infrastructure",
+        "firebase-rollout-contract",
+        "mcp-dependency-compat",
+        "production-build",
     ];
 
     for (const job of gatedJobs) {
