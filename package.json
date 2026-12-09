@@ -8,18 +8,18 @@
         "libpg-query": "18.3.0"
     },
     "devDependencies": {
-        "@dprint/dockerfile": "0.8.0",
-        "@dprint/json": "0.26.0",
-        "@dprint/markdown": "0.29.1",
-        "@dprint/toml": "0.10.0",
-        "@dprint/typescript": "0.101.0",
-        "dprint": "0.66.0",
+        "@dprint/dockerfile": "0.10.2",
+        "@dprint/json": "0.28.2",
+        "@dprint/markdown": "0.30.2",
+        "@dprint/toml": "0.11.2",
+        "@dprint/typescript": "0.104.0",
+        "dprint": "0.66.1",
         "dprint-plugin-malva": "0.16.1",
         "dprint-plugin-markup": "0.28.0",
         "dprint-plugin-yaml": "0.6.0",
         "patch-package": "^8.0.1",
         "playwright": "^1.65.1",
-        "pm2": "^7.1.2",
+        "pm2": "^7.1.4",
         "semver": "7.8.6",
         "vitepress": "^1.6.4"
     }
