@@ -26,10 +26,22 @@ export const observationBudget = {
     runDiscovery: { attempts: 15, intervalMilliseconds: 2_000 },
     runCompletion: { attempts: 90, intervalMilliseconds: 2_000 },
     jobEvidence: { attempts: 10, intervalMilliseconds: 2_000 },
-    // Time left for dispatches, verification, recording, artifact handling,
-    // deletion, and API latency after all bounded polling is exhausted.
+    // Time left for final diagnostics, evidence recording/upload, deletion,
+    // and cleanup after the enforced observation deadline is exhausted.
     requiredReserveMilliseconds: 3 * 60_000,
+    // The script deadline starts after checkout and job setup, so account for
+    // that parent-job wall time separately instead of resetting the 15 minutes.
+    startupAllowanceMilliseconds: 30_000,
 };
+
+function observationDeadlineError(scenario, detail) {
+    return new Error(`${scenario}: observation deadline exhausted: ${detail}`);
+}
+
+async function waitWithinDeadline(wait, milliseconds, deadlineAt, now, scenario, detail) {
+    if (now() + milliseconds > deadlineAt) throw observationDeadlineError(scenario, detail);
+    await wait(milliseconds);
+}
 
 export function findMatchingRun(runs, { verificationToken, headSha, dispatchedAfter }) {
     const title = `Docker Build gate ${verificationToken}`;
@@ -182,16 +194,30 @@ export async function observeVerifyRecordAndDelete(
     repository,
     scenario,
     completed,
-    { record, wait = delay, attempts = observationBudget.jobEvidence.attempts } = {},
+    {
+        record,
+        wait = delay,
+        attempts = observationBudget.jobEvidence.attempts,
+        deadlineAt = Number.POSITIVE_INFINITY,
+        now = Date.now,
+    } = {},
 ) {
     // Snapshot the selected identity so later responses cannot change the target.
     completed = { ...completed };
     validateRun(scenario, completed);
     let pending = "jobs evidence has not been fetched";
     for (let attempt = 0; attempt < attempts; attempt++) {
-        const response = await github(
-            `/repos/${repository}/actions/runs/${completed.id}/attempts/${completed.run_attempt}/jobs?per_page=100`,
-        );
+        let response;
+        try {
+            response = await github(
+                `/repos/${repository}/actions/runs/${completed.id}/attempts/${completed.run_attempt}/jobs?per_page=100`,
+            );
+        } catch (error) {
+            if (now() >= deadlineAt) {
+                throw observationDeadlineError(scenario, `terminal native job evidence is unresolved: ${pending}`);
+            }
+            throw error;
+        }
         validateJobListing(scenario, completed, response);
         const jobs = response.jobs;
         const reason = pendingEvidenceReason(scenario, jobs);
@@ -205,7 +231,16 @@ export async function observeVerifyRecordAndDelete(
             return evidence;
         }
         pending = reason;
-        if (attempt + 1 < attempts) await wait(observationBudget.jobEvidence.intervalMilliseconds);
+        if (attempt + 1 < attempts) {
+            await waitWithinDeadline(
+                wait,
+                observationBudget.jobEvidence.intervalMilliseconds,
+                deadlineAt,
+                now,
+                scenario,
+                `terminal native job evidence is unresolved: ${pending}`,
+            );
+        }
     }
     throw new Error(`${scenario}: timed out waiting for terminal native job evidence: ${pending}`);
 }
@@ -239,47 +274,95 @@ async function main() {
         "X-GitHub-Api-Version": "2022-11-28",
     };
     const record = createEvidenceRecorder();
+    // Stop observation with enough parent-job time left to persist/upload
+    // diagnostics and let Actions perform post-job cleanup.
+    const deadlineAt = Date.now() + observationBudget.parentTimeoutMilliseconds
+        - observationBudget.requiredReserveMilliseconds
+        - observationBudget.startupAllowanceMilliseconds;
 
     const github = async (path, init = {}) => {
-        const response = await fetch(`https://api.github.com${path}`, { ...init, headers });
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) throw new Error("GitHub API observation deadline exhausted");
+        const response = await fetch(`https://api.github.com${path}`, {
+            ...init,
+            headers,
+            signal: AbortSignal.timeout(remaining),
+        });
         if (response.status === 204) return undefined;
         if (!response.ok) throw new Error(`GitHub API ${response.status}: ${await response.text()}`);
+        // The signal stays active while the response body is consumed, so body
+        // latency is charged to the same enforced wall-clock deadline.
         return response.json();
     };
 
+    await runNegativeGateScenarios({
+        github,
+        repository,
+        headRef,
+        headSha,
+        parentRunId,
+        parentRunAttempt,
+        record,
+        deadlineAt,
+    });
+}
+
+export async function runNegativeGateScenarios({
+    github,
+    repository,
+    headRef,
+    headSha,
+    parentRunId,
+    parentRunAttempt,
+    record,
+    deadlineAt,
+    wait = delay,
+    now = Date.now,
+}) {
     for (const scenario of scenarios) {
         const verificationToken = `${parentRunId}-${parentRunAttempt}-${scenario}-${randomUUID()}`;
-        const dispatchedAfter = Date.now() - 1_000;
-        await github(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
-            method: "POST",
-            body: JSON.stringify({
-                ref: headRef,
-                inputs: {
-                    diagnostic: "server-debug-image-gate",
-                    revision: headRef,
-                    "debug-verification-scenario": scenario,
-                    "verification-token": verificationToken,
-                },
-            }),
-        });
+        const dispatchedAfter = now() - 1_000;
+        try {
+            await github(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
+                method: "POST",
+                body: JSON.stringify({
+                    ref: headRef,
+                    inputs: {
+                        diagnostic: "server-debug-image-gate",
+                        revision: headRef,
+                        "debug-verification-scenario": scenario,
+                        "verification-token": verificationToken,
+                    },
+                }),
+            });
 
-        const run = await waitForRun(github, repository, headRef, {
-            verificationToken,
-            headSha,
-            dispatchedAfter,
-        });
-        const completed = await waitForCompletion(github, repository, run, scenario);
-        await observeVerifyRecordAndDelete(github, repository, scenario, completed, {
-            // Preserve the verified native conclusions in the parent artifact,
-            // then remove the deliberately red diagnostic run. A successful
-            // negative control must not masquerade as a current CI failure.
-            record,
-        });
-        console.log(`${scenario}: observed intended blocking failure in diagnostic run ${run.id}`);
+            const run = await waitForRun(github, repository, headRef, { verificationToken, headSha, dispatchedAfter }, {
+                deadlineAt,
+                wait,
+                now,
+                scenario,
+            });
+            const completed = await waitForCompletion(github, repository, run, scenario, { deadlineAt, wait, now });
+            await observeVerifyRecordAndDelete(github, repository, scenario, completed, {
+                // Preserve the verified native conclusions in the parent artifact,
+                // then remove the deliberately red diagnostic run. A successful
+                // negative control must not masquerade as a current CI failure.
+                record,
+                deadlineAt,
+                wait,
+                now,
+            });
+            console.log(`${scenario}: observed intended blocking failure in diagnostic run ${run.id}`);
+        } catch (error) {
+            if (now() >= deadlineAt && !String(error.message).startsWith(`${scenario}:`)) {
+                throw observationDeadlineError(scenario, error.message);
+            }
+            throw error;
+        }
     }
 }
 
-async function waitForRun(github, repository, headRef, match) {
+async function waitForRun(github, repository, headRef, match, { deadlineAt, wait, now, scenario }) {
     for (let attempt = 0; attempt < observationBudget.runDiscovery.attempts; attempt++) {
         const response = await github(
             `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?event=workflow_dispatch&branch=${
@@ -288,12 +371,19 @@ async function waitForRun(github, repository, headRef, match) {
         );
         const run = findMatchingRun(response.workflow_runs, match);
         if (run) return run;
-        await delay(observationBudget.runDiscovery.intervalMilliseconds);
+        await waitWithinDeadline(
+            wait,
+            observationBudget.runDiscovery.intervalMilliseconds,
+            deadlineAt,
+            now,
+            scenario,
+            `dispatched run ${match.verificationToken} was not discovered`,
+        );
     }
     throw new Error(`Timed out locating dispatched run ${match.verificationToken}`);
 }
 
-async function waitForCompletion(github, repository, selected, scenario) {
+async function waitForCompletion(github, repository, selected, scenario, { deadlineAt, wait, now }) {
     const { id, run_attempt, head_sha } = selected;
     validateRun(scenario, { ...selected, status: "completed" });
     for (let attempt = 0; attempt < observationBudget.runCompletion.attempts; attempt++) {
@@ -302,7 +392,14 @@ async function waitForCompletion(github, repository, selected, scenario) {
             throw new Error(`${scenario}: completed run does not match selected run/attempt/head`);
         }
         if (run.status === "completed") return run;
-        await delay(observationBudget.runCompletion.intervalMilliseconds);
+        await waitWithinDeadline(
+            wait,
+            observationBudget.runCompletion.intervalMilliseconds,
+            deadlineAt,
+            now,
+            scenario,
+            `dispatched run ${id} attempt ${run_attempt} is not completed`,
+        );
     }
     throw new Error(`Timed out waiting for dispatched run ${id} attempt ${run_attempt}`);
 }

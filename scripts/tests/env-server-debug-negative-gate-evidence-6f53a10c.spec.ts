@@ -10,6 +10,7 @@ import {
     negativeGateEvidenceRecord,
     observationBudget,
     observeVerifyRecordAndDelete,
+    runNegativeGateScenarios,
     verifyNegativeGateEvidence,
 } from "../ci/verify-server-debug-image-negative-gates.mjs";
 
@@ -325,6 +326,65 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(events).toEqual(["GET", "GET"]);
     });
 
+    test("charges delayed API replies to the shared deadline and preserves the last unverified run", async () => {
+        let clock = 0;
+        let selectedScenario = "";
+        let verificationToken = "";
+        const deleted: string[] = [];
+        const records: unknown[] = [];
+        const github = async (path: string, init?: { method?: string; body?: string; }) => {
+            // Every dispatch, discovery, completion, jobs read, response body,
+            // and deletion consumes observable wall-clock budget.
+            clock += 100;
+            if (path.endsWith("/dispatches")) {
+                const inputs = JSON.parse(init!.body!).inputs;
+                selectedScenario = inputs["debug-verification-scenario"];
+                verificationToken = inputs["verification-token"];
+                return;
+            }
+            if (path.includes("/runs?")) {
+                return {
+                    workflow_runs: [{
+                        ...evidence(selectedScenario).run,
+                        display_title: `Docker Build gate ${verificationToken}`,
+                        created_at: new Date().toISOString(),
+                    }],
+                };
+            }
+            if (path.endsWith("/attempts/1")) return evidence(selectedScenario).run;
+            if (path.endsWith("/jobs?per_page=100")) {
+                return selectedScenario === "offline-smoke-failure"
+                    ? listing([])
+                    : listing(evidence(selectedScenario).jobs);
+            }
+            if (init?.method === "DELETE") {
+                deleted.push(selectedScenario);
+                return;
+            }
+            throw new Error(`Unexpected request ${path}`);
+        };
+
+        await expect(runNegativeGateScenarios({
+            github,
+            repository: "owner/repo",
+            headRef: "branch",
+            headSha: "abc",
+            parentRunId: "10",
+            parentRunAttempt: "1",
+            record: (record: unknown) => records.push(record),
+            deadlineAt: 1_500,
+            now: () => clock,
+            wait: async (milliseconds: number) => {
+                clock += milliseconds;
+            },
+        })).rejects.toThrow(
+            /offline-smoke-failure: observation deadline exhausted: terminal native job evidence is unresolved/,
+        );
+        expect(clock).toBeLessThan(4_000);
+        expect(records).toHaveLength(2);
+        expect(deleted).toEqual(["build-failure", "native-smoke-failure"]);
+    });
+
     test("production recorder atomically persists before deletion and retains evidence after later failure", async () => {
         const directory = mkdtempSync(join(tmpdir(), "negative-gate-evidence-"));
         const filename = join(directory, "evidence.json");
@@ -486,7 +546,8 @@ describe("unmasked server debug-image gate evidence", () => {
                 * observationBudget.jobEvidence.intervalMilliseconds;
         expect(
             pollingPerScenario * observationBudget.scenarioCount
-                + observationBudget.requiredReserveMilliseconds,
+                + observationBudget.requiredReserveMilliseconds
+                + observationBudget.startupAllowanceMilliseconds,
         ).toBeLessThanOrEqual(observationBudget.parentTimeoutMilliseconds);
     });
 });
