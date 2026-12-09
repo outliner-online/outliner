@@ -68,6 +68,37 @@ describe("ENV-5997c1a0: interrupted and complete exact-attempt reads", () => {
         expect(outcomes.shards[2]).toEqual({ attempt: 1, conclusion: "success", jobId: 22 });
     });
 
+    it("rejects a repeated non-target native job ID across pages", async () => {
+        const filler = Array.from({ length: 98 }, (_, index) => ({
+            id: 1000 + index,
+            name: `unrelated-${index}`,
+            started_at: "2026-12-08T10:01:00Z",
+            conclusion: "success",
+        }));
+        await expect(collect(async url => {
+            if (!url.includes("/jobs")) return payloadResponse(run);
+            if (!url.includes("page=2")) {
+                return payloadResponse({ total_count: 101, jobs: [target(1, 11), target(2, 22), ...filler] });
+            }
+            return payloadResponse({ total_count: 101, jobs: [{ ...filler[0] }] });
+        })).rejects.toThrow("contains duplicate job ID 1000");
+    });
+
+    it("rejects an invalid native job ID on a non-target job", async () => {
+        await expect(collect(async url =>
+            payloadResponse(url.includes("/jobs")
+                ? {
+                    total_count: 3,
+                    jobs: [
+                        target(1, 11),
+                        target(2, 22),
+                        { id: 0, name: "unrelated", started_at: "2026-12-08T10:01:00Z", conclusion: "success" },
+                    ],
+                }
+                : run)
+        )).rejects.toThrow("contains an invalid job ID");
+    });
+
     it.each([
         [{ jobs: [] }, "invalid"],
         [{ total_count: 2, jobs: [target(1, 11)] }, "incomplete"],

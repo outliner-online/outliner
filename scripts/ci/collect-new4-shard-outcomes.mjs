@@ -41,6 +41,7 @@ async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
     const base =
         `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
     const jobs = [];
+    const jobIds = new Set();
     let totalCount;
     for (let page = 1;; page++) {
         const url = page === 1 ? base : `${base}&page=${page}`;
@@ -56,7 +57,16 @@ async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
         if (payload.total_count !== totalCount || jobs.length + payload.jobs.length > totalCount) {
             throw new Error(`Jobs response for attempt ${attempt} is incomplete or inconsistent`);
         }
-        jobs.push(...payload.jobs);
+        for (const job of payload.jobs) {
+            if (!job || !Number.isSafeInteger(job.id) || job.id < 1) {
+                throw new Error(`Jobs response for attempt ${attempt} contains an invalid job ID`);
+            }
+            if (jobIds.has(job.id)) {
+                throw new Error(`Jobs response for attempt ${attempt} contains duplicate job ID ${job.id}`);
+            }
+            jobIds.add(job.id);
+            jobs.push(job);
+        }
         if (jobs.length === totalCount) return jobs;
         if (payload.jobs.length === 0 || payload.jobs.length < 100) {
             throw new Error(`Jobs response for attempt ${attempt} is incomplete`);
@@ -70,8 +80,14 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
         const runUrl = `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}`;
         const run = await readJson(runUrl, { headers: headers(token) }, `Cannot read workflow attempt ${attempt}`,
             fetchImpl);
-        const attemptStartedAt = new Date(run?.run_started_at).getTime();
-        if (!Number.isFinite(attemptStartedAt)) throw new Error(`Workflow attempt ${attempt} has no start time`);
+        const rawAttemptStartedAt = run?.run_started_at;
+        if (typeof rawAttemptStartedAt !== "string" || rawAttemptStartedAt.trim() === "") {
+            throw new Error(`Workflow attempt ${attempt} has an invalid start time`);
+        }
+        const attemptStartedAt = new Date(rawAttemptStartedAt).getTime();
+        if (!Number.isFinite(attemptStartedAt)) {
+            throw new Error(`Workflow attempt ${attempt} has an invalid start time`);
+        }
 
         const allJobs = await readAttemptJobs(repository, runId, attempt, token, fetchImpl);
         for (const index of [1, 2]) {
@@ -84,7 +100,7 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
             if (jobs.length > 1) throw new Error(`Workflow attempt ${attempt} contains duplicate ${name} jobs`);
             if (jobs.length === 1) {
                 const job = jobs[0];
-                if (!Number.isSafeInteger(job.id) || job.id < 1 || typeof job.conclusion !== "string") {
+                if (typeof job.conclusion !== "string") {
                     throw new Error(`Workflow attempt ${attempt} contains invalid ${name} evidence`);
                 }
                 shards[index] = { attempt, conclusion: job.conclusion, jobId: job.id };

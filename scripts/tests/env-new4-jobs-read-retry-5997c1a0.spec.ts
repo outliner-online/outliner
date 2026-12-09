@@ -77,7 +77,41 @@ describe("ENV-5997c1a0: attempt job read retries", () => {
                 }
                 return { ...result, text: async () => JSON.stringify(payload) };
             },
-        )).rejects.toThrow("contains invalid e2e-test (new-4-1) evidence");
+        )).rejects.toThrow("contains an invalid job ID");
+    });
+
+    it.each([
+        ["null", null],
+        ["missing", undefined],
+    ])("rejects a %s attempt start timestamp before jobs can produce a passing gate", async (_case, startedAt) => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), "new4-invalid-start-"));
+        temporary.push(directory);
+        writeAttemptOneArtifacts(directory, "retry-fixture", "retry-sha");
+        const outcomesFile = path.join(directory, "outcomes.json");
+        const calls: string[] = [];
+
+        await expect(collectNew4ShardOutcomes(
+            "outliner-online/outliner",
+            "retry-fixture",
+            1,
+            "fixture-token",
+            async url => {
+                calls.push(new URL(url).pathname + new URL(url).search);
+                if (!url.includes("/jobs")) return response(200, { run_started_at: startedAt });
+                return response(200, {
+                    total_count: 2,
+                    jobs: [1, 2].map(index => ({
+                        id: 100 + index,
+                        name: `e2e-test / e2e-test (new-4-${index})`,
+                        started_at: "2026-11-21T10:01:00Z",
+                        conclusion: "success",
+                    })),
+                });
+            },
+        )).rejects.toThrow("Workflow attempt 1 has an invalid start time");
+        expect(calls).toEqual([attempt]);
+        expect(fs.existsSync(outcomesFile)).toBe(false);
+        expect(runRequiredCheck(directory, outcomesFile, "retry-fixture", "retry-sha", 1).status).not.toBe(0);
     });
 
     it("exhausts a three-read budget without emitting unverified outcomes", async () => {
