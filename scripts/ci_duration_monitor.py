@@ -276,9 +276,14 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
         with ThreadPoolExecutor(max_workers=required_read_workers) as executor:
             job_sets = executor.map(fetch_jobs, attempts)
             for (run_id, attempt, attempt_run), jobs in zip(attempts, job_sets):
+                job_ids: set[int] = set()
                 for job in jobs:
                     if job.get("run_id") != run_id or job.get("run_attempt") != attempt:
                         raise ValueError("Job belongs to a different run or attempt")
+                    job_id = _number(job.get("id"))
+                    if job_id in job_ids:
+                        raise ValueError("Job collection contains a duplicate job ID")
+                    job_ids.add(job_id)
                 if diagnostics is not None:
                     diagnostics.observe(workflow.path, attempt_run, jobs, runs)
                 candidates = []

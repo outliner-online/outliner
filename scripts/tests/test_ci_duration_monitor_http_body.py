@@ -39,6 +39,7 @@ class IncompleteBodyTest(unittest.TestCase):
         self.truncated = 0
         self.empty_body = False
         self.received = []
+        self.received_paths = []
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,6 +59,7 @@ class IncompleteBodyTest(unittest.TestCase):
                 page = int(parse_qs(urlsplit(path).query).get('page', ['1'])[0])
                 body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 fixture.received.append((self.command, route))
+                fixture.received_paths.append((self.command, path))
                 # The isolated API commits POSTs before a response can be lost.
                 result = fixture.github.request(self.command, path, json.loads(body) if body else None)
                 encoded = json.dumps(result.data).encode()
@@ -159,6 +161,49 @@ class IncompleteBodyTest(unittest.TestCase):
         self.assertEqual(self.received.count(('GET', self.drop_route)), 3)
         self.assertEqual(self.truncated, 3)
         self.assertEqual([args.args for args in delays], [(1,), (2,)])
+        self.assertEqual(self.github.mutations, [])
+        self.assertNotIn(('GET', 'issues'), self.received)
+        self.assertFalse((self.root / 'output/report.json').exists())
+        self.assertFalse((self.root / 'output/summary.md').exists())
+        self.assertFalse((self.root / 'summary.md').exists())
+
+    def test_exhausted_gateway_on_later_jobs_page_fails_closed(self):
+        # Run 10 is independently eligible, but run 11's required second page
+        # remains unavailable through the bounded retry policy.
+        run = copy.deepcopy(self.github.runs[0])
+        run['id'] = 11
+        self.github.runs.append(run)
+        self.github.jobs[(11, 1)] = [job(number, 100, name=f'Tests ({number}/101)')
+                                     for number in range(1, 102)]
+        self.drop_route = 'actions/runs/11/attempts/1/jobs'
+        self.drop_page = 2
+        self.drop_status = 503
+        self.drops_remaining = -1
+        code, delays = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual([args.args for args in delays], [(1,), (2,)])
+        paths = [path for method, path in self.received_paths if method == 'GET']
+        self.assertEqual(paths.count('actions/runs/10/attempts/1/jobs?per_page=100&page=1'), 1)
+        self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=1'), 1)
+        self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=2'), 3)
+        self.assertEqual(self.github.mutations, [])
+        self.assertNotIn(('GET', 'issues'), self.received)
+        self.assertFalse((self.root / 'output/report.json').exists())
+        self.assertFalse((self.root / 'output/summary.md').exists())
+        self.assertFalse((self.root / 'summary.md').exists())
+
+    def test_duplicate_job_id_across_pages_fails_closed(self):
+        jobs = [job(number, 100, name=f'Tests ({number}/101)') for number in range(1, 101)]
+        jobs[0] = job(1, 700, name='Tests (1/101)')
+        jobs.append(job(100, 100, name='Tests (101/101)'))
+        self.github.jobs[(10, 1)] = jobs
+        self.drops_remaining = 0
+        code, delays = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(delays, [])
+        paths = [path for method, path in self.received_paths if method == 'GET']
+        self.assertEqual(paths.count('actions/runs/10/attempts/1/jobs?per_page=100&page=1'), 1)
+        self.assertEqual(paths.count('actions/runs/10/attempts/1/jobs?per_page=100&page=2'), 1)
         self.assertEqual(self.github.mutations, [])
         self.assertNotIn(('GET', 'issues'), self.received)
         self.assertFalse((self.root / 'output/report.json').exists())
