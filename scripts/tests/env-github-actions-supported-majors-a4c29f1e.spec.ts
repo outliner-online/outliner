@@ -95,7 +95,7 @@ test("representative PR CI retains its trigger, permissions, guards, and failure
 });
 
 test("direct-runner fixture uses the authenticated action cache and passes its loaded image to the regression", () => {
-    const e2e = parseWorkflow("ci-test-e2e.yml");
+    const e2e = parseWorkflow("ci-infrastructure.yml");
     const job = e2e.jobs["direct-runner-os-regression"];
     const mirror = findStep(e2e, "direct-runner-os-regression", "Verify mirror-only control and owned-child cleanup");
     const deadline = findStep(e2e, "direct-runner-os-regression", "Start shared fixture provisioning deadline");
@@ -121,7 +121,7 @@ test("direct-runner fixture uses the authenticated action cache and passes its l
 });
 
 test("the hosted delayed real build exercises the bounded Buildx entry point", () => {
-    const e2e = parseWorkflow("ci-test-e2e.yml");
+    const e2e = parseWorkflow("ci-infrastructure.yml");
     const job = e2e.jobs["direct-runner-os-provisioning-deadline"];
     const deadline = findStep(
         e2e,
@@ -163,7 +163,7 @@ test("the hosted delayed real build exercises the bounded Buildx entry point", (
 });
 
 test("the acquisition preparation control build preserves its local cap within the shared deadline", () => {
-    const e2e = parseWorkflow("ci-test-e2e.yml");
+    const e2e = parseWorkflow("ci-infrastructure.yml");
     const acquisitionSource = fs.readFileSync(
         path.join(root, "scripts/tests/env-direct-runner-os-acquisition-5921b0ad.spec.ts"),
         "utf8",
@@ -204,7 +204,7 @@ test("the acquisition preparation control build preserves its local cap within t
 });
 
 test("a hosted fixture failure cannot enter the scenario acquisition caller", () => {
-    const e2e = parseWorkflow("ci-test-e2e.yml");
+    const e2e = parseWorkflow("ci-infrastructure.yml");
     const job = e2e.jobs["direct-runner-os-provisioning-failure"];
     const build = findStep(e2e, "direct-runner-os-provisioning-failure", "Exercise failing fixture provisioning");
     const acquisition = findStep(e2e, "direct-runner-os-provisioning-failure", "Acquisition must stay blocked");
@@ -306,9 +306,10 @@ test("artifact and Pages deployment producers retain their consumer-facing contr
         "upload-artifact v7 requires archive mode for a named multi-file artifact",
     );
 
-    const roundtripUpload = findStep(e2e, "artifact-roundtrip", "Upload representative E2E evidence");
-    const roundtripDownload = findStep(e2e, "artifact-roundtrip", "Download representative E2E evidence");
-    const wrongUpload = findStep(e2e, "artifact-roundtrip", "Upload wrong-artifact control");
+    const infrastructure = parseWorkflow("ci-infrastructure.yml");
+    const roundtripUpload = findStep(infrastructure, "artifact-roundtrip", "Upload representative E2E evidence");
+    const roundtripDownload = findStep(infrastructure, "artifact-roundtrip", "Download representative E2E evidence");
+    const wrongUpload = findStep(infrastructure, "artifact-roundtrip", "Upload wrong-artifact control");
     expectMultiFileArtifactArchive(roundtripUpload);
     expect(roundtripUpload.with.name).toBe(
         artifact.with.name
@@ -324,21 +325,21 @@ test("artifact and Pages deployment producers retain their consumer-facing contr
     expect(wrongUpload.id).toBe("wrong-upload");
     expectMultiFileArtifactArchive(wrongUpload);
     const discoverability = findStep(
-        e2e,
+        infrastructure,
         "artifact-roundtrip",
         "Wait for uploaded artifacts to become discoverable",
     ).run;
     expect(discoverability).toContain('grep -Fxq "$EXPECTED_ARTIFACT_ID"');
     expect(discoverability).toContain('grep -Fxq "$WRONG_ARTIFACT_ID"');
     expect(discoverability).toContain("sleep 30");
-    expect(findStep(e2e, "artifact-roundtrip", "Verify downloaded E2E evidence").run).toContain(
+    expect(findStep(infrastructure, "artifact-roundtrip", "Verify downloaded E2E evidence").run).toContain(
         "scripts/ci/verify-artifact-roundtrip.sh artifact-roundtrip/source artifact-roundtrip/downloaded",
     );
-    const unavailableControl = findStep(e2e, "artifact-roundtrip", "Reject an unavailable artifact");
+    const unavailableControl = findStep(infrastructure, "artifact-roundtrip", "Reject an unavailable artifact");
     expect(unavailableControl["continue-on-error"]).toBeUndefined();
     expect(unavailableControl.run).toContain("reject-unavailable-artifact.sh");
     const negativeControls = findStep(
-        e2e,
+        infrastructure,
         "artifact-roundtrip",
         "Confirm wrong, missing, and corrupted evidence are non-success",
     ).run;

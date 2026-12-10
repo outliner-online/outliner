@@ -113,3 +113,15 @@ E2E test execution/results. Record cancellation, unavailable Docker, unavailable
 CI publication or unexecuted tests explicitly. Local shell/static checks and
 isolated regression success cannot substitute for that evidence. This repair
 must not be reported as completing the Issue before that validation is available.
+
+## CI routing
+
+The independent hosted acquisition and fixture controls live in
+[`ci-infrastructure.yml`](../.github/workflows/ci-infrastructure.yml), alongside
+the isolated artifact and runner-recovery controls. The normal E2E workflow
+still performs the real direct-runner setup and executes its full browser
+matrix. PR and push CI run the independent controls when the complete Git tree
+comparison shows a related change or cannot establish that the change is
+unrelated. Corrected-head dispatches use the validated PR context. The standalone
+infrastructure workflow runs daily and can also be dispatched manually. No
+scenario, deadline, readiness check, or negative control is removed.
