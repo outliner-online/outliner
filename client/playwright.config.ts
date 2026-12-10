@@ -4,6 +4,7 @@ import { defineConfig, devices, type Project } from "@playwright/test";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { firefoxLaunchOptions } from "../scripts/ci/firefox-browser-home.cjs";
 import { firefoxSelectionProjects, retainedSelectionMatches } from "./playwright-selection-suite";
 
 // Configuration to use __dirname in ES modules
@@ -127,6 +128,7 @@ function withFirefoxSelectionProjects(chromiumProjects: Project[]): Project[] {
                 ...devices["Desktop Firefox"],
                 browserName: "firefox" as const,
                 launchOptions: {
+                    ...firefoxLaunchOptions(),
                     firefoxUserPrefs: {
                         // Firefox's native test permission keeps real clipboard contents
                         // observable without Chromium-only permission grants or API mocks.

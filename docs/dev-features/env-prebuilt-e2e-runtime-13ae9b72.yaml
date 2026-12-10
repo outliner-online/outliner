@@ -4,12 +4,25 @@ title-ja: 必須E2EのOSパッケージ取得を固定ランタイムに分離�
 description: >-
   All ordinary Chromium and Firefox E2E shards use a trusted published digest,
   checkout npm lockfiles and fail-closed locked browser revision and launch checks.
-  OS acquisition remains in the independent container producer and infrastructure tests.
+  A trusted-main daily OS-only producer promotes a durable verified last-good OCI
+  pointer only after actual two-engine validation; consumers resolve one immutable
+  digest for all shards and fail closed on registry errors.
 tests:
   - scripts/tests/test_prebuilt_e2e_runtime.py
+  - scripts/tests/test_daily_e2e_runtime.py
+  - scripts/tests/test_e2e_runtime_producer.py
+  - scripts/tests/test_e2e_runtime_firefox_home.py
+  - scripts/tests/test_e2e_runtime_listeners.py
 category: environment
 status: implemented
 components:
   - .github/workflows/ci-test-e2e.yml
   - .github/actions/setup-e2e-deps/action.yml
   - scripts/ci/verify-e2e-runtime.cjs
+  - .github/workflows/e2e-runtime.yml
+  - .github/container/Dockerfile.e2e-runtime
+  - scripts/ci/e2e-runtime-registry.py
+  - scripts/ci/firefox-browser-home.cjs
+  - scripts/ci/assert-no-tinylicious.sh
+  - scripts/ci/assert-no-legacy-listeners.py
+  - client/playwright.config.ts

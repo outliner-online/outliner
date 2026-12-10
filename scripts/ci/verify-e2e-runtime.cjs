@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { firefoxLaunchOptions } = require("./firefox-browser-home.cjs");
 const root = path.resolve(__dirname, "../..");
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const assert = (condition, message) => {
@@ -40,8 +41,21 @@ function browserMetadata(manifest, browserName) {
     return { executable, revision, descriptor };
 }
 
+function resolvedManifest(contract, env = process.env) {
+    const resolution = JSON.parse(env.E2E_RUNTIME_RESOLUTION || "null");
+    assert(resolution && typeof resolution.bootstrap === "boolean", "Missing trusted runtime resolution");
+    assert(/^ghcr\.io\/outliner-online\/outliner@sha256:[a-f0-9]{64}$/.test(resolution.image),
+        "Invalid resolved digest");
+    assert(/^[a-f0-9]{40}$/.test(resolution.sourceCommit) && /^[1-9][0-9]*$/.test(resolution.buildRun),
+        "Invalid runtime provenance");
+    if (resolution.bootstrap) assert(resolution.image === contract.image, "Invalid bootstrap digest");
+    else assert(/^sha256:[a-f0-9]{64}$/.test(resolution.pointerDigest), "Missing verified pointer digest");
+    return { ...contract, ...resolution };
+}
+
 async function verify() {
-    const manifest = read(path.join(root, ".github/container/e2e-runtime.json"));
+    const contract = read(path.join(root, ".github/container/e2e-runtime.json"));
+    const manifest = resolvedManifest(contract);
     manifestGate(manifest);
     const os = fs.readFileSync("/etc/os-release", "utf8");
     assert(/^ID=ubuntu$/m.test(os) && /^VERSION_ID="22.04"$/m.test(os), "Runtime OS mismatch");
@@ -66,7 +80,10 @@ async function verify() {
     });
     const { executable, revision, descriptor } = browserMetadata(manifest, browserName);
     const sdk = require(path.join(root, "client/node_modules/playwright"));
-    const browser = await sdk[browserName].launch({ headless: true });
+    const browser = await sdk[browserName].launch({
+        headless: true,
+        ...(browserName === "firefox" ? firefoxLaunchOptions() : {}),
+    });
     try {
         assert(browser.version() === descriptor.browserVersion, "Launched browser version mismatch");
         const page = await browser.newPage();
@@ -90,7 +107,7 @@ async function verify() {
         await browser.close();
     }
 }
-module.exports = { manifestGate, browserMetadata };
+module.exports = { manifestGate, browserMetadata, resolvedManifest };
 if (require.main === module) {
     verify().catch(error => {
         console.error(error.message);

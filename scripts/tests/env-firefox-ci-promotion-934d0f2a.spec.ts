@@ -51,7 +51,7 @@ describe("ENV-934d0f2a: Firefox promotion to ordinary E2E CI", () => {
         const job = ordinary.jobs["e2e-test"];
         expect(job.strategy.matrix.project).toEqual([...chromiumProjects, ...firefoxProjects]);
         expect(job.strategy["fail-fast"]).toBe(false);
-        expect(job.needs).toBeUndefined();
+        expect(job.needs).toBe("resolve-runtime");
         expect(job.if).toBeUndefined();
         expect(job["continue-on-error"]).toBeUndefined();
         expect(ordinary.jobs["selection-coverage"]).toBeDefined();

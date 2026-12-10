@@ -1,7 +1,9 @@
 # Required E2E OS acquisition boundary
 
 Ordinary `CI` → `Test E2E` and ordinary `ci-test-e2e.yml` dispatch now run all
-30 existing Chromium/Firefox matrix rows in the same immutable runtime. This
+30 existing Chromium/Firefox matrix rows in the same resolved immutable runtime.
+A dedicated trusted-main producer builds the OS runtime once daily; failed daily
+builds leave the prior verified good digest available to ordinary PR/push CI. This
 prioritizes stability over image pull time. Selection coverage, test commands,
 shards, retries, reports, startup evidence, required completion check names and
 failure propagation are unchanged. Production-build worker checks and independent
@@ -10,8 +12,9 @@ that every CI job is free of OS acquisition.
 
 ## Trusted bootstrap
 
-The reviewed manifest is `.github/container/e2e-runtime.json`. Both the job image
-and its declared identity are pinned to:
+The reviewed bootstrap contract is `.github/container/e2e-runtime.json`. Only an
+authenticated, explicit `MANIFEST_UNKNOWN` for the dedicated good pointer, followed
+by a successful digest-verified read of the known image, permits first bootstrap:
 
 `ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc`
 
@@ -40,7 +43,8 @@ bootstrap this change. Anonymous pulls of this GHCR image return 401, as found
 in independent review. Job-level permissions replace inherited permissions:
 the consumer explicitly grants only `contents: read`, existing `pull-requests:
 write`, and `packages: read`. Container credentials use `${{ github.actor }}`
-and `${{ github.token }}`, matching the working pilot's job-token route. The
+and `${{ github.token }}`, matching the working pilot's job-token route.
+The separate resolver uses only contents/package read permissions. The
 existing `ci.yml` caller already supports this permission and is unchanged.
 Pull/access failure fails the job before steps; there is no tag lookup,
 privileged Docker invocation, package write grant or live APT fallback.
@@ -50,9 +54,10 @@ Jammy's `/usr/bin/python3` creates an isolated venv for the existing pinned
 `loguru==0.7.3 PyYAML==6.0.3`; host setup-python toolcache binaries are incompatible
 with this image's glibc. Node remains selected by setup-node at 22. Java 21 and
 required dpkg packages/tools are verified. The consumer manifest/OS/platform gate
-and browser gate fail closed before service startup. Digest authenticity comes
-from the independently read-back trusted producer and checked-in literal, not
-from comparing a self-declared environment variable alone.
+and browser gate fail closed before service startup. Bootstrap digest authenticity comes from the independently read-back trusted
+producer and checked-in literal. After daily promotion, the resolver validates
+the registry pointer, immutable image/config bytes and trusted producer labels;
+a self-declared environment variable alone is not verification.
 
 ## Current PR source and dependency updates
 
@@ -74,13 +79,68 @@ APT, executable override or Chromium fallback marker is accepted. Browser downlo
 npm, Python packages, action downloads and Firebase emulator JAR acquisition remain
 network dependencies. This change separates Ubuntu package acquisition only.
 
-If a dependency update requires new OS libraries, first review the runtime change
-separately and build it through the existing official trusted main pipeline.
-Read back its successful source/run/job/digest, exercise both engines, then update
-the checked-in manifest and both workflow literals together. Do not publish a
-PR-authored image or repair OS packages inside the required app job. The existing
-direct setup and real isolated OS acquisition fixtures remain available to the
-independent CI infrastructure workflow, including #6120's separate work.
+## Daily producer and durable last-known-good pointer
+
+`.github/workflows/e2e-runtime.yml` runs only on the trusted main schedule at
+18:17 UTC / 03:17 JST, once daily subject to GitHub scheduling delay. There are
+no PR, push or dispatch triggers. A dedicated concurrency group serializes
+writers without cancellation. Main repository/ref/event guards are checked
+again by promotion code. Only this job grants packages write; app jobs remain
+package read. No settings or new secrets are needed.
+
+The small context contains only `Dockerfile.e2e-runtime`, the existing bounded
+OS installer and OS verifier. It builds official Playwright/Jammy at main's
+locked Playwright version, Java/tools and Canvas build libraries. It contains no
+project source, npm installs, app node_modules or `/cache`. The legacy full-image
+`build-container.yml`, its Dockerfile and separate server images remain unchanged;
+their other consumers must continue receiving fresh app dependency trees.
+
+Each daily attempt publishes a unique `e2e-runtime-candidate-<run>-<attempt>` tag
+in the same GHCR package. Candidate publication is not promotion. The exact OCI
+image digest is pulled and executed with network disabled and a read-only,
+version-pinned verification SDK mounted outside the image. The OS verifier,
+Java 21, actual Chromium and Firefox launches, revision/version checks and DOM
+rendering must all pass and produce a fresh run/source/digest-bound proof.
+
+The final success-only step checks that proof, fetches the immutable image and
+config by digest, and validates platform and producer labels. It atomically PUTs
+an OCI index at `ghcr.io/outliner-online/outliner:e2e-runtime-good-v1` containing
+one linux/amd64 image descriptor and verified-two-engine annotations. Reserved
+labels bind the contract, exact main source SHA, run ID, Playwright version,
+repository source URL, `refs/heads/main` and the exact trusted workflow identity.
+The tag and its referenced image are registry records, not expiring Actions
+artifacts. Candidate tags retain earlier successful digests as well.
+
+Any build/acquisition/upload/OS/probe failure or cancellation before this PUT
+leaves the old good pointer untouched. An unsuccessful day therefore does not
+force app CI to rebuild or use Ubuntu archives. Once the registry accepts the
+final atomic PUT, the new verified pointer is committed; cancellation or a lost
+acknowledgement after that point may leave the new valid pointer in place.
+There is no rollback to an unverified candidate. A corrupt/unreadable existing
+good pointer fails closed; there is no stale artifact or `latest` fallback.
+
+Both ordinary workflow_call and workflow_dispatch paths run `resolve-runtime`
+once. With the existing job token it authenticates to the fixed GHCR namespace,
+reads the good index once, verifies its response digest, exact descriptor and
+annotation shape, then verifies the referenced manifest/config SHA-256 and
+matching trusted labels. Matrix container initialization and runtime evidence
+use the resulting **canonical digest output**, never the mutable tag. Registry
+blob redirects are limited to HTTPS GitHub storage and never receive the token.
+All reads have transport/size budgets and the resolver job has a five-minute
+budget. No credential or registry body is printed.
+
+Only an authenticated 404 whose errors are explicitly `MANIFEST_UNKNOWN` permits
+bootstrap, and the fixed bootstrap digest must itself be fetched and verified.
+401/403, timeouts, 5xx, malformed JSON, unknown 404 responses, mismatched labels,
+ambiguous manifests, content corruption or an inaccessible bootstrap stop CI.
+Absence is reported explicitly as bootstrap. Once a good pointer exists, the
+fixed image is not a substitute for any unexpected error. No automatic mutable
+candidate selection or fallback acquisition occurs.
+
+Per-PR browser/npm lockfile behavior remains as described above. If an update
+requires native OS changes, review those changes on main for the next scheduled
+producer; do not add APT repair or PR publication to app CI. A failed day retains
+the prior runtime, while an incompatible PR browser revision still fails closed.
 
 ## Native GitHub verification after review
 
@@ -88,7 +148,7 @@ Use an ordinary PR CI run (not pilot mode), with an unchanged PR SHA, then inspe
 that same attempt. Verify all 30 existing matrix jobs, selection coverage and
 new-2/new-3/new-4 completion checks. Include Firefox and onprem, cold dependency
 cache and a subsequent exact cache hit. Confirm container initialization uses the
-literal digest and successful authentication using the existing job token; confirm setup runs the prebuilt verifier and does not invoke
+single resolved digest and successful authentication using the existing job token; confirm setup runs the prebuilt verifier and does not invoke
 direct OS setup/APT. Existing npm cache-hit behavior must remain visible.
 Successful shard runtime JSON records the digest, producer source/run, current
 Playwright version, executable/revision/version and CI attempt. Existing startup
@@ -101,7 +161,7 @@ Independently verify mismatch/launch failure cannot make aggregate checks green.
 A failed image pull or browser verification is a failed app check, never a skipped
 success. Native CI has not been launched from this scratch checkout.
 
-## Local validation (2026-12-11)
+## Earlier-head local validation (742e624, 2026-12-11)
 
 Commands ran in this isolated checkout; no source or lockfile was substituted.
 Root and client `npm ci --ignore-scripts --offline --no-audit --no-fund` succeeded.
@@ -144,7 +204,7 @@ local-only session's authorization.
 
 ## Independent pre-publication review correction
 
-The consumer now declares `packages: read` and job-token container credentials.
+At the earlier head the consumer declared `packages: read` and job-token container credentials.
 `ci.yml`, publisher permissions, external settings and #6107 are unchanged.
 Opaque whole-workflow/npm SHA assertions were replaced by focused assertions for
 exact 30-shard membership, caller dependency gates, completion identities/needs,
@@ -170,3 +230,124 @@ selection and completion checks, then cold/warm caches and a genuine browser
 lockfile update. Successful pilot use is evidence for the credential/bootstrap
 route, not proof that this corrected required workflow has run. Root will perform
 the actual PR CI review; this local session did not publish or dispatch it.
+
+## Daily-path local validation and remaining hosted work
+
+The new schedule has not been dispatched or run here. Existing native CI for
+742e624 does not validate this new local head. Production merge must remain
+pending until the new head's normal PR CI validates, including core-6 and all
+Chromium/Firefox rows and completion checks. #6107 remains independent.
+
+- `python3 -m unittest discover -s scripts/tests -p 'test_e2e_runtime_producer.py' -v`: 4 passed;
+  schedule/trust/separation, both normal entrypoints, bootstrap/error classification
+  and consumer canonical-resolution/fail-closed checks.
+- `python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_e2e_runtime.py' -v`: 4 passed;
+  earlier 30-shard, npm, browser metadata and authentication conditions retained.
+- `python3 -m unittest discover -s scripts/tests -p 'test_daily_e2e_runtime.py' -v`:
+  5 errors before protocol execution because this sandbox forbids even loopback
+  socket creation (`EPERM`). These tests use real local HTTP auth/GET/PUT and
+  content-addressed files; no registry methods or production commands are mocked.
+  They cover prior-good retention on failed proof, promotion/selection of a new
+  digest, explicit missing-pointer bootstrap and fatal auth/server/integrity errors.
+  They must run in native CI; no skip or sandbox relaxation was added.
+- `bash scripts/run-env-tests.sh --isolated env-ci-container-package-read-8a37d29f.spec.ts`: 7 passed.
+- `bash scripts/run-env-tests.sh --isolated env-firefox-ci-promotion-934d0f2a.spec.ts`: 7 passed.
+- `bash scripts/run-env-tests.sh --isolated env-new4-native-shards-5997c1a0.spec.ts`: 3 passed.
+- `git diff --exit-code -- .github/workflows/build-container.yml .github/container/Dockerfile .github/workflows/ci.yml`: passed; legacy producer and caller unchanged.
+- `cd client && npm run build`: passed. `cd client && npx --no-install tsc --noEmit --project tsconfig.json` and a direct `client/node_modules/.bin/tsc --noEmit --project client/tsconfig.json` check passed.
+- `cd client/e2e && npx --no-install tsc --noEmit --project tsconfig.json`: still fails on missing server dependencies (firebase-admin, hocuspocus, pino and others), as recorded for the earlier head.
+- Actionlint remains unavailable in this checkout. YAML and shell validation do not replace its hosted check.
+- Producer/consumer Python parsed with Python 3.10 grammar; changed workflow YAML
+  and Bash run bodies passed structural parsing and `bash -n`; both CJS files
+  passed `node --check`. Repository dprint still excludes YAML; native supported
+  CJS/TS/Markdown and Dockerfile formatting is checked separately.
+
+After review, root should first publish the new head for ordinary PR CI without
+merging. Confirm its bootstrap or existing-good resolution evidence and one digest
+across all 30 shards, including core-6 and Firefox, plus existing failure gates.
+Actual scheduled main publication, GHCR OCI-index compatibility, redirect/auth
+behavior and offline image probes remain hosted-only verification. After the
+trusted schedule is available on main, observe a successful daily promotion,
+subsequent app CI selecting it, and a controlled failed pre-promotion attempt
+retaining that prior digest. Do not infer these from local protocol fixtures.
+Also retain cold/warm npm cache and genuine PR browser-lockfile update checks.
+No publication, dispatch or merge occurred in this session.
+
+Next-session prompt: Proceed sequentially: review the local daily-runtime diff,
+run native PR CI on the new exact head, resolve failures before merge, then verify
+the actual trusted scheduled promotion and prior-good retention. Existing CI on
+742e624 and #6107's independent retry are not validation of these new changes.
+
+## Native compatibility corrections before daily publication
+
+Supplied hosted evidence for old head `742e624f60e496a1fb1d4721d5bd27b1803553a6`:
+[CI run 48653806235](https://github.com/outliner-online/outliner/actions/runs/48653806235)
+verified authenticated image pull and
+[Chromium core-6 job 149537760623](https://github.com/outliner-online/outliner/actions/runs/48653806235/job/149537760623)
+passed 16 tests. This is actual evidence for that earlier head, not the daily
+revision or these local compatibility corrections.
+
+[Firefox job 149537760822](https://github.com/outliner-online/outliner/actions/runs/48653806235/job/149537760822)
+failed because Firefox ran as uid0 with `/github/home` owned by uid1001. Firefox
+rejects root in another user's session. The shared `firefox-browser-home.cjs`
+helper creates a fresh process-owned 0700 directory under RUNNER_TEMP and passes
+HOME only through Playwright launchOptions.env. Both the prebuilt verification
+launch and the Firefox selection projects in the actual production config use
+it. Node, npm, Firebase, their caches, Chromium and direct/non-container Firefox
+keep their original environment. There is no global HOME assignment, chown,
+capability or browser sandbox flag change. Private directories live only for the
+job's temporary-directory lifetime. Producer Docker smoke keeps its same-user HOME.
+
+[Yjs gate job 149537760866](https://github.com/outliner-online/outliner/actions/runs/48653806235/job/149537760866)
+passed earlier startup but failed when `ss` was absent in the immutable bootstrap.
+The future daily Dockerfile now installs iproute2 through the bounded installer,
+checks `ss` during build and exercises it again in the candidate smoke. Shared
+legacy full-image installation/verification is unchanged.
+
+The shared `assert-no-tinylicious.sh` keeps its existing ps/awk process check and
+native ss/awk path. Only when `command -v ss` finds no executable does it invoke
+the read-only Linux TCP parser. Both `/proc/net/tcp` and `/proc/net/tcp6` must be
+readable, have valid headers and complete valid rows. LISTEN state 0A on TCP
+7072/7082/7092 in either family fails the guard. Missing, unreadable, oversized,
+non-ASCII or malformed evidence also fails. An available but failing ss does not
+fall back to proc. No APT, listener skip or assumed absence is introduced. The
+Yjs workflow's before/during/after calls all use this shared guard; other ss use
+in the separate Windows/Linux PoC is outside this required gate.
+
+Focused checks after these compatibility changes:
+
+- `python3 -m unittest discover -s scripts/tests -p 'test_e2e_runtime_firefox_home.py' -v`:
+  2 passed. Real directory owner/mode, distinct private homes, unchanged parent and
+  cache env, direct/Chromium behavior, and real production Playwright config plus
+  worker/subprocess environment were exercised. The fixture needs no browser or
+  sockets; actual root Firefox launches still require native CI.
+- `python3 -m unittest discover -s scripts/tests -p 'test_e2e_runtime_listeners.py' -v`:
+  4 passed. Both address-family fixtures and all three ports, non-listening and
+  unrelated ports, malformed/unreadable evidence, actual live proc inspection,
+  full production guard with a PATH of real tools omitting ss, and all Yjs call
+  sites are covered.
+- `node --test --test-name-pattern='absence guard' scripts/ci/tinylicious-cleanup.test.cjs`:
+  existing native-route fixture passed, including ss failure and process detection.
+- Fresh daily producer and earlier consumer unit suites: 4 + 4 passed. Fresh
+  Firefox promotion and package-read ENV suites: 7 + 7 passed.
+
+- Fresh `client/node_modules/.bin/tsc --noEmit --project client/tsconfig.json` and
+  `cd client && npm run build` passed. The E2E TypeScript check still fails on
+  the previously recorded unavailable server dependencies, not the new helper.
+- Native dprint checks for changed CJS/TS/Markdown, Dockerfile formatting via the
+  repository Dockerfile plugin, Bash syntax and `git diff --check` passed. YAML
+  remains excluded by dprint and is parsed structurally instead.
+
+The earlier five HTTP registry tests remain blocked by this sandbox's loopback
+socket prohibition; root will run them externally. Actionlint and Docker/native
+root-browser execution remain unavailable here. No hosted run of this daily head
+was started. Before merge, root must require exact-new-head success for all four
+Firefox shards, Chromium core-6, the retry-free Yjs guard before/during/after its
+test, all 30 rows and completion checks. Then verify actual scheduled image
+promotion and retention of the prior good digest after a failed producer. Do not
+reuse old-head success as evidence for these corrections.
+
+Next-session prompt: Proceed sequentially: review these local compatibility fixes,
+run external loopback fixtures and publish only through root's authorized review
+flow, require exact native success before merge, then verify scheduled promotion
+and prior-good retention. No publication, settings, privileges or scopes changed.

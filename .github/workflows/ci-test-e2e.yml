@@ -18,6 +18,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-runtime:
+    name: Resolve verified E2E runtime once
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.runtime.outputs.image }}
+      resolution: ${{ steps.runtime.outputs.resolution }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve authenticated last-known-good digest
+        id: runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/e2e-runtime-registry.py resolve
+
   selection-coverage:
     name: Guard Chromium and Firefox selection coverage
     runs-on: ubuntu-latest
@@ -74,15 +94,16 @@ jobs:
           retention-days: 2
 
       - name: Verify prebuilt runtime acquisition boundary
-        run: python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_e2e_runtime.py' -v
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*e2e_runtime*.py' -v
 
   # OS acquisition belongs to the independently published, reviewed runtime.
   # App dependencies and server build still come from this checkout per shard.
   e2e-test:
+    needs: resolve-runtime
     runs-on: ubuntu-latest
     container:
       # Provenance and update procedure: docs/ci-e2e-runtime.md
-      image: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
+      image: ${{ needs.resolve-runtime.outputs.image }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -98,7 +119,8 @@ jobs:
     env:
       NODE_PATH: ''
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
-      E2E_RUNTIME_IMAGE: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
+      E2E_RUNTIME_IMAGE: ${{ needs.resolve-runtime.outputs.image }}
+      E2E_RUNTIME_RESOLUTION: ${{ needs.resolve-runtime.outputs.resolution }}
       E2E_BROWSER: ${{ startsWith(matrix.project, 'firefox-') && 'firefox' || 'chromium' }}
       E2E_PROJECT: ${{ (startsWith(matrix.project, 'new-2-') && 'new-2') || (startsWith(matrix.project, 'new-4-') && 'new-4') || matrix.project }}
       E2E_EXECUTION_ID: ${{ github.run_id }}-${{ github.run_attempt }}

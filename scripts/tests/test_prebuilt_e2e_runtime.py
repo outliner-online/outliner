@@ -18,10 +18,12 @@ class Runtime(unittest.TestCase):
         workflow = read('.github/workflows/ci-test-e2e.yml')
         job = workflow['jobs']['e2e-test']
         manifest = json.loads((ROOT / '.github/container/e2e-runtime.json').read_text())
-        self.assertEqual(job['container'], {'image': manifest['image'], 'credentials': {
+        self.assertEqual(job['container'], {'image': '${{ needs.resolve-runtime.outputs.image }}', 'credentials': {
             'username': '${{ github.actor }}', 'password': '${{ github.token }}'}})
         self.assertEqual(job['permissions'], {'contents': 'read', 'pull-requests': 'write', 'packages': 'read'})
-        self.assertEqual(job['env']['E2E_RUNTIME_IMAGE'], manifest['image'])
+        self.assertEqual(job['needs'], 'resolve-runtime')
+        self.assertEqual(job['env']['E2E_RUNTIME_IMAGE'], '${{ needs.resolve-runtime.outputs.image }}')
+        self.assertEqual(job['env']['E2E_RUNTIME_RESOLUTION'], '${{ needs.resolve-runtime.outputs.resolution }}')
         self.assertEqual(job['env']['NODE_PATH'], '')
         self.assertEqual(job['env']['PLAYWRIGHT_BROWSERS_PATH'], '/ms-playwright')
         self.assertEqual(job['strategy']['matrix']['project'], [
