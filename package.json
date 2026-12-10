@@ -18,7 +18,7 @@
         "dprint-plugin-markup": "0.28.0",
         "dprint-plugin-yaml": "0.6.0",
         "patch-package": "^8.0.1",
-        "playwright": "^1.65.1",
+        "playwright": "^1.65.2",
         "pm2": "^7.1.2",
         "semver": "7.8.6",
         "vitepress": "^1.6.4"
