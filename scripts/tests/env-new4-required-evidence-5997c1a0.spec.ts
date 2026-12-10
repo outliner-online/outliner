@@ -78,9 +78,9 @@ describe("ENV-5997c1a0: complete authoritative evidence reaches the required che
         }
         expect(calls.map(url => new URL(url).pathname.split(`/runs/${runId}`)[1] + new URL(url).search)).toEqual([
             "/attempts/1",
-            "/attempts/1/jobs?per_page=100",
+            "/attempts/1/jobs?per_page=25",
             "/attempts/2",
-            "/attempts/2/jobs?per_page=100",
+            "/attempts/2/jobs?per_page=25",
         ]);
         const gate = runRequiredCheck(directory, outcomesFile, runId, commit);
         expect(gate.status, gate.stderr).toBe(label === "retained control" ? 0 : 1);
@@ -98,8 +98,8 @@ describe("ENV-5997c1a0: complete authoritative evidence reaches the required che
                 if (!url.includes("/jobs")) return response({ run_started_at: "2026-11-21T10:00:00Z" });
                 if (!url.includes("&page=2")) {
                     // Both passing targets are already visible: accepting this partial page would falsely pass.
-                    const filler = Array.from({ length: 98 }, (_, index) => ({ id: 100 + index, name: "unrelated" }));
-                    return response({ total_count: 101, jobs: [job(1), job(2), ...filler] });
+                    const filler = Array.from({ length: 23 }, (_, index) => ({ id: 100 + index, name: "unrelated" }));
+                    return response({ total_count: 26, jobs: [job(1), job(2), ...filler] });
                 }
                 laterReads++;
                 if (exhausted || laterReads === 1) {
@@ -111,7 +111,7 @@ describe("ENV-5997c1a0: complete authoritative evidence reaches the required che
                         },
                     };
                 }
-                return response({ total_count: 101, jobs: [{ id: 200, name: "unrelated" }] });
+                return response({ total_count: 26, jobs: [{ id: 200, name: "unrelated" }] });
             }).then(outcomes => {
                 fs.writeFileSync(outcomesFile, JSON.stringify(outcomes));
                 return outcomes;
@@ -127,8 +127,8 @@ describe("ENV-5997c1a0: complete authoritative evidence reaches the required che
                 2: { attempt: 1, conclusion: "success", jobId: 2 },
             });
         }
-        expect(calls).toEqual([base, `${base}/jobs?per_page=100`,
-            ...Array(exhausted ? 3 : 2).fill(`${base}/jobs?per_page=100&page=2`)]);
+        expect(calls).toEqual([base, `${base}/jobs?per_page=25`,
+            ...Array(exhausted ? 3 : 2).fill(`${base}/jobs?per_page=25&page=2`)]);
         const gate = runRequiredCheck(directory, outcomesFile, runId, commit, 1);
         expect(gate.status, gate.stderr).toBe(exhausted ? 1 : 0);
         if (exhausted) expect(gate.stderr).toContain("Cannot read native shard outcomes");

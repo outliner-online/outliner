@@ -114,9 +114,9 @@ describe("ENV-5997c1a0: failed-job rerun attempt evidence", () => {
         }
         expect(calls).toEqual([
             "/attempts/1",
-            "/attempts/1/jobs?per_page=100",
+            "/attempts/1/jobs?per_page=25",
             "/attempts/2",
-            ...(scenario.error?.includes("invalid start time") ? [] : ["/attempts/2/jobs?per_page=100"]),
+            ...(scenario.error?.includes("invalid start time") ? [] : ["/attempts/2/jobs?per_page=25"]),
         ]);
         if (scenario.error) expect(gate.stderr).toContain("Cannot read native shard outcomes");
         else if (!scenario.unrelated) {

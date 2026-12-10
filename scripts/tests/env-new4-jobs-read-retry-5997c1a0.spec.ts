@@ -34,19 +34,19 @@ function controlledFetch(jobStatuses: number[], calls: string[]) {
 }
 
 const attempt = "/repos/outliner-online/outliner/actions/runs/retry-fixture/attempts/1";
-const jobs = `${attempt}/jobs?per_page=100`;
+const jobs = `${attempt}/jobs?per_page=25`;
 
 describe("ENV-5997c1a0: attempt job read retries", () => {
-    it("retries only the failed 502 read and feeds recovered outcomes to the production gate", async () => {
+    it.each([1, 2])("recovers after %i failed 502 reads and feeds outcomes to the production gate", async failures => {
         const calls: string[] = [];
         const outcomes = await collectNew4ShardOutcomes(
             "outliner-online/outliner",
             "retry-fixture",
             1,
             "fixture-token",
-            controlledFetch([502, 200], calls),
+            controlledFetch([...Array(failures).fill(502), 200], calls),
         );
-        expect(calls).toEqual([attempt, jobs, jobs]);
+        expect(calls).toEqual([attempt, ...Array(failures + 1).fill(jobs)]);
         expect(outcomes.shards).toEqual({
             1: { attempt: 1, conclusion: "success", jobId: 101 },
             2: { attempt: 1, conclusion: "success", jobId: 102 },

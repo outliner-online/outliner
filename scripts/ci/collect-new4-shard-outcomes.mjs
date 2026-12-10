@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const READ_MAX_ATTEMPTS = 3;
+const JOBS_PAGE_SIZE = 25;
 const headers = token => ({ Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` });
 
 function parseUtcTimestamp(value) {
@@ -52,7 +53,7 @@ async function readJson(url, options, description, fetchImpl, retry502 = false) 
 
 async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
     const base =
-        `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
+        `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${JOBS_PAGE_SIZE}`;
     const jobs = [];
     const jobIds = new Set();
     let totalCount;
@@ -84,7 +85,7 @@ async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
             jobs.push(job);
         }
         if (jobs.length === totalCount) return jobs;
-        if (payload.jobs.length === 0 || payload.jobs.length < 100) {
+        if (payload.jobs.length === 0 || payload.jobs.length < JOBS_PAGE_SIZE) {
             throw new Error(`Jobs response for attempt ${attempt} is incomplete`);
         }
     }

@@ -51,8 +51,8 @@ describe("ENV-5997c1a0: interrupted and complete exact-attempt reads", () => {
 
     it("collects a target on a complete later page and retries that page independently", async () => {
         const calls: string[] = [];
-        let secondPageReads = 0;
-        const filler = Array.from({ length: 99 }, (_, index) => ({
+        let thirdPageReads = 0;
+        const filler = Array.from({ length: 68 }, (_, index) => ({
             id: 1000 + index,
             name: `unrelated-${index}`,
             started_at: "2026-12-08T10:01:00Z",
@@ -61,15 +61,20 @@ describe("ENV-5997c1a0: interrupted and complete exact-attempt reads", () => {
         const outcomes = await collect(async url => {
             calls.push(url);
             if (!url.includes("/jobs")) return payloadResponse(run);
-            if (!url.includes("page=2")) return payloadResponse({ total_count: 101, jobs: [target(1, 11), ...filler] });
-            return payloadResponse({ total_count: 101, jobs: [target(2, 22)] }, secondPageReads++ === 0);
+            const page = new URL(url).searchParams.get("page");
+            if (!page) return payloadResponse({ total_count: 70, jobs: [target(1, 11), ...filler.slice(0, 24)] });
+            if (page === "2") return payloadResponse({ total_count: 70, jobs: filler.slice(24, 49) });
+            return payloadResponse({ total_count: 70, jobs: [...filler.slice(49), target(2, 22)] },
+                thirdPageReads++ === 0);
         });
-        expect(calls.filter(url => url.includes("page=2"))).toHaveLength(2);
+        const base = "https://api.github.com/repos/outliner-online/outliner/actions/runs/6106/attempts/1";
+        expect(calls).toEqual([base, `${base}/jobs?per_page=25`, `${base}/jobs?per_page=25&page=2`,
+            `${base}/jobs?per_page=25&page=3`, `${base}/jobs?per_page=25&page=3`]);
         expect(outcomes.shards[2]).toEqual({ attempt: 1, conclusion: "success", jobId: 22 });
     });
 
     it("rejects a repeated non-target native job ID across pages", async () => {
-        const filler = Array.from({ length: 98 }, (_, index) => ({
+        const filler = Array.from({ length: 23 }, (_, index) => ({
             id: 1000 + index,
             name: `unrelated-${index}`,
             started_at: "2026-12-08T10:01:00Z",
@@ -77,10 +82,10 @@ describe("ENV-5997c1a0: interrupted and complete exact-attempt reads", () => {
         }));
         await expect(collect(async url => {
             if (!url.includes("/jobs")) return payloadResponse(run);
-            if (!url.includes("page=2")) {
-                return payloadResponse({ total_count: 101, jobs: [target(1, 11), target(2, 22), ...filler] });
+            if (!url.includes("&page=2")) {
+                return payloadResponse({ total_count: 26, jobs: [target(1, 11), target(2, 22), ...filler] });
             }
-            return payloadResponse({ total_count: 101, jobs: [{ ...filler[0] }] });
+            return payloadResponse({ total_count: 26, jobs: [{ ...filler[0] }] });
         })).rejects.toThrow("contains duplicate job ID 1000");
     });
 
@@ -102,10 +107,16 @@ describe("ENV-5997c1a0: interrupted and complete exact-attempt reads", () => {
     it.each([
         [{ jobs: [] }, "invalid"],
         [{ total_count: 2, jobs: [target(1, 11)] }, "incomplete"],
+        [{ total_count: 26, jobs: Array.from({ length: 24 }, (_, id) => ({ id: id + 1, name: "unrelated" })) },
+            "incomplete"],
+        [{ total_count: 1, jobs: [] }, "incomplete"],
     ])("rejects incomplete or invalid jobs evidence", async (jobsPayload, message) => {
-        await expect(collect(async url => payloadResponse(url.includes("/jobs") ? jobsPayload : run))).rejects.toThrow(
-            message,
-        );
+        const calls: string[] = [];
+        await expect(collect(async url => {
+            calls.push(url);
+            return payloadResponse(url.includes("/jobs") ? jobsPayload : run);
+        })).rejects.toThrow(message);
+        expect(calls).toHaveLength(2);
     });
 
     it("does not retry a successfully read malformed JSON body", async () => {
