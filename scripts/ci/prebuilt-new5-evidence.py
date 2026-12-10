@@ -80,6 +80,11 @@ def update(mode, args):
                 pass
         else:
             raise ValueError('Unknown measurement phase')
+    if record['variant'] == 'candidate':
+        # Standard library only: evidence must survive venv/pip bootstrap failure.
+        record['pythonBootstrap'] = dict(interpreter=sys.executable, version=sys.version.split()[0],
+                                       route='image-owned-venv',
+                                       outcome=os.environ.get('PILOT_PYTHON_BOOTSTRAP_OUTCOME', 'not-observed'))
     file.write_text(json.dumps(record, indent=2) + '\n')
     return mode != 'finish' or record['status'] == 'passed'
 

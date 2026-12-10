@@ -10,3 +10,4 @@ tests:
   - scripts/tests/test_prebuilt_new5_summary.py
   - scripts/tests/test_prebuilt_new5_routes.py
   - scripts/tests/test_prebuilt_new5_startup.py
+  - scripts/tests/test_prebuilt_new5_python.py

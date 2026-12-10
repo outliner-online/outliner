@@ -1,8 +1,9 @@
 # Preliminary Chromium new-5 environment comparison
 
 This is a disposable branch experiment, not a proposed default CI, runtime
-upgrade, required check, merge or deployment. No hosted validation has been
-performed. Only the owner-approved manual comparison is implemented.
+upgrade, required check, merge or deployment. Supplied hosted evidence is limited
+to the failed bootstrap run described below. This revision was validated offline
+only; no live run was performed from this checkout.
 
 ## Invocation and guard
 
@@ -10,14 +11,14 @@ The workflow file already exists on default: `.github/workflows/ci-test-e2e.yml`
 GitHub resolves its dispatch implementation on the selected experiment ref. Do
 not create a new branch-only dispatch workflow or dispatch the default ref.
 The experiment files must first exist on the dedicated remote branch through a
-separately authorized process. This checkout was not pushed or committed.
+separately authorized process. This revision has not been pushed or committed by this session.
 
 After that separate authorization, the exact invocation is:
 
 ```bash
 gh workflow run ci-test-e2e.yml --repo outliner-online/outliner \
   --ref dot/outliner-ci-prebuilt-new5-pilot \
-  -f prebuilt_new5_pilot=true -f cache_bust=new5-pair-01
+  -f prebuilt_new5_pilot=true -f cache_bust=new5-python310-pair-01
 ```
 
 The boolean defaults to false and is not a workflow_call input. When true, only
@@ -95,6 +96,57 @@ download duration. Observations run after failed startup as well, when possible.
 No raw logs or exception text are retained. A missing after marker leaves the
 interval unknown; retain only observed evidence.
 
+## Candidate Python bootstrap revision
+
+User-supplied observation for branch commit
+`85a6d1a161235711081b47f318194f08180db943`: run `48502086102`, candidate job
+`148998694624` pulled the approved digest in approximately 67 seconds, completed
+checkout/init, then failed before npm. `setup-python@v7` exposed host toolcache
+Python `/__t/Python/3.12.16/x64` inside the Jammy container; its libpython required
+`GLIBC_2.38`. The image could not satisfy that host binary, and the modified PATH
+also prevented final evidence. This is a bootstrap incompatibility, not evidence
+that Chromium or Firebase startup failed. These details were supplied by the
+operator; this session did not fetch remote metadata or logs.
+
+Only candidate interpreter provisioning changes. Baseline retains hosted
+`setup-python@v7` with Python 3.12 and its identical pip command. Candidate skips
+that action, prints its actual image Python version, and uses `/usr/bin/python3
+-m venv "$RUNNER_TEMP/new5-python"` with the image's preinstalled python3-venv.
+The venv installs exactly `loguru==0.7.3 PyYAML==6.0.3` with the existing bounded
+pip options. Its bin directory supplies `python3` to the unchanged supervision
+and startup commands. No host Python, glibc upgrade, apt step or image rebuild
+is introduced. This venv is disposable and is not included in app caches.
+
+Jammy's image Python is expected to be 3.10; the observed version is retained in
+candidate `pythonBootstrap.version` alongside interpreter, route and bootstrap
+step outcome, including when bootstrap fails. This differs from baseline's
+configured 3.12 and must be reported as a comparison difference. Candidate final
+evidence always invokes `/usr/bin/python3` directly using only stdlib, so venv
+creation or pip failure cannot poison its interpreter route. Missing test results
+remain an unsuccessful measurement, even if evidence retention succeeds.
+
+Offline compatibility review covers the exact candidate chain:
+`run-bounded-e2e.py`, `verify-startup-evidence.py`, `prebuilt-new5-evidence.py`,
+and `prebuilt-new5-startup.py`, plus the UUID/completion snippets in
+`run-e2e-startup.sh`. Their syntax supports Python 3.10; used APIs include
+`datetime.fromisoformat` (3.7, with context Z normalized to +00:00),
+`time.monotonic/time_ns`, pathlib, subprocess, POSIX signals and nonblocking
+file descriptors. Linux subreaper supervision uses existing libc `prctl`, not a
+3.12-specific Python API. Loguru is imported only for actual E2E supervision;
+startup/verification/final evidence remain stdlib. The fixture checks both
+routes, unchanged browser/Firebase commands, 3.10 syntax and final evidence with
+an unusable PATH. The local interpreter is not the baked 3.10 runtime; actual
+venv creation, pinned package installation/imports and supervision in this image
+remain to be demonstrated by the next authorized pair.
+
+Use a new unique namespace and a new paired dispatch on the revised source SHA;
+do not retry run `48502086102` or combine its failed bootstrap with later results.
+Keep `sourceCommit`, lockfile hashes, namespace and image provenance semantics
+unchanged. A bootstrap failure stops before npm/startup/tests. Successful
+bootstrap only permits later stages: image capability still requires the genuine
+Chromium launch and Firebase readiness/startup gates, then complete new-5 results.
+The approximately 67-second pull alone is not a successful candidate measurement.
+
 ## Smallest bounded sample and timing
 
 Recommend two sequential dispatches on an unchanged branch SHA: one fresh
@@ -150,7 +202,7 @@ permission to promote the environment.
 
 Use fresh GitHub-hosted Ubuntu x64 runners with Docker/container-job support,
 bash, Python bootstrap and compatible Actions runners for the existing action
-versions. Candidate must support checkout/setup-node/setup-python on its baked
+versions. Candidate must support checkout/setup-node and its image-owned Python on its baked
 Ubuntu/glibc, writable workspace/home, required native npm compilation libraries,
 Java 21, Xvfb and Chromium runtime libraries. A missing requirement fails the job;
 no automatic OS/browser repair is enabled for candidate. Both variants need
@@ -176,20 +228,22 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_new5_summary.py' -v
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_new5_routes.py' -v
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_new5_startup.py' -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_new5_python.py' -v
 ```
 
 Also run shell syntax checks and Node syntax checks. Run
 repository-pinned `dprint fmt` and actionlint if installed locally. This checkout
 has no node_modules or actionlint, so formatting, TypeScript checks, build and
 real E2E could not be performed without dependency acquisition. No external
-checkout/environment was used for validation. Hosted dispatch recognition,
-container pull/token access, image contents/provenance, action compatibility,
-Chromium launch, emulators, exact cache reuse and actual latency remain unproven.
+checkout/environment was used for validation. The supplied run demonstrates dispatch, approved-digest pull, checkout and init
+for the previous SHA. The revised bootstrap, image contents/build provenance,
+remaining action compatibility, Chromium launch, emulators, exact cache reuse
+and comparable end-to-end latency remain unproven.
 
 Next-session prompt: Proceed sequentially. Review this branch-only pilot diff
 and offline checks first. Keep the normal run script unchanged; inspect the
 startup before/after JAR observations separately from pull and npm timing. Do not push, dispatch, merge, deploy or contact services
 without new authorization. If authorized separately, make the files available
-only on `dot/outliner-ci-prebuilt-new5-pilot`, run the cold pair, inspect safe
-results, then run one matched warm pair on the identical SHA. Report failures
+only on `dot/outliner-ci-prebuilt-new5-pilot`, use a new unique namespace for a fresh cold pair (never retry the failed run),
+inspect safe bootstrap/version evidence and genuine browser/Firebase results, then run one matched warm pair on the identical SHA. Report failures
 and timing including initialization/pull before considering any further work.

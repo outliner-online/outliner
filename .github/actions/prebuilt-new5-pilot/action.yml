@@ -37,11 +37,23 @@ runs:
         python3 scripts/ci/prebuilt-new5-evidence.py init "$PILOT_VARIANT" "$PILOT_CACHE_BUST"
 
     - uses: actions/setup-python@v7
+      if: inputs.variant == 'baseline'
       with:
         python-version: '3.12'
     - name: Install existing supervision dependencies
+      if: inputs.variant == 'baseline'
       shell: bash
       run: python3 -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
+    - name: Prepare image-owned candidate Python supervision
+      id: candidate-python
+      if: inputs.variant == 'candidate'
+      shell: bash
+      run: |
+        set -euo pipefail
+        /usr/bin/python3 --version
+        /usr/bin/python3 -m venv "$RUNNER_TEMP/new5-python"
+        echo "$RUNNER_TEMP/new5-python/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/new5-python/bin/python3" -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
     - uses: ./.github/actions/setup-e2e-deps
       id: setup
       with:
@@ -87,7 +99,7 @@ runs:
           --timeout-seconds=1200 --job-budget-seconds=1320 --grace-seconds=10 \
           -- bash ../scripts/ci/run-new5-selected.sh
     - name: Record safe result and timing evidence
-      if: always()
+      if: always() && inputs.variant == 'baseline'
       shell: bash
       env:
         PILOT_NPM_HIT: ${{ steps.setup.outputs.npm-hit }}
@@ -95,6 +107,16 @@ runs:
         PILOT_BROWSER_HIT: ${{ steps.setup.outputs.browser-hit }}
         PILOT_TEST_OUTCOME: ${{ steps.tests.outcome }}
       run: python3 scripts/ci/prebuilt-new5-evidence.py finish
+    - name: Record candidate evidence with image Python even after bootstrap failure
+      if: always() && inputs.variant == 'candidate'
+      shell: bash
+      env:
+        PILOT_PYTHON_BOOTSTRAP_OUTCOME: ${{ steps.candidate-python.outcome }}
+        PILOT_NPM_HIT: ${{ steps.setup.outputs.npm-hit }}
+        PILOT_TOOLS_HIT: ${{ steps.setup.outputs.tools-hit }}
+        PILOT_BROWSER_HIT: ${{ steps.setup.outputs.browser-hit }}
+        PILOT_TEST_OUTCOME: ${{ steps.tests.outcome }}
+      run: /usr/bin/python3 scripts/ci/prebuilt-new5-evidence.py finish
     - name: Retain allowlisted measurement evidence
       if: always()
       uses: actions/upload-artifact@v7
