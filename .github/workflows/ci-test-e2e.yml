@@ -99,8 +99,8 @@ jobs:
   # OS acquisition belongs to the independently published, reviewed runtime.
   # App dependencies and server build still come from this checkout per shard.
   e2e-test:
-    needs: resolve-runtime
     runs-on: ubuntu-latest
+    needs: resolve-runtime
     container:
       # Provenance and update procedure: docs/ci-e2e-runtime.md
       image: ${{ needs.resolve-runtime.outputs.image }}
