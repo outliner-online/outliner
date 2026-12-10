@@ -166,14 +166,18 @@ test("CI runs one full graph for every entry point, gated by PR Guards (REQ-003,
     const jobs = ci.jobs as Record<string, { needs?: string | string[]; if?: string; uses: string; }>;
     expect(Object.keys(jobs).sort()).toEqual([
         "checks",
+        "ci-infrastructure",
         "docker-build",
         "e2e-test",
         "eslint-client",
+        "firebase-rollout-contract",
         "format",
         "integration-test",
         "lint-diff-lines",
+        "mcp-dependency-compat",
         "playwright-version",
         "pr-guards",
+        "production-build",
         "server-test",
         "unit-test",
         "yaml-tests-check",
@@ -184,7 +188,8 @@ test("CI runs one full graph for every entry point, gated by PR Guards (REQ-003,
         expect(JSON.stringify(job), name).not.toMatch(/event_name|github\.event\.|github\.base_ref|github\.head_ref/);
     }
     for (const name of ["unit-test", "integration-test", "server-test", "e2e-test"]) {
-        expect([jobs[name].needs].flat(), name).toEqual(["pr-guards", "format", "eslint-client"]);
+        expect([jobs[name].needs].flat(), name).toEqual(["pr-guards", "format", "eslint-client",
+            "mcp-dependency-compat"]);
     }
     // PR Guards' guard job waits for, and only gets its PR data from, the validated context.
     const guards = loadWorkflow("ci-pr-guards.yml").jobs["pr-guards"];
