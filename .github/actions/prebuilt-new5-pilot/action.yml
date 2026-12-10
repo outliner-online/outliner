@@ -1,0 +1,109 @@
+name: Isolated prebuilt new-5 comparison
+description: Shared selected-shard setup and existing E2E supervision, never called by normal CI.
+inputs:
+  variant:
+    description: baseline or candidate
+    required: true
+  cache-bust:
+    description: Matched pair namespace (reuse exactly once for warm sample)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Initialize pilot evidence
+      shell: bash
+      env:
+        PILOT_VARIANT: ${{ inputs.variant }}
+        PILOT_CACHE_BUST: ${{ inputs.cache-bust }}
+      run: |
+        set -euo pipefail
+        bash scripts/ci/guard-prebuilt-new5.sh
+        case "$PILOT_VARIANT" in baseline|candidate) ;; *) exit 64 ;; esac
+        # Never use the image's /cache app trees or inherited npm caches.
+        export NODE_PATH=''
+        echo "PILOT_VARIANT=$PILOT_VARIANT" >> "$GITHUB_ENV"
+        echo 'NODE_PATH=' >> "$GITHUB_ENV"
+        echo "npm_config_cache=$RUNNER_TEMP/pilot-npm" >> "$GITHUB_ENV"
+        echo 'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1' >> "$GITHUB_ENV"
+        echo 'E2E_BROWSER=chromium' >> "$GITHUB_ENV"
+        echo 'E2E_PROJECT=new-5' >> "$GITHUB_ENV"
+        echo "E2E_EXECUTION_ID=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+        echo 'CI=true' >> "$GITHUB_ENV"
+        echo 'NODE_ENV=test' >> "$GITHUB_ENV"
+        echo 'TEST_ENV=localhost' >> "$GITHUB_ENV"
+        echo 'DISPLAY=:99' >> "$GITHUB_ENV"
+        echo 'DISABLE_POSTHOG=true' >> "$GITHUB_ENV"
+        echo 'VITE_DISABLE_FLUID_TELEMETRY=true' >> "$GITHUB_ENV"
+        python3 scripts/ci/prebuilt-new5-evidence.py init "$PILOT_VARIANT" "$PILOT_CACHE_BUST"
+
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install existing supervision dependencies
+      shell: bash
+      run: python3 -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
+    - uses: ./.github/actions/setup-e2e-deps
+      id: setup
+      with:
+        browser: chromium
+        prebuilt-pilot: ${{ inputs.variant == 'candidate' && 'true' || 'false' }}
+        pilot-cache-scope: ${{ inputs.variant == 'candidate' && 'ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc' || 'hosted-baseline-v1' }}
+        cache-key-suffix: -new5-${{ inputs.cache-bust }}
+    - name: Build checkout server
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm run build --prefix server
+        test -s server/dist/server/src/index.js
+    - name: Existing bounded startup with readiness and retries
+      id: startup
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 scripts/ci/prebuilt-new5-startup.py before
+        bash scripts/ci/run-e2e-startup.sh
+    - name: Observe emulator files after startup, including failed attempts
+      if: always() && steps.startup.outcome != 'skipped'
+      shell: bash
+      run: python3 scripts/ci/prebuilt-new5-startup.py after
+    - name: Verify actual Chromium and localhost emulators
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 scripts/ci/verify-startup-evidence.py --require-success
+        timeout --signal=TERM --kill-after=5s 60s node scripts/ci/probe-new5-runtime.cjs
+    - name: Run real selected new-5 entry point
+      id: tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 scripts/ci/prebuilt-new5-evidence.py test-start
+        cd client
+        PLAYWRIGHT_HTML_OPEN=never PLAYWRIGHT_JSON_OUTPUT_NAME=../job_logs/pilot-results.json \
+          python3 ../scripts/ci/run-bounded-e2e.py \
+          --context=../job_logs/execution-context.json \
+          --status=../job_logs/new-5-command-status.json \
+          --log=../job_logs/new-5-command.log --report=../job_logs/pilot-results.json \
+          --timeout-seconds=1200 --job-budget-seconds=1320 --grace-seconds=10 \
+          -- bash ../scripts/ci/run-new5-selected.sh
+    - name: Record safe result and timing evidence
+      if: always()
+      shell: bash
+      env:
+        PILOT_NPM_HIT: ${{ steps.setup.outputs.npm-hit }}
+        PILOT_TOOLS_HIT: ${{ steps.setup.outputs.tools-hit }}
+        PILOT_BROWSER_HIT: ${{ steps.setup.outputs.browser-hit }}
+        PILOT_TEST_OUTCOME: ${{ steps.tests.outcome }}
+      run: python3 scripts/ci/prebuilt-new5-evidence.py finish
+    - name: Retain allowlisted measurement evidence
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: prebuilt-new5-${{ inputs.variant }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          job_logs/pilot-measurement.json
+          job_logs/pilot-runtime.json
+          job_logs/pilot-startup-observation.json
+          job_logs/new-5-startup-status.json
+        if-no-files-found: error
+        retention-days: 2

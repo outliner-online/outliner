@@ -1,0 +1,12 @@
+id: ENV-2a74d9c1
+title: Manual branch-only prebuilt Chromium new-5 comparison
+title-ja: 手動ブランチ限定の事前構築環境 Chromium new-5 比較
+description: >-
+  Optional non-required paired baseline and immutable-image experiment through
+  the registered E2E workflow, with exact branch/input guards, isolated runtime
+  caches, existing startup supervision and selected new-5 test entry point.
+tests:
+  - scripts/tests/test_prebuilt_new5_pilot.py
+  - scripts/tests/test_prebuilt_new5_summary.py
+  - scripts/tests/test_prebuilt_new5_routes.py
+  - scripts/tests/test_prebuilt_new5_startup.py

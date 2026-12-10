@@ -4,6 +4,11 @@ on:
   workflow_call:
   workflow_dispatch:
     inputs:
+      prebuilt_new5_pilot:
+        description: 'Branch-only non-required Chromium new-5 comparison (requires cache_bust)'
+        type: boolean
+        required: false
+        default: false
       cache_bust:
         description: >-
           Appended to the E2E dependency/tool/Playwright cache keys. Set to
@@ -18,7 +23,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The routing guard is skipped for ordinary calls/dispatches. Its failure
+  # blocks both routes on an invalid pilot request, rather than silently
+  # suppressing normal CI or falling back to the full matrix.
   selection-coverage:
+    needs: prebuilt-new5-guard
+    if: ${{ always() && !cancelled() && (needs.prebuilt-new5-guard.result == 'skipped' || needs.prebuilt-new5-guard.result == 'success') && !(github.event_name == 'workflow_dispatch' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/dot/outliner-ci-prebuilt-new5-pilot' && inputs.prebuilt_new5_pilot == true) }}
     name: Guard Chromium and Firefox selection coverage
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -90,6 +100,8 @@ jobs:
   # whichever shard finishes first just gets to populate the cache for
   # later runs; there is no shared mutable state between shards.
   e2e-test:
+    needs: prebuilt-new5-guard
+    if: ${{ always() && !cancelled() && (needs.prebuilt-new5-guard.result == 'skipped' || needs.prebuilt-new5-guard.result == 'success') && !(github.event_name == 'workflow_dispatch' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/dot/outliner-ci-prebuilt-new5-pilot' && inputs.prebuilt_new5_pilot == true) }}
     runs-on: ubuntu-latest
     # The test command remains bounded to 20 minutes below. Allow additional
     # time for cold dependency/cache restoration, server build, startup,
@@ -424,8 +436,8 @@ jobs:
     # Preserve the original consumer-facing check name. Every E2E matrix row,
     # including both new-3 halves, must succeed before this check can pass.
     name: e2e-test (new-3)
-    needs: e2e-test
-    if: always()
+    needs: [e2e-test, prebuilt-new5-guard]
+    if: always() && (needs.prebuilt-new5-guard.result == 'skipped' || needs.prebuilt-new5-guard.result == 'success') && !(github.event_name == 'workflow_dispatch' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/dot/outliner-ci-prebuilt-new5-pilot' && inputs.prebuilt_new5_pilot == true)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -436,8 +448,8 @@ jobs:
 
   new-2-complete:
     name: e2e-test (new-2)
-    needs: [e2e-test, selection-coverage]
-    if: always()
+    needs: [e2e-test, selection-coverage, prebuilt-new5-guard]
+    if: always() && (needs.prebuilt-new5-guard.result == 'skipped' || needs.prebuilt-new5-guard.result == 'success') && !(github.event_name == 'workflow_dispatch' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/dot/outliner-ci-prebuilt-new5-pilot' && inputs.prebuilt_new5_pilot == true)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -451,8 +463,8 @@ jobs:
     # Preserve the required check while both native shards and the exact
     # selection-coverage guard independently prove complete execution.
     name: e2e-test (new-4)
-    needs: [e2e-test, selection-coverage]
-    if: always()
+    needs: [e2e-test, selection-coverage, prebuilt-new5-guard]
+    if: always() && (needs.prebuilt-new5-guard.result == 'skipped' || needs.prebuilt-new5-guard.result == 'success') && !(github.event_name == 'workflow_dispatch' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/dot/outliner-ci-prebuilt-new5-pilot' && inputs.prebuilt_new5_pilot == true)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -482,3 +494,54 @@ jobs:
           node scripts/ci/verify-new4-shards.mjs \
             new-4-evidence new-4-evidence/outcomes.json \
             "${{ github.run_id }}" "${{ github.run_attempt }}" "${{ github.sha }}"
+
+  prebuilt-new5-guard:
+    if: github.event_name == 'workflow_dispatch' && inputs.prebuilt_new5_pilot == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require exact pilot branch and bounded cache namespace
+        env:
+          PILOT_CACHE_BUST: ${{ inputs.cache_bust }}
+        run: bash scripts/ci/guard-prebuilt-new5.sh
+
+  prebuilt-new5-baseline:
+    needs: prebuilt-new5-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prebuilt-new5-pilot
+        with:
+          variant: baseline
+          cache-bust: ${{ inputs.cache_bust }}
+
+  prebuilt-new5-candidate:
+    needs: prebuilt-new5-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prebuilt-new5-pilot
+        with:
+          variant: candidate
+          cache-bust: ${{ inputs.cache_bust }}

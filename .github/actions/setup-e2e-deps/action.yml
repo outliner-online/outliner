@@ -10,6 +10,12 @@ description: >-
   populates it, later shards on the same run reuse whatever finished first.
 
 inputs:
+  prebuilt-pilot:
+    description: 'Pilot only: verify baked OS/browser instead of installing them.'
+    default: 'false'
+  pilot-cache-scope:
+    description: 'Pilot-only cache isolation; empty preserves normal cache keys.'
+    default: ''
   browser:
     description: 'Playwright browser to prepare: chromium or firefox.'
     required: false
@@ -23,6 +29,17 @@ inputs:
     required: false
     default: ''
 
+outputs:
+  npm-hit:
+    description: Exact dependency cache hit
+    value: ${{ steps.cache-node-modules.outputs.cache-hit }}
+  tools-hit:
+    description: Exact Firebase cache hit
+    value: ${{ steps.cache-firebase-cli.outputs.cache-hit }}
+  browser-hit:
+    description: Exact browser cache hit (empty for prebuilt)
+    value: ${{ steps.cache-playwright.outputs.cache-hit }}
+
 runs:
   using: 'composite'
   steps:
@@ -31,11 +48,23 @@ runs:
       with:
         node-version: '22'
 
+    - name: Isolate pilot caches by actual runtime and OS
+      id: pilot-runtime
+      if: inputs.pilot-cache-scope != ''
+      shell: bash
+      env:
+        PILOT_CACHE_SCOPE: ${{ inputs.pilot-cache-scope }}
+      run: |
+        set -euo pipefail
+        os_hash=$(sha256sum /etc/os-release | cut -d' ' -f1)
+        echo "suffix=-pilot-${PILOT_CACHE_SCOPE}-$(node -p 'process.version')-$(uname -m)-${os_hash}" >> "$GITHUB_OUTPUT"
+
     # Firebase emulators require Java 21+. actions/setup-java restores from
     # the runner's pre-warmed toolcache (fast); without this,
     # install_os_utilities below falls back to downloading a JDK tarball from
     # adoptium on every shard, which is slow and network-dependent.
     - name: Use JDK 21
+      if: inputs.prebuilt-pilot != 'true'
       uses: actions/setup-java@v6
       with:
         distribution: temurin
@@ -57,7 +86,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ~/.npm-global
-        key: e2e-firebase-cli-${{ runner.os }}-${{ hashFiles('.firebase-tools-version') }}${{ inputs.cache-key-suffix }}
+        key: e2e-firebase-cli-${{ runner.os }}-${{ hashFiles('.firebase-tools-version') }}${{ inputs.cache-key-suffix }}${{ steps.pilot-runtime.outputs.suffix }}
 
     - name: Install Firebase CLI
       if: steps.cache-firebase-cli.outputs.cache-hit != 'true'
@@ -77,7 +106,7 @@ runs:
           client/node_modules
           server/node_modules
           functions/node_modules
-        key: e2e-node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json', 'client/package-lock.json', 'server/package-lock.json', 'functions/package-lock.json') }}${{ inputs.cache-key-suffix }}
+        key: e2e-node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json', 'client/package-lock.json', 'server/package-lock.json', 'functions/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.pilot-runtime.outputs.suffix }}
 
     - name: Install npm dependencies
       if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -122,15 +151,17 @@ runs:
     # Firefox cache write. A legacy shared cache is still a valid restore source;
     # installation and real Firefox launch are checked even on an exact hit.
     - name: Cache Playwright browser
+      if: inputs.prebuilt-pilot != 'true'
       id: cache-playwright
       uses: actions/cache@v6
       with:
         path: ~/.cache/ms-playwright
-        key: e2e-playwright-${{ runner.os }}-${{ inputs.browser }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}
+        key: e2e-playwright-${{ runner.os }}-${{ inputs.browser }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.pilot-runtime.outputs.suffix }}
         restore-keys: |
-          e2e-playwright-${{ runner.os }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}
+          e2e-playwright-${{ runner.os }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.pilot-runtime.outputs.suffix }}
 
     - name: Install OS packages and Playwright browser
+      if: inputs.prebuilt-pilot != 'true'
       shell: bash
       env:
         ROOT_DIR: ${{ github.workspace }}
