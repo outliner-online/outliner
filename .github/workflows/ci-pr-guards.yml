@@ -31,6 +31,9 @@ on:
         value: ${{ jobs.context.outputs.base_sha }}
       labels:
         value: ${{ jobs.context.outputs.labels }}
+      run_ci_infrastructure:
+        description: Whether the CI-only regression suite is needed for this revision
+        value: ${{ jobs.pr-guards.outputs.run_ci_infrastructure }}
 
 jobs:
   # One normalised PR context for every CI entry point. A pull_request run takes
@@ -67,6 +70,8 @@ jobs:
   pr-guards:
     needs: context
     runs-on: ubuntu-latest
+    outputs:
+      run_ci_infrastructure: ${{ steps.infrastructure.outputs.run_ci_infrastructure }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,3 +84,18 @@ jobs:
           BASE_REF: ${{ needs.context.outputs.base_ref }}
           PR_LABELS: ${{ needs.context.outputs.labels }}
         run: bash scripts/ci/pr-guards.sh
+      # The guard inspects the source head, but ordinary PR CI tests GitHub's
+      # merge revision. Select from that same tree, including when an older
+      # source branch does not yet contain the selector.
+      - uses: actions/checkout@v7
+        if: needs.context.outputs.trigger == 'pull_request'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Select CI infrastructure regressions
+        id: infrastructure
+        env:
+          CI_PR_TRIGGER: ${{ needs.context.outputs.trigger }}
+          CI_PR_BASE_SHA: ${{ needs.context.outputs.base_sha }}
+          CI_PR_HEAD_SHA: ${{ needs.context.outputs.head_sha }}
+        run: node scripts/ci/select-ci-infrastructure.mjs

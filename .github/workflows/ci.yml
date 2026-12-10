@@ -46,24 +46,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  runner-recovery:
-    name: Runner recovery evidence
-    needs: [pr-guards, format]
-    if: needs.format.outputs.changes_pushed != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - run: npm ci --prefix scripts/tests --ignore-scripts --no-audit --no-fund
-      - name: Verify runner recovery evidence
-        working-directory: scripts/tests
-        run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts
-
   firebase-rollout-contract:
     name: Firebase serial rollout contract
     needs: [pr-guards, format]
@@ -177,6 +159,8 @@ jobs:
     needs: [pr-guards, format, mcp-dependency-compat]
     if: needs.format.outputs.changes_pushed != 'true'
     uses: ./.github/workflows/ci-docker-build.yml
+    with:
+      debug-verification-scenario: ${{ needs.pr-guards.outputs.run_ci_infrastructure != 'false' && 'suite' || 'normal' }}
     secrets: inherit
 
   eslint-client:
@@ -211,8 +195,10 @@ jobs:
       head_sha: ${{ needs.pr-guards.outputs.head_sha }}
     secrets: inherit
 
-  dependabot-docker-selection:
-    name: Dependabot Docker Selection
+  ci-infrastructure:
+    name: CI infrastructure
     needs: [pr-guards, format]
-    if: needs.format.outputs.changes_pushed != 'true'
-    uses: ./.github/workflows/ci-dependabot-docker-selection.yml
+    if: needs.format.outputs.changes_pushed != 'true' && needs.pr-guards.outputs.run_ci_infrastructure != 'false'
+    uses: ./.github/workflows/ci-infrastructure.yml
+    with:
+      include_docker_suite: false
