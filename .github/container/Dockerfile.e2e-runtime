@@ -1,0 +1,12 @@
+ARG PLAYWRIGHT_VERSION=1.65.2
+FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-jammy
+
+COPY install-os.sh /usr/local/bin/install-e2e-os
+RUN /usr/local/bin/install-e2e-os \
+    openjdk-21-jre-headless xvfb lsof netcat-openbsd curl sudo python3-venv python3-pip git-lfs iproute2 \
+    build-essential pkg-config libcairo2 libcairo2-dev libpango-1.0-0 libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
+COPY verify-os.sh /usr/local/bin/verify-e2e-os
+RUN /usr/local/bin/verify-e2e-os && command -v ss && ss -H -ltn >/dev/null && pkg-config --exists cairo pango
+
+# Intentionally no project source, npm installs, /cache or app node_modules.
+WORKDIR /github/workspace

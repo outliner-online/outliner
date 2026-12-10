@@ -1,0 +1,103 @@
+"""Trusted schedule and both ordinary consumer entrypoints; no network needed."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import unittest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('registry', ROOT / 'scripts/ci/e2e-runtime-registry.py')
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+
+
+def workflow(name):
+    return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+
+
+class Producer(unittest.TestCase):
+    def test_schedule_only_main_serialized_and_final_verified_promotion(self):
+        producer = workflow('e2e-runtime.yml')
+        triggers = producer.get('on', producer.get(True))
+        self.assertEqual(triggers, {'schedule': [{'cron': '17 18 * * *'}]})
+        self.assertEqual(producer['concurrency'], {'group': 'e2e-runtime-good-v1', 'cancel-in-progress': False})
+        job = producer['jobs']['publish-verified-runtime']
+        self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'write'})
+        self.assertIn("github.event_name == 'schedule'", job['if'])
+        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
+        self.assertIn("github.repository == 'outliner-online/outliner'", job['if'])
+        steps = job['steps']
+        self.assertIn('e2e-runtime-registry.py promote', steps[-1]['run'])
+        self.assertNotIn('if', steps[-1])  # Normal success-only step; never always().
+        self.assertNotIn('continue-on-error', steps[-1])
+        probe = steps[-2]
+        self.assertIn('docker run --rm --network none', probe['run'])
+        self.assertIn('"$image"', probe['run'])
+        self.assertIn('probe-e2e-runtime.cjs', probe['run'])
+        build = next(s for s in steps if s.get('id') == 'build')['with']
+        self.assertEqual(build['outputs'], 'type=image,push=true,oci-mediatypes=true')
+        self.assertEqual(build['platforms'], 'linux/amd64')
+        self.assertIs(build['provenance'], False)
+        self.assertIn(':e2e-runtime-candidate-', build['tags'])
+        self.assertNotIn(r.GOOD, build['tags'])
+        dockerfile = (ROOT / '.github/container/Dockerfile.e2e-runtime').read_text()
+        self.assertNotIn('npm ci', dockerfile)
+        self.assertNotIn('COPY client', dockerfile)
+        self.assertIn('/usr/local/bin/install-e2e-os', dockerfile)
+        probe_source = (ROOT / 'scripts/ci/probe-e2e-runtime.cjs').read_text()
+        self.assertIn('["chromium", "firefox"]', probe_source)
+        self.assertIn('await sdk[name].launch', probe_source)
+
+    def test_both_normal_entrypoints_resolve_once_and_never_build_or_use_pointer(self):
+        parent = workflow('ci.yml')['jobs']['e2e-test']
+        self.assertEqual(parent['uses'], './.github/workflows/ci-test-e2e.yml')
+        consumer = workflow('ci-test-e2e.yml')
+        triggers = consumer.get('on', consumer.get(True))
+        self.assertIn('workflow_call', triggers)
+        self.assertIn('workflow_dispatch', triggers)
+        resolve = consumer['jobs']['resolve-runtime']
+        self.assertEqual(resolve['permissions'], {'contents': 'read', 'packages': 'read'})
+        command = resolve['steps'][-1]
+        self.assertEqual(command['run'], 'python3 scripts/ci/e2e-runtime-registry.py resolve')
+        self.assertEqual(command['env']['GH_TOKEN'], '${{ github.token }}')
+        job = consumer['jobs']['e2e-test']
+        self.assertEqual(job['needs'], 'resolve-runtime')
+        self.assertEqual(job['container']['image'], '${{ needs.resolve-runtime.outputs.image }}')
+        for item in [resolve, job]:
+            self.assertNotEqual(item['permissions'].get('packages'), 'write')
+            self.assertNotRegex(str(item), 'build-push-action|docker build|apt-get|runtime-registry.py promote')
+        self.assertNotIn('e2e-runtime-good-v1', job['container']['image'])
+
+    def test_bootstrap_error_classification_and_trusted_labels(self):
+        self.assertTrue(r.absent(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'))
+        for code, body in [(401, b'{}'), (403, b'{}'), (500, b'{}'), (404, b'{}'),
+                           (404, b'{"errors":[{"code":"DENIED"}]}')]:
+            self.assertFalse(r.absent(code, body))
+        labels = r.labels_for('a' * 40, '123', '1.65.2')
+        self.assertEqual(r.validate_labels(labels), labels)
+        for key, value in [(r.PREFIX + 'ref', 'refs/heads/pr'), (r.PREFIX + 'workflow', 'untrusted'),
+                           ('org.opencontainers.image.revision', 'not-a-sha')]:
+            with self.assertRaises(ValueError):
+                r.validate_labels(dict(labels, **{key: value}))
+
+    def test_consumer_resolution_fails_closed_without_old_image_fallback(self):
+        script = r'''
+const assert=require('node:assert/strict');
+const {resolvedManifest}=require('./scripts/ci/verify-e2e-runtime.cjs');
+const contract=require('./.github/container/e2e-runtime.json');
+assert.throws(()=>resolvedManifest(contract,{}));
+const record={image:'ghcr.io/outliner-online/outliner@sha256:'+'a'.repeat(64),
+ sourceCommit:'b'.repeat(40),buildRun:'123',bootstrap:false,pointerDigest:'sha256:'+'c'.repeat(64)};
+const resolve=r=>resolvedManifest(contract,{E2E_RUNTIME_RESOLUTION:JSON.stringify(r)});
+assert.equal(resolve(record).image,record.image);
+assert.throws(()=>resolve({...record,image:'ghcr.io/outliner-online/outliner:e2e-runtime-good-v1'}));
+assert.throws(()=>resolve({...record,pointerDigest:''}));
+assert.throws(()=>resolve({...record,bootstrap:true}));
+assert.equal(resolve({...record,image:contract.image,bootstrap:true}).image,contract.image);
+'''
+        result = subprocess.run(['node', '-e', script], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

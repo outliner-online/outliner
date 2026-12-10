@@ -1,15 +1,13 @@
 name: 'Setup E2E dependencies (direct runner)'
 description: >-
-  Restores everything the E2E runtime needs on a plain ubuntu-latest runner
-  (no job-level container): Node.js, JDK 21, npm dependency trees, the
-  pinned Firebase CLI, OS packages, and the requested Playwright browser. Uses
-  GitHub Actions caching keyed on the lockfiles / pinned versions so a cache
-  hit (the common case) restores in seconds instead of paying container pull
-  + `cp -r node_modules` costs. Called independently by every E2E matrix
-  shard; the first shard to reach each `actions/cache` step on a miss
-  populates it, later shards on the same run reuse whatever finished first.
+  Restores checkout npm dependencies and pinned Firebase tools. The prebuilt
+  route verifies OS tools and locked browser revisions without OS acquisition;
+  direct remains available to independent infrastructure regression callers.
 
 inputs:
+  runtime:
+    description: 'direct or prebuilt (requires the reviewed immutable runtime)'
+    default: 'direct'
   browser:
     description: 'Playwright browser to prepare: chromium or firefox.'
     required: false
@@ -31,11 +29,29 @@ runs:
       with:
         node-version: '22'
 
+    - name: Validate runtime and isolate container caches
+      id: runtime
+      shell: bash
+      env:
+        E2E_RUNTIME: ${{ inputs.runtime }}
+      run: |
+        set -euo pipefail
+        case "$E2E_RUNTIME" in
+          direct) ;;
+          prebuilt)
+            node scripts/ci/verify-e2e-runtime.cjs --manifest
+            os_hash=$(sha256sum /etc/os-release | cut -d' ' -f1)
+            echo "suffix=-prebuilt-${E2E_RUNTIME_IMAGE##*@}-$(node -p 'process.version')-$(uname -m)-${os_hash}" >> "$GITHUB_OUTPUT"
+            ;;
+          *) echo 'Unsupported E2E runtime' >&2; exit 64 ;;
+        esac
+
     # Firebase emulators require Java 21+. actions/setup-java restores from
     # the runner's pre-warmed toolcache (fast); without this,
     # install_os_utilities below falls back to downloading a JDK tarball from
     # adoptium on every shard, which is slow and network-dependent.
     - name: Use JDK 21
+      if: inputs.runtime == 'direct'
       uses: actions/setup-java@v6
       with:
         distribution: temurin
@@ -57,7 +73,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ~/.npm-global
-        key: e2e-firebase-cli-${{ runner.os }}-${{ hashFiles('.firebase-tools-version') }}${{ inputs.cache-key-suffix }}
+        key: e2e-firebase-cli-${{ runner.os }}-${{ hashFiles('.firebase-tools-version') }}${{ inputs.cache-key-suffix }}${{ steps.runtime.outputs.suffix }}
 
     - name: Install Firebase CLI
       if: steps.cache-firebase-cli.outputs.cache-hit != 'true'
@@ -77,7 +93,7 @@ runs:
           client/node_modules
           server/node_modules
           functions/node_modules
-        key: e2e-node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json', 'client/package-lock.json', 'server/package-lock.json', 'functions/package-lock.json') }}${{ inputs.cache-key-suffix }}
+        key: e2e-node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json', 'client/package-lock.json', 'server/package-lock.json', 'functions/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.runtime.outputs.suffix }}
 
     - name: Install npm dependencies
       if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -122,15 +138,17 @@ runs:
     # Firefox cache write. A legacy shared cache is still a valid restore source;
     # installation and real Firefox launch are checked even on an exact hit.
     - name: Cache Playwright browser
+      if: inputs.runtime == 'direct'
       id: cache-playwright
       uses: actions/cache@v6
       with:
         path: ~/.cache/ms-playwright
-        key: e2e-playwright-${{ runner.os }}-${{ inputs.browser }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}
+        key: e2e-playwright-${{ runner.os }}-${{ inputs.browser }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.runtime.outputs.suffix }}
         restore-keys: |
-          e2e-playwright-${{ runner.os }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}
+          e2e-playwright-${{ runner.os }}-${{ hashFiles('client/package-lock.json') }}${{ inputs.cache-key-suffix }}${{ steps.runtime.outputs.suffix }}
 
     - name: Install OS packages and Playwright browser
+      if: inputs.runtime == 'direct'
       shell: bash
       env:
         ROOT_DIR: ${{ github.workspace }}
@@ -142,4 +160,17 @@ runs:
           source scripts/common-config.sh
           source scripts/common-functions.sh
           bash scripts/setup-direct-runner-os.sh
+        ) 2>&1 | tee -a job_logs/setup-browser-${{ inputs.browser }}.log
+
+    - name: Verify prebuilt OS and prepare locked browser
+      if: inputs.runtime == 'prebuilt'
+      shell: bash
+      env:
+        E2E_BROWSER: ${{ inputs.browser }}
+      run: |
+        set -euo pipefail
+        mkdir -p job_logs
+        (
+          bash scripts/verify-test-container-os-tools.sh
+          timeout --signal=TERM --kill-after=5s 180s node scripts/ci/verify-e2e-runtime.cjs
         ) 2>&1 | tee -a job_logs/setup-browser-${{ inputs.browser }}.log

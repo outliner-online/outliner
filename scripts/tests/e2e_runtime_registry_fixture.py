@@ -1,0 +1,59 @@
+"""Local OCI Distribution HTTP fixture; actual auth/GET/PUT bytes on loopback.
+
+No production method/command replacement. Not proof of GHCR atomicity/access.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import os
+from pathlib import Path
+import threading
+import urllib.parse
+
+
+def serve(directory):
+    directory = Path(directory)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, body, digest=False):
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            if digest:
+                value = 'sha256:' + hashlib.sha256(body).hexdigest()
+                self.send_header('Docker-Content-Digest', 'sha256:' + '0' * 64 if self.server.bad_digest else value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.startswith('/token?'):
+                if self.headers.get('Authorization') != 'Basic YWN0b3I6dG9rZW4=':
+                    return self.reply(401, b'{}')
+                return self.reply(200, b'{"token":"local-registry-token"}')
+            if self.headers.get('Authorization') != 'Bearer local-registry-token':
+                return self.reply(401, b'{}')
+            if self.server.fault:
+                return self.reply(*self.server.fault)
+            reference = urllib.parse.urlsplit(self.path).path.rsplit('/', 1)[-1]
+            file = directory / reference
+            if not file.exists():
+                return self.reply(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
+            self.reply(200, file.read_bytes(), digest=True)
+
+        def do_PUT(self):
+            if self.headers.get('Authorization') != 'Bearer local-registry-token':
+                return self.reply(401, b'{}')
+            if self.path != '/v2/outliner-online/outliner/manifests/e2e-runtime-good-v1':
+                return self.reply(400, b'{}')
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            pending = directory / 'pending'
+            pending.write_bytes(body)
+            os.replace(pending, directory / 'e2e-runtime-good-v1')
+            self.reply(201, body, digest=True)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.fault = None
+    server.bad_digest = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, 'http://127.0.0.1:' + str(server.server_port)

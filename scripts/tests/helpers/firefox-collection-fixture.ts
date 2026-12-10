@@ -21,6 +21,11 @@ export function createCollectionFixture() {
             fs.copyFileSync(path.join(ROOT, "client", file), path.join(client, file));
         }
     }
+    // Keep the production config's real cross-directory import at its original
+    // relative path, including when mutateProjects renames the copied config.
+    const browserHome = "scripts/ci/firefox-browser-home.cjs";
+    fs.mkdirSync(path.dirname(path.join(root, browserHome)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, browserHome), path.join(root, browserHome));
     const workflow = path.join(root, "ci-test-e2e.yml");
     fs.copyFileSync(path.join(ROOT, ".github/workflows/ci-test-e2e.yml"), workflow);
     const addSpec = (relative: string, titles = ["first probe"]) => {
