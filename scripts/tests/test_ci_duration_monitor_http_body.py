@@ -1,13 +1,15 @@
 """Real truncated HTTP bodies at the monitor's existing REST/CLI boundary."""
 
 import copy
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from scripts import ci_duration_monitor as monitor
@@ -40,6 +42,7 @@ class IncompleteBodyTest(unittest.TestCase):
         self.empty_body = False
         self.received = []
         self.received_paths = []
+        self.on_drop = lambda: None
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -69,6 +72,7 @@ class IncompleteBodyTest(unittest.TestCase):
                     if fixture.drops_remaining > 0:
                         fixture.drops_remaining -= 1
                     fixture.truncated += 1
+                    fixture.on_drop()
                 self.send_response(fixture.drop_status if drop and fixture.drop_status is not None else result.status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(encoded)))
@@ -95,14 +99,25 @@ class IncompleteBodyTest(unittest.TestCase):
         self.server.server_close()
         self.thread.join()
 
-    def run_cli(self, *, publish=True, output='output'):
+    def run_cli(self, *, publish=True, output='output', clock=None):
         args = ['--repository', REPOSITORY, '--config', str(self.config),
                 '--output-dir', str(self.root / output)]
         if publish:
             args.append('--publish')
-        with patch.dict('os.environ', {'GITHUB_TOKEN': 'isolated-fixture-token',
-                                     'GITHUB_STEP_SUMMARY': str(self.root / 'summary.md')}), \
-                patch.object(monitor.time, 'sleep') as sleep, patch.object(monitor, 'logger'):
+        sleep = Mock(side_effect=(lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+                     if clock is not None else None)
+        fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep) if clock is not None else None
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict('os.environ', {
+                'GITHUB_TOKEN': 'isolated-fixture-token',
+                'GITHUB_STEP_SUMMARY': str(self.root / 'summary.md'),
+            }))
+            stack.enter_context(patch.object(monitor, 'logger'))
+            if fake_time is None:
+                stack.enter_context(patch.object(monitor.time, 'sleep', sleep))
+            else:
+                stack.enter_context(patch.object(monitor, 'time', fake_time))
+                stack.enter_context(patch('scripts.ci_duration_github.time', fake_time))
             code = monitor.main(args, client_factory=lambda _token, _repo: self.client, now=NOW)
         return code, sleep.call_args_list
 
@@ -186,6 +201,25 @@ class IncompleteBodyTest(unittest.TestCase):
         self.assertEqual(paths.count('actions/runs/10/attempts/1/jobs?per_page=100&page=1'), 1)
         self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=1'), 1)
         self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=2'), 3)
+        self.assertEqual(self.github.mutations, [])
+        self.assertNotIn(('GET', 'issues'), self.received)
+        self.assertFalse((self.root / 'output/report.json').exists())
+        self.assertFalse((self.root / 'output/summary.md').exists())
+        self.assertFalse((self.root / 'summary.md').exists())
+
+    def test_retry_delay_cannot_extend_required_read_budget(self):
+        clock = [0.0]
+        self.drop_status = 503
+        self.on_drop = lambda: clock.__setitem__(0, 719.5)
+        code, delays = self.run_cli(clock=clock)
+        self.assertEqual(code, 1)
+        self.assertEqual(delays, [])
+        self.assertEqual(clock[0], 719.5)
+        self.assertEqual(
+            [path for method, path in self.received_paths
+             if method == 'GET' and path.startswith(self.drop_route)],
+            ['actions/runs/10/attempts/1/jobs?per_page=100&page=1'],
+        )
         self.assertEqual(self.github.mutations, [])
         self.assertNotIn(('GET', 'issues'), self.received)
         self.assertFalse((self.root / 'output/report.json').exists())
