@@ -4,6 +4,19 @@ import { pathToFileURL } from "node:url";
 const READ_MAX_ATTEMPTS = 3;
 const headers = token => ({ Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` });
 
+function parseUtcTimestamp(value) {
+    const utcParts = typeof value === "string"
+        && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(value);
+    const timestamp = utcParts ? Date.parse(value) : NaN;
+    // The exact-attempt API reports UTC timestamps. Date.parse alone accepts
+    // shortened dates and normalizes impossible calendar days.
+    if (
+        !utcParts || !Number.isFinite(timestamp)
+        || new Date(timestamp).toISOString() !== `${utcParts[1]}.${(utcParts[2] ?? "").padEnd(3, "0")}Z`
+    ) return NaN;
+    return timestamp;
+}
+
 async function readJson(url, options, description, fetchImpl, retry502 = false) {
     for (let read = 1; read <= READ_MAX_ATTEMPTS; read++) {
         let response;
@@ -64,6 +77,9 @@ async function readAttemptJobs(repository, runId, attempt, token, fetchImpl) {
             if (jobIds.has(job.id)) {
                 throw new Error(`Jobs response for attempt ${attempt} contains duplicate job ID ${job.id}`);
             }
+            if (typeof job.name !== "string" || job.name.trim() === "") {
+                throw new Error(`Jobs response for attempt ${attempt} contains an invalid job name`);
+            }
             jobIds.add(job.id);
             jobs.push(job);
         }
@@ -80,11 +96,7 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
         const runUrl = `https://api.github.com/repos/${repository}/actions/runs/${runId}/attempts/${attempt}`;
         const run = await readJson(runUrl, { headers: headers(token) }, `Cannot read workflow attempt ${attempt}`,
             fetchImpl);
-        const rawAttemptStartedAt = run?.run_started_at;
-        if (typeof rawAttemptStartedAt !== "string" || rawAttemptStartedAt.trim() === "") {
-            throw new Error(`Workflow attempt ${attempt} has an invalid start time`);
-        }
-        const attemptStartedAt = new Date(rawAttemptStartedAt).getTime();
+        const attemptStartedAt = parseUtcTimestamp(run?.run_started_at);
         if (!Number.isFinite(attemptStartedAt)) {
             throw new Error(`Workflow attempt ${attempt} has an invalid start time`);
         }
@@ -93,19 +105,11 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
         for (const index of [1, 2]) {
             const name = `e2e-test (new-4-${index})`;
             const jobs = allJobs.filter(job => {
-                if (typeof job.name !== "string" || !(job.name === name || job.name.endsWith(` / ${name}`))) {
+                if (!(job.name === name || job.name.endsWith(` / ${name}`))) {
                     return false;
                 }
-                const rawStartedAt = job.started_at;
-                const utcParts = typeof rawStartedAt === "string"
-                    && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(rawStartedAt);
-                const startedAt = utcParts ? Date.parse(rawStartedAt) : NaN;
-                // The exact-attempt jobs API reports UTC timestamps. Date.parse
-                // alone accepts shortened dates and normalizes impossible days.
-                if (
-                    !utcParts || !Number.isFinite(startedAt)
-                    || new Date(startedAt).toISOString() !== `${utcParts[1]}.${(utcParts[2] ?? "").padEnd(3, "0")}Z`
-                ) {
+                const startedAt = parseUtcTimestamp(job.started_at);
+                if (!Number.isFinite(startedAt)) {
                     throw new Error(`Workflow attempt ${attempt} contains invalid ${name} start time`);
                 }
                 return startedAt >= attemptStartedAt;
