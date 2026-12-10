@@ -260,7 +260,7 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
                 raise ValueError("Run does not belong to the configured workflow")
             for attempt in range(1, latest + 1):
                 attempt_run = run if attempt == latest else _object(_call(client, "GET", f"actions/runs/{run_id}/attempts/{attempt}"))
-                if attempt_run.get("id") != run_id or attempt_run.get("run_attempt") != attempt:
+                if _number(attempt_run.get("id")) != run_id or _number(attempt_run.get("run_attempt")) != attempt:
                     raise ValueError("Attempt response belongs to a different run or attempt")
                 if attempt_run.get("status") != "completed":
                     continue
@@ -278,7 +278,13 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
             for (run_id, attempt, attempt_run), jobs in zip(attempts, job_sets):
                 job_ids: set[int] = set()
                 for job in jobs:
-                    if job.get("run_id") != run_id or job.get("run_attempt") != attempt:
+                    # The exact attempt metadata was validated independently above,
+                    # and these complete pages came only from its attempt-scoped
+                    # route. GitHub may omit the optional row run_attempt; an
+                    # explicit value must still be a matching positive integer.
+                    if _number(job.get("run_id")) != run_id or (
+                        "run_attempt" in job and _number(job["run_attempt"]) != attempt
+                    ):
                         raise ValueError("Job belongs to a different run or attempt")
                     job_id = _number(job.get("id"))
                     if job_id in job_ids:
@@ -288,8 +294,6 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
                     diagnostics.observe(workflow.path, attempt_run, jobs, runs)
                 candidates = []
                 for job in jobs:
-                    if job.get("run_attempt") != attempt:
-                        raise ValueError("Job belongs to a different run attempt")
                     if job.get("status") != "completed" or job.get("conclusion") not in {"success", "failure", "timed_out"}:
                         continue
                     duration = _seconds(job.get("started_at"), job.get("completed_at"))

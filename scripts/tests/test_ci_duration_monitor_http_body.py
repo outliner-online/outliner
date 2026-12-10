@@ -43,6 +43,7 @@ class IncompleteBodyTest(unittest.TestCase):
         self.received = []
         self.received_paths = []
         self.on_drop = lambda: None
+        self.transform_response = lambda route, page, data: data
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -65,7 +66,7 @@ class IncompleteBodyTest(unittest.TestCase):
                 fixture.received_paths.append((self.command, path))
                 # The isolated API commits POSTs before a response can be lost.
                 result = fixture.github.request(self.command, path, json.loads(body) if body else None)
-                encoded = json.dumps(result.data).encode()
+                encoded = json.dumps(fixture.transform_response(route, page, result.data)).encode()
                 drop = (self.command == fixture.drop_method and route == fixture.drop_route
                         and page == fixture.drop_page and fixture.drops_remaining != 0)
                 if drop:
@@ -160,6 +161,124 @@ class IncompleteBodyTest(unittest.TestCase):
         self.assertEqual(len({sample['job_id'] for sample in samples}), 101)
         self.assertEqual([path for _, path, _ in self.github.mutations],
                          ['issues', 'issues/1/comments', 'issues/1/labels'])
+
+    def historical_attempt(self):
+        self.github.runs[0]['run_attempt'] = 2
+        self.github.jobs[(10, 2)] = []
+        self.github.jobs[(10, 1)] = [job(number, 100, name=f'Tests ({number}/101)')
+                                     for number in range(1, 102)]
+        self.github.jobs[(10, 1)][-1] = job(101, 700, name='Tests (101/101)')
+
+    def assert_no_success(self, output):
+        self.assertEqual(self.github.mutations, [])
+        self.assertNotIn(('GET', 'issues'), self.received)
+        for name in ('report.json', 'summary.md'):
+            self.assertFalse((self.root / output / name).exists())
+        self.assertFalse((self.root / 'summary.md').exists())
+
+    def test_recovered_historical_page_without_optional_attempt_matches_complete_read(self):
+        self.historical_attempt()
+        self.drops_remaining = 0
+        control_code, _ = self.run_cli(publish=False, output='control')
+        self.assertEqual(control_code, 0)
+        control = json.loads((self.root / 'control/report.json').read_text())
+        self.assertEqual(self.github.mutations, [])
+        self.received.clear()
+        self.received_paths.clear()
+        self.drops_remaining, self.drop_page = 1, 2
+
+        def omit_attempt(route, page, data):
+            if route == self.drop_route:
+                for row in data['jobs']:
+                    del row['run_attempt']
+            return data
+
+        self.transform_response = omit_attempt
+        code, delays = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual([args.args for args in delays], [(1,)])
+        paths = [path for method, path in self.received_paths if method == 'GET']
+        metadata = 'actions/runs/10/attempts/1'
+        first_page = metadata + '/jobs?per_page=100&page=1'
+        second_page = metadata + '/jobs?per_page=100&page=2'
+        self.assertLess(paths.index(metadata), paths.index(first_page))
+        self.assertEqual(paths.count(metadata), 1)
+        self.assertEqual(paths.count(first_page), 1)
+        self.assertEqual(paths.count(second_page), 2)
+        self.assertEqual(self.truncated, 1)
+        report = json.loads((self.root / 'output/report.json').read_text())
+        for field in ('observations', 'admission', 'admission_summary', 'workflow_totals'):
+            self.assertEqual(report[field], control[field])
+        samples = report['observations'][0]['samples']
+        self.assertEqual(len(samples), 101)
+        self.assertEqual({sample['attempt'] for sample in samples}, {1})
+        self.assertEqual({sample['run_id'] for sample in samples}, {10})
+        self.assertEqual({sample['job_id'] for sample in samples}, set(range(1, 102)))
+        self.assertEqual([path for _, path, _ in self.github.mutations],
+                         ['issues', 'issues/1/comments', 'issues/1/labels'])
+
+    def test_invalid_historical_metadata_with_omitted_row_attempt_fails_closed(self):
+        self.historical_attempt()
+        self.drops_remaining = 0
+        metadata = 'actions/runs/10/attempts/1'
+        for field in ('id', 'run_attempt'):
+            for value in ('missing', None, True, False, 0, -1, '1', 1.0, 99):
+                with self.subTest(field=field, value=value):
+                    def invalid_metadata(route, page, data):
+                        if route == metadata:
+                            if value == 'missing':
+                                data.pop(field)
+                            else:
+                                data[field] = value
+                        elif route.endswith('/jobs'):
+                            for row in data['jobs']:
+                                row.pop('run_attempt', None)
+                        return data
+
+                    self.transform_response = invalid_metadata
+                    self.received.clear()
+                    output = f'invalid-metadata-{field}-{value}'
+                    code, delays = self.run_cli(output=output)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(delays, [])
+                    self.assertNotIn(('GET', metadata + '/jobs'), self.received)
+                    self.assert_no_success(output)
+
+    def test_invalid_recovered_rows_and_incomplete_collection_fail_closed(self):
+        self.historical_attempt()
+        cases = [(field, value) for field in ('id', 'run_id', 'run_attempt')
+                 for value in ('missing', None, True, False, 0, -1, '1', 1.0, 99)]
+        # Omission is valid only for run_attempt; a different positive job ID
+        # is valid unless it duplicates a job from the earlier page.
+        cases.remove(('run_attempt', 'missing'))
+        cases.remove(('id', 99))
+        cases += [('duplicate', None), ('incomplete', None)]
+        for index, (field, value) in enumerate(cases):
+            with self.subTest(field=field, value=value):
+                self.received.clear()
+                self.drops_remaining, self.drop_page = 1, 2
+
+                def invalid_rows(route, page, data):
+                    if route == self.drop_route:
+                        for row in data['jobs']:
+                            row.pop('run_attempt', None)
+                        if page == 2:
+                            if field == 'incomplete':
+                                data['jobs'] = []
+                            elif field == 'duplicate':
+                                data['jobs'][0]['id'] = 100
+                            elif value == 'missing':
+                                data['jobs'][0].pop(field, None)
+                            else:
+                                data['jobs'][0][field] = value
+                    return data
+
+                self.transform_response = invalid_rows
+                output = f'invalid-rows-{index}'
+                code, delays = self.run_cli(output=output)
+                self.assertEqual(code, 1)
+                self.assertEqual([args.args for args in delays], [(1,)])
+                self.assert_no_success(output)
 
     def test_exhausted_get_body_reads_fail_closed_after_prior_eligible_data(self):
         # A complete eligible first run must not be reconciled if the next
