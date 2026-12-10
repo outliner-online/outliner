@@ -92,11 +92,24 @@ export async function collectNew4ShardOutcomes(repository, runId, currentAttempt
         const allJobs = await readAttemptJobs(repository, runId, attempt, token, fetchImpl);
         for (const index of [1, 2]) {
             const name = `e2e-test (new-4-${index})`;
-            const jobs = allJobs.filter(job =>
-                job && typeof job.name === "string"
-                && (job.name === name || job.name.endsWith(` / ${name}`))
-                && new Date(job.started_at).getTime() >= attemptStartedAt
-            );
+            const jobs = allJobs.filter(job => {
+                if (typeof job.name !== "string" || !(job.name === name || job.name.endsWith(` / ${name}`))) {
+                    return false;
+                }
+                const rawStartedAt = job.started_at;
+                const utcParts = typeof rawStartedAt === "string"
+                    && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/.exec(rawStartedAt);
+                const startedAt = utcParts ? Date.parse(rawStartedAt) : NaN;
+                // The exact-attempt jobs API reports UTC timestamps. Date.parse
+                // alone accepts shortened dates and normalizes impossible days.
+                if (
+                    !utcParts || !Number.isFinite(startedAt)
+                    || new Date(startedAt).toISOString() !== `${utcParts[1]}.${(utcParts[2] ?? "").padEnd(3, "0")}Z`
+                ) {
+                    throw new Error(`Workflow attempt ${attempt} contains invalid ${name} start time`);
+                }
+                return startedAt >= attemptStartedAt;
+            });
             if (jobs.length > 1) throw new Error(`Workflow attempt ${attempt} contains duplicate ${name} jobs`);
             if (jobs.length === 1) {
                 const job = jobs[0];
