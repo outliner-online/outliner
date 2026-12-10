@@ -12,7 +12,7 @@ import YAML from "yaml";
  */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const workflowPath = path.join(root, ".github/workflows/ci-test-e2e.yml");
+const workflowPath = path.join(root, ".github/workflows/ci-infrastructure.yml");
 const unavailableControl = path.join(root, "scripts/ci/reject-unavailable-artifact.sh");
 const authenticatedDownload = path.join(root, "scripts/ci/download-run-artifact-by-id.sh");
 
