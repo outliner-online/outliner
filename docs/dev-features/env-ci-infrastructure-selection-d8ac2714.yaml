@@ -1,0 +1,15 @@
+id: ENV-d8ac2714
+title: Independent CI infrastructure regression execution
+title-ja: CI基盤回帰テストの独立実行
+description: >-
+  Application CI always executes its existing native tests, evidence gates and product image builds.
+  Independent infrastructure regressions run for related changes, uncertain diffs, manual and daily runs.
+  The normal debug image build remains mandatory; controlled Docker failures run only with the infrastructure suite.
+category: environment
+status: implemented
+components:
+  - .github/workflows/ci-infrastructure.yml
+  - .github/workflows/ci-pr-guards.yml
+  - scripts/ci/select-ci-infrastructure.mjs
+tests:
+  - scripts/tests/env-ci-infrastructure-selection-d8ac2714.spec.ts
