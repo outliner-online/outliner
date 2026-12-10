@@ -15,7 +15,12 @@ afterEach(async () => {
     for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-const SCRIPTS = ["scripts/ci/github-rest.mjs", "scripts/ci/pr-guards.sh", "scripts/ci/resolve-pr-context.mjs"];
+const SCRIPTS = [
+    "scripts/ci/github-rest.mjs",
+    "scripts/ci/pr-guards.sh",
+    "scripts/ci/resolve-pr-context.mjs",
+    "scripts/ci/select-ci-infrastructure.mjs",
+];
 
 type Shape = "scope" | "revert" | "normal";
 
