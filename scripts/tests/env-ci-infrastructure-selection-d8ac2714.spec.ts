@@ -152,8 +152,33 @@ test("application CI keeps native tests, while infrastructure is gated and has s
         "new-2-complete",
         "new-3-complete",
         "new-4-complete",
+        "resolve-runtime",
         "selection-coverage",
     ]);
+    // Resolving the existing good image is app setup, not an infrastructure
+    // build. Keep both ordinary E2E entrypoints on this read-only download path.
+    const resolver = app.jobs["resolve-runtime"];
+    expect(resolver.permissions).toEqual({ contents: "read", packages: "read" });
+    expect(resolver.outputs).toEqual({
+        image: "${{ steps.runtime.outputs.image }}",
+        resolution: "${{ steps.runtime.outputs.resolution }}",
+    });
+    expect(resolver.steps).toEqual([
+        { uses: "actions/checkout@v7", with: { "persist-credentials": false } },
+        {
+            name: "Resolve authenticated last-known-good digest",
+            id: "runtime",
+            env: { GH_TOKEN: "${{ github.token }}" },
+            run: "python3 scripts/ci/e2e-runtime-registry.py resolve",
+        },
+    ]);
+    expect(resolver.if).toBeUndefined();
+    expect(resolver["continue-on-error"]).toBeUndefined();
+    expect(resolver.container).toBeUndefined();
+    expect(resolver.strategy).toBeUndefined();
+    expect(JSON.stringify(resolver)).not.toMatch(/build-push-action|docker build|apt-get|npm install|\bpromote\b/);
+    expect(app.jobs["e2e-test"].needs).toBe("resolve-runtime");
+    expect(app.jobs["e2e-test"].container.image).toBe("${{ needs.resolve-runtime.outputs.image }}");
     for (const id of [
         "direct-runner-os-regression",
         "direct-runner-os-provisioning-failure",
