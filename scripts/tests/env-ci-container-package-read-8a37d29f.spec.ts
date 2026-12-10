@@ -27,6 +27,17 @@ describe("CI test container least-privilege package access", () => {
         expect(job.container.credentials.password).toBe("${{ secrets.GITHUB_TOKEN }}");
     });
 
+    it("authenticates required E2E digest pulls using only the existing job token", () => {
+        const job = workflow("ci-test-e2e.yml").jobs["e2e-test"];
+        expect(job.permissions).toEqual({ contents: "read", "pull-requests": "write", packages: "read" });
+        const manifest = JSON.parse(fs.readFileSync(path.join(root, ".github/container/e2e-runtime.json"), "utf8"));
+        expect(job.container).toEqual({
+            image: manifest.image,
+            credentials: { username: "${{ github.actor }}", password: "${{ github.token }}" },
+        });
+        expect(job.container.image).toMatch(/^ghcr\.io\/outliner-online\/outliner@sha256:[a-f0-9]{64}$/);
+    });
+
     it("keeps the approved producer namespace and normal caller permission", () => {
         const producer = workflow("build-container.yml");
         expect(producer.env.REGISTRY).toBe("ghcr.io");

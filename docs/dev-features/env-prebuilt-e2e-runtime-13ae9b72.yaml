@@ -1,0 +1,15 @@
+id: ENV-13ae9b72
+title: Separate required E2E OS acquisition into a pinned runtime
+title-ja: 必須E2EのOSパッケージ取得を固定ランタイムに分離する
+description: >-
+  All ordinary Chromium and Firefox E2E shards use a trusted published digest,
+  checkout npm lockfiles and fail-closed locked browser revision and launch checks.
+  OS acquisition remains in the independent container producer and infrastructure tests.
+tests:
+  - scripts/tests/test_prebuilt_e2e_runtime.py
+category: environment
+status: implemented
+components:
+  - .github/workflows/ci-test-e2e.yml
+  - .github/actions/setup-e2e-deps/action.yml
+  - scripts/ci/verify-e2e-runtime.cjs

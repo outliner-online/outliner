@@ -73,24 +73,19 @@ jobs:
           path: job_logs/
           retention-days: 2
 
-  # No serialized prepare job (issue #5169): each shard restores its own
-  # dependency / Playwright / global-tool caches and builds server/dist
-  # locally, instead of waiting on a single upstream job. Real GitHub
-  # Actions A/B measurements (see the PR description for #5169) showed
-  # this wins on total wall-clock in both the common warm-cache case
-  # (~6m38s vs ~10m3s, first Playwright start ~1m15s vs ~3m9s) and a
-  # forced cold-cache case (~9m41s vs ~11m2s), with no shard failures
-  # from the 20-way concurrent cache-miss "stampede". The one real
-  # trade-off: cold-cache aggregate runner-minutes are higher (~98 vs
-  # ~70 job-minutes) because every shard repeats `npm ci` / the
-  # Playwright install independently instead of once; this only bites
-  # on a lockfile change (rare) and wall-clock latency is what matters
-  # for shipping PRs faster, so it's accepted. `actions/cache` restores
-  # are safe to run concurrently across shards: on a cache miss,
-  # whichever shard finishes first just gets to populate the cache for
-  # later runs; there is no shared mutable state between shards.
+      - name: Verify prebuilt runtime acquisition boundary
+        run: python3 -m unittest discover -s scripts/tests -p 'test_prebuilt_e2e_runtime.py' -v
+
+  # OS acquisition belongs to the independently published, reviewed runtime.
+  # App dependencies and server build still come from this checkout per shard.
   e2e-test:
     runs-on: ubuntu-latest
+    container:
+      # Provenance and update procedure: docs/ci-e2e-runtime.md
+      image: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # The test command remains bounded to 20 minutes below. Allow additional
     # time for cold dependency/cache restoration, server build, startup,
     # diagnostics, and artifact retention instead of cancelling the runner
@@ -99,7 +94,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      packages: read
     env:
+      NODE_PATH: ''
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      E2E_RUNTIME_IMAGE: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
       E2E_BROWSER: ${{ startsWith(matrix.project, 'firefox-') && 'firefox' || 'chromium' }}
       E2E_PROJECT: ${{ (startsWith(matrix.project, 'new-2-') && 'new-2') || (startsWith(matrix.project, 'new-4-') && 'new-4') || matrix.project }}
       E2E_EXECUTION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -144,19 +143,21 @@ jobs:
           }, null, 2) + '\n');
           NODE
 
-      - name: Use Python for E2E supervision
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-
-      - name: Install E2E supervision dependencies
+      - name: Prepare image-owned Python supervision
         timeout-minutes: 2
-        run: python3 -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 --version
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/e2e-python"
+          echo "$RUNNER_TEMP/e2e-python/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/e2e-python/bin/python3" -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
 
       - name: Setup E2E dependencies
         id: setup
         uses: ./.github/actions/setup-e2e-deps
         with:
+          runtime: prebuilt
           browser: ${{ env.E2E_BROWSER }}
           cache-key-suffix: ${{ github.event.inputs.cache_bust && format('-{0}', github.event.inputs.cache_bust) || '' }}
 

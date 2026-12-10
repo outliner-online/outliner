@@ -1,0 +1,15 @@
+{
+    "schema": 1,
+    "image": "ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc",
+    "sourceCommit": "39ad4b20d46ed9d5bb3b01d646a296fda7500a70",
+    "buildRun": "48436438901",
+    "buildJob": "148776393405",
+    "platform": "linux",
+    "architecture": "x64",
+    "nodeMajor": 22,
+    "javaMajor": 21,
+    "browserRoot": "/ms-playwright",
+    "browserPlatform": "ubuntu22.04-x64",
+    "osId": "ubuntu",
+    "osVersion": "22.04"
+}
