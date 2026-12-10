@@ -54,11 +54,13 @@ describe("ENV-5997c1a0: complete native new-4 sharding", () => {
         expect(gate.permissions).toEqual({ actions: "read", contents: "read" });
         expect(gate.steps.some((step: { run?: string; }) => step.run?.includes("collect-new4-shard-outcomes.mjs")))
             .toBe(true);
-        const outcomeCollector = fs.readFileSync(
-            path.join(root, "scripts/ci/collect-new4-shard-outcomes.mjs"),
-            "utf8",
-        );
-        expect(outcomeCollector).toContain("new Date(job.started_at).getTime() >= attemptStartedAt");
+        // Provenance is checked by running the collector and real gate, not
+        // by requiring any particular expression in the collector source.
+        const selectionCoverage = workflow.jobs["selection-coverage"].steps
+            .find((entry: { name?: string; }) => entry.name === "Check actual collection and CI coverage").run;
+        expect(selectionCoverage).toContain("env-new4-rerun-provenance-5997c1a0.spec.ts");
+        expect(selectionCoverage).toContain("env-new4-required-check-failure-5997c1a0.spec.ts");
+        expect(selectionCoverage).toContain("env-new4-required-evidence-5997c1a0.spec.ts");
         const upload = job.steps.find((step: { name?: string; }) => step.name === "Upload Logs & Artifacts");
         expect(upload.if).toContain("steps.tests.outputs.startup_verified == 'true'");
         expect(upload.if).toContain("startsWith(matrix.project, 'new-4-')");
