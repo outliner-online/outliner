@@ -456,6 +456,11 @@ jobs:
       actions: write
       contents: read
     steps:
+      # Anchor the observation window before checkout so checkout latency is
+      # charged to the same parent-job wall-clock budget.
+      - name: Establish server debug-image observation deadline
+        run: echo "NEGATIVE_GATE_OBSERVATION_DEADLINE_MS=$(($(date +%s%3N) + 720000))" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v7
 

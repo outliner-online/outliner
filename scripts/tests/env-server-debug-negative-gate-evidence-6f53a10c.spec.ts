@@ -327,7 +327,11 @@ describe("unmasked server debug-image gate evidence", () => {
     });
 
     test("charges delayed API replies to the shared deadline and preserves the last unverified run", async () => {
-        let clock = 0;
+        // The workflow anchored this deadline before a deliberately slow
+        // four-minute checkout. The script must consume only the time left.
+        let clock = 240_000;
+        const deadlineAt = observationBudget.parentTimeoutMilliseconds
+            - observationBudget.requiredReserveMilliseconds;
         let selectedScenario = "";
         let verificationToken = "";
         const deleted: string[] = [];
@@ -335,7 +339,8 @@ describe("unmasked server debug-image gate evidence", () => {
         const github = async (path: string, init?: { method?: string; body?: string; }) => {
             // Every dispatch, discovery, completion, jobs read, response body,
             // and deletion consumes observable wall-clock budget.
-            clock += 100;
+            clock += 21_000;
+            if (clock >= deadlineAt) throw new Error("GitHub API observation deadline exhausted");
             if (path.endsWith("/dispatches")) {
                 const inputs = JSON.parse(init!.body!).inputs;
                 selectedScenario = inputs["debug-verification-scenario"];
@@ -372,7 +377,7 @@ describe("unmasked server debug-image gate evidence", () => {
             parentRunId: "10",
             parentRunAttempt: "1",
             record: (record: unknown) => records.push(record),
-            deadlineAt: 1_500,
+            deadlineAt,
             now: () => clock,
             wait: async (milliseconds: number) => {
                 clock += milliseconds;
@@ -380,7 +385,7 @@ describe("unmasked server debug-image gate evidence", () => {
         })).rejects.toThrow(
             /offline-smoke-failure: observation deadline exhausted: terminal native job evidence is unresolved/,
         );
-        expect(clock).toBeLessThan(4_000);
+        expect(clock).toBeLessThan(observationBudget.parentTimeoutMilliseconds);
         expect(records).toHaveLength(2);
         expect(deleted).toEqual(["build-failure", "native-smoke-failure"]);
     });
@@ -405,7 +410,7 @@ describe("unmasked server debug-image gate evidence", () => {
         let clock = 0;
         let retained = "";
         const deadlineAt = observationBudget.parentTimeoutMilliseconds
-            - observationBudget.requiredReserveMilliseconds - observationBudget.startupAllowanceMilliseconds;
+            - observationBudget.requiredReserveMilliseconds;
         // Local functional fixture: all requests are handled here, without a transport.
         const github = async (path: string, init?: { method?: string; body?: string; }) => {
             events.push(`${init?.method ?? "GET"} ${path}`);
@@ -581,6 +586,7 @@ describe("unmasked server debug-image gate evidence", () => {
                         HEAD_SHA: "abc",
                         PARENT_RUN_ID: "44",
                         PARENT_RUN_ATTEMPT: "1",
+                        NEGATIVE_GATE_OBSERVATION_DEADLINE_MS: String(Date.now() + 60_000),
                         GH_TOKEN: "local-fixture",
                     },
                 });
@@ -633,6 +639,12 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(parentJob).toContain(
             `timeout-minutes: ${observationBudget.parentTimeoutMilliseconds / 60_000}`,
         );
+        const deadlineStep = "name: Establish server debug-image observation deadline";
+        expect(parentJob).toContain(deadlineStep);
+        expect(parentJob!.indexOf(deadlineStep)).toBeLessThan(parentJob!.indexOf("name: Checkout repository"));
+        expect(parentJob).toContain(
+            `+ ${observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds}))`,
+        );
         expect(parentJob).toContain("name: Upload server debug-image negative-gate evidence\n        if: always()");
         expect(parentJob).not.toContain("continue-on-error:");
         const script = readFileSync(new URL("../ci/verify-server-debug-image-negative-gates.mjs", import.meta.url),
@@ -646,8 +658,7 @@ describe("unmasked server debug-image gate evidence", () => {
                 * observationBudget.jobEvidence.intervalMilliseconds;
         expect(
             pollingPerScenario * observationBudget.scenarioCount
-                + observationBudget.requiredReserveMilliseconds
-                + observationBudget.startupAllowanceMilliseconds,
+                + observationBudget.requiredReserveMilliseconds,
         ).toBeLessThanOrEqual(observationBudget.parentTimeoutMilliseconds);
     });
 });

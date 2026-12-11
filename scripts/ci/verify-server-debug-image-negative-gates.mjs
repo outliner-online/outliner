@@ -29,9 +29,6 @@ export const observationBudget = {
     // Time left for final diagnostics, evidence recording/upload, deletion,
     // and cleanup after the enforced observation deadline is exhausted.
     requiredReserveMilliseconds: 3 * 60_000,
-    // The script deadline starts after checkout and job setup, so account for
-    // that parent-job wall time separately instead of resetting the 15 minutes.
-    startupAllowanceMilliseconds: 30_000,
 };
 
 function observationDeadlineError(scenario, detail) {
@@ -274,11 +271,10 @@ async function main() {
         "X-GitHub-Api-Version": "2022-11-28",
     };
     const record = createEvidenceRecorder();
-    // Stop observation with enough parent-job time left to persist/upload
-    // diagnostics and let Actions perform post-job cleanup.
-    const deadlineAt = Date.now() + observationBudget.parentTimeoutMilliseconds
-        - observationBudget.requiredReserveMilliseconds
-        - observationBudget.startupAllowanceMilliseconds;
+    // The workflow establishes this absolute deadline before checkout. Never
+    // reset it here: checkout and every subsequent operation must consume the
+    // same parent-job wall-clock budget.
+    const deadlineAt = requiredPositiveInteger("NEGATIVE_GATE_OBSERVATION_DEADLINE_MS");
 
     const github = async (path, init = {}) => {
         const remaining = deadlineAt - Date.now();
@@ -411,6 +407,13 @@ function required(name) {
     const value = process.env[name];
     if (!value) throw new Error(`Missing ${name}`);
     return value;
+}
+
+function requiredPositiveInteger(name) {
+    const value = required(name);
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number <= 0) throw new Error(`Invalid ${name}`);
+    return number;
 }
 
 function delay(milliseconds) {
