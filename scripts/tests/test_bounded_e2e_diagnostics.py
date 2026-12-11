@@ -1,6 +1,7 @@
 """Heartbeat evidence must remain useful even when the CI console stops reading."""
 from datetime import datetime, timezone
 import json
+import os
 import signal
 import time
 from pathlib import Path
@@ -87,34 +88,56 @@ class SupervisorDiagnosticsTest(unittest.TestCase):
         self.assertEqual(events[-1]['exit_code'], 0)
 
     def test_signal_received_during_report_validation_cannot_pass(self):
-        # A real FIFO controls validation's completion without replacing the
-        # production parser. Supplying its bytes after the signal resumes it.
         report_path = self.root / 'report.json'
-        code = f"import os;os.mkfifo({str(report_path)!r})"
+        validation_started = self.root / 'validation-started'
+        validation_release = self.root / 'validation-release'
+        # Pause only the OS read boundary for this regular report. The shipped
+        # descriptor checks, JSON parser and terminal publication remain real.
+        (self.root / 'sitecustomize.py').write_text(f'''\
+import os
+from pathlib import Path
+import time
+
+original_read = os.read
+
+def controlled_read(descriptor, size):
+    try:
+        target = os.readlink(f"/proc/self/fd/{{descriptor}}")
+    except OSError:
+        target = ""
+    if target == {str(report_path)!r} and not Path({str(validation_started)!r}).exists():
+        Path({str(validation_started)!r}).touch()
+        while not Path({str(validation_release)!r}).exists():
+            time.sleep(.01)
+    return original_read(descriptor, size)
+
+os.read = controlled_read
+''')
+        report = json.dumps({
+            'stats': {'expected': 1, 'flaky': 0, 'skipped': 0, 'unexpected': 0},
+            'suites': [{'specs': [{'tests': [{'status': 'expected', 'results': [{'status': 'passed'}]}]}]}],
+        })
+        code = f"from pathlib import Path;Path({str(report_path)!r}).write_text({report!r})"
+        environment = os.environ.copy()
+        environment['PYTHONPATH'] = str(self.root)
         process = subprocess.Popen(self.command(code, timeout=5), stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
+                                   stderr=subprocess.PIPE, text=True, env=environment)
         try:
             deadline = time.monotonic() + 3
-            while True:
-                try:
-                    status = json.loads((self.root / 'status.json').read_text())
-                except FileNotFoundError:
-                    status = {}
-                if status.get('phase') == 'validating_report':
-                    break
+            while not validation_started.exists():
                 if process.poll() is not None or time.monotonic() >= deadline:
-                    self.fail('The real report validator did not start')
+                    self.fail('The regular-file report validator did not reach its read boundary')
                 time.sleep(.01)
+            status = json.loads((self.root / 'status.json').read_text())
+            self.assertEqual(status['phase'], 'validating_report')
             process.send_signal(signal.SIGINT)
-            report = json.dumps({
-                'stats': {'expected': 1, 'flaky': 0, 'skipped': 0, 'unexpected': 0},
-                'suites': [{'specs': [{'tests': [{'status': 'expected', 'results': [{'status': 'passed'}]}]}]}],
-            })
-            writer = f"from pathlib import Path;Path({str(report_path)!r}).write_text({report!r})"
-            subprocess.run([sys.executable, '-c', writer], check=True, timeout=3)
+            validation_release.touch()
             stdout, stderr = process.communicate(timeout=3)
             self.assertEqual(process.returncode, 130, stdout + stderr)
-            self.assertEqual(self.events()[-1]['status'], 'interrupted')
+            terminal = json.loads((self.root / 'status.json').read_text())
+            self.assertEqual(terminal['status'], 'interrupted')
+            self.assertEqual(terminal['exit_code'], 130)
+            self.assertFalse(any(event.get('status') == 'passed' for event in self.events()))
         finally:
             if process.poll() is None:
                 process.kill()
