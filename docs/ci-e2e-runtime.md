@@ -42,8 +42,8 @@ No image publication, new secret or external setting change is needed to
 bootstrap this change. Anonymous pulls of this GHCR image return 401, as found
 in independent review. Job-level permissions replace inherited permissions:
 the consumer explicitly grants only `contents: read`, existing `pull-requests:
-write`, and `packages: read`. Container credentials use `${{ github.actor }}`
-and `${{ github.token }}`, matching the working pilot's job-token route.
+write`, and `packages: read`. Container credentials use `github.actor`
+and `github.token`, matching the working pilot's job-token route.
 The separate resolver uses only contents/package read permissions. The
 existing `ci.yml` caller already supports this permission and is unchanged.
 Pull/access failure fails the job before steps; there is no tag lookup,
