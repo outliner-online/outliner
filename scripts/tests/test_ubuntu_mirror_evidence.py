@@ -52,9 +52,10 @@ class Evidence(unittest.TestCase):
     def test_native_mirror_file_diagnostic_preserves_archive_attribution(self):
         evidence = (
             'Err:3 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
-            '  Invalid response from proxy: HTTP/1.0 503 Service Unavailable\n'
+            '  Invalid response from proxy: HTTP/1.0 503 alternative deliberately unavailable\n'
             'E: Failed to fetch mirror+file:/tmp/outliner-apt-o79a32a3/mirrors.txt/'
-            'dists/resolute/InRelease  Invalid response from proxy: HTTP/1.0 503 Service Unavailable\n')
+            'dists/resolute/InRelease  Invalid response from proxy: HTTP/1.0 503 '
+            'alternative deliberately unavailable\n')
         self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
         for changed in (
             evidence.replace('outliner-apt-o79a32a3', 'other-private-directory'),
@@ -63,6 +64,9 @@ class Evidence(unittest.TestCase):
         ):
             with self.subTest(changed=changed):
                 self.assertFalse(m.archive_unavailable_evidence('retry-update', 100, changed))
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100,
+            evidence.replace('Invalid response from proxy: HTTP/1.0 503', 'proxy detail 503')))
 
     def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
         base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'

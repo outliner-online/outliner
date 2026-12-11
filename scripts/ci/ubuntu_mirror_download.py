@@ -599,9 +599,13 @@ def archive_unavailable_evidence(stage, code, text):
             and private_mirror_failure.fullmatch(uri) is None
             for uri in failures)):
         return False
-    # Require a definite server-side refusal in native APT output. DNS and
-    # connectivity errors can be runner-local and therefore remain unknown.
-    return re.search(r'(?i)\b(?:502|503)\s+(?:Bad Gateway|Service Unavailable)\b', text) is not None
+    # Require a definite server-side refusal in native APT output. APT retains
+    # an HTTP proxy's arbitrary reason phrase, so the native "Invalid response
+    # from proxy" grammar is authoritative for its 502/503 status code.
+    # DNS and connectivity errors can be runner-local and remain unknown.
+    return re.search(
+        r'(?i)(?:\b502\s+Bad Gateway\b|\b503\s+Service Unavailable\b|'
+        r'Invalid response from proxy: HTTP/1\.[01] 50[23]\b)', text) is not None
 
 
 def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
