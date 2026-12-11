@@ -401,7 +401,10 @@ async function waitForCompletion(github, repository, selected, scenario, { deadl
             `dispatched run ${id} attempt ${run_attempt} is not completed`,
         );
     }
-    throw new Error(`Timed out waiting for dispatched run ${id} attempt ${run_attempt}`);
+    throw new Error(
+        `${scenario}: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
+            + `terminal workflow-run evidence is unresolved: dispatched run ${id} attempt ${run_attempt} is not completed`,
+    );
 }
 
 function required(name) {

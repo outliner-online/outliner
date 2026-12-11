@@ -385,6 +385,106 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(deleted).toEqual(["build-failure", "native-smoke-failure"]);
     });
 
+    test("completion poll cap names the unresolved third run and retains earlier verified evidence", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-completion-cap-"));
+        const filename = join(directory, "evidence.json");
+        const fixtures = ["build-failure", "native-smoke-failure", "offline-smoke-failure"].map((scenario, index) => {
+            const fixture = evidence(scenario);
+            fixture.run.id += index;
+            fixture.run.run_attempt += index;
+            fixture.jobs[0].run_id = fixture.run.id;
+            fixture.jobs[0].run_attempt = fixture.run.run_attempt;
+            return { scenario, ...fixture };
+        });
+        const expected = fixtures.slice(0, 2).map(({ scenario, run, jobs }) =>
+            negativeGateEvidenceRecord(scenario, run, jobs)
+        );
+        const events: string[] = [];
+        let selected = fixtures[0];
+        let verificationToken = "";
+        let clock = 0;
+        let retained = "";
+        const deadlineAt = observationBudget.parentTimeoutMilliseconds
+            - observationBudget.requiredReserveMilliseconds - observationBudget.startupAllowanceMilliseconds;
+        // Local functional fixture: all requests are handled here, without a transport.
+        const github = async (path: string, init?: { method?: string; body?: string; }) => {
+            events.push(`${init?.method ?? "GET"} ${path}`);
+            if (path.endsWith("/dispatches")) {
+                const inputs = JSON.parse(init!.body!).inputs;
+                selected = fixtures.find(({ scenario }) => scenario === inputs["debug-verification-scenario"])!;
+                verificationToken = inputs["verification-token"];
+                return;
+            }
+            const { run, jobs } = selected;
+            if (path.includes("/runs?")) {
+                return {
+                    workflow_runs: [{
+                        ...run,
+                        status: "in_progress",
+                        display_title: `Docker Build gate ${verificationToken}`,
+                        created_at: new Date(clock).toISOString(),
+                    }],
+                };
+            }
+            if (path === `/repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`) {
+                return selected.scenario === "offline-smoke-failure" ? { ...run, status: "in_progress" } : run;
+            }
+            if (path.endsWith("/jobs?per_page=100")) return listing(jobs);
+            if (init?.method === "DELETE") {
+                expect(path).toBe(`/repos/owner/repo/actions/runs/${run.id}`);
+                retained = readFileSync(filename, "utf8");
+                expect(JSON.parse(retained)).toEqual(expected.slice(0, fixtures.indexOf(selected) + 1));
+                return;
+            }
+            throw new Error(`Unexpected request ${path}`);
+        };
+        try {
+            await expect(runNegativeGateScenarios({
+                github,
+                repository: "owner/repo",
+                headRef: "branch",
+                headSha: "abc",
+                parentRunId: "10",
+                parentRunAttempt: "1",
+                record: createEvidenceRecorder(filename),
+                deadlineAt,
+                now: () => clock,
+                wait: async (milliseconds: number) => {
+                    clock += milliseconds;
+                },
+            })).rejects.toEqual(new Error(
+                `offline-smoke-failure: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
+                    + "terminal workflow-run evidence is unresolved: dispatched run 125 attempt 3 is not completed",
+            ));
+            expect(clock).toBe(
+                observationBudget.runCompletion.attempts * observationBudget.runCompletion.intervalMilliseconds,
+            );
+            expect(clock).toBeLessThan(deadlineAt);
+            expect(JSON.parse(readFileSync(filename, "utf8"))).toEqual(expected);
+            expect(readFileSync(filename, "utf8")).toBe(retained);
+            expect(readdirSync(directory)).toEqual(["evidence.json"]);
+            const dispatch = "POST /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/dispatches";
+            const discovery = "GET /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs"
+                + "?event=workflow_dispatch&branch=branch&per_page=20";
+            expect(events).toEqual([
+                ...fixtures.slice(0, 2).flatMap(({ run }) => [
+                    dispatch,
+                    discovery,
+                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`,
+                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
+                    `DELETE /repos/owner/repo/actions/runs/${run.id}`,
+                ]),
+                dispatch,
+                discovery,
+                ...Array(observationBudget.runCompletion.attempts).fill(
+                    "GET /repos/owner/repo/actions/runs/125/attempts/3",
+                ),
+            ]);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
     test("production recorder atomically persists before deletion and retains evidence after later failure", async () => {
         const directory = mkdtempSync(join(tmpdir(), "negative-gate-evidence-"));
         const filename = join(directory, "evidence.json");
