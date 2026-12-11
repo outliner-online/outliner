@@ -589,8 +589,15 @@ def archive_unavailable_evidence(stage, code, text):
         match = re.match(r'^(?:Err:\d+\s+|E: Failed to fetch\s+)(\S+)', line)
         if match:
             failures.append(match.group(1))
-    if not failures or any(not uri.startswith('https://archive.ubuntu.com/ubuntu')
-                           for uri in failures):
+    archive_failure = any(uri.startswith('https://archive.ubuntu.com/ubuntu')
+                          for uri in failures)
+    private_mirror_failure = re.compile(
+        r'^mirror\+file:/tmp/outliner-apt-[a-z0-9_]+/mirrors\.txt/'
+        r'dists/resolute(?:-updates|-backports)?/InRelease$')
+    if (not archive_failure or any(
+            not uri.startswith('https://archive.ubuntu.com/ubuntu')
+            and private_mirror_failure.fullmatch(uri) is None
+            for uri in failures)):
         return False
     # Require a definite server-side refusal in native APT output. DNS and
     # connectivity errors can be runner-local and therefore remain unknown.
