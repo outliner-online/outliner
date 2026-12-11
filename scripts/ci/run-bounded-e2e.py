@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import tempfile
 import sys
@@ -38,10 +39,30 @@ def descendants():
     return [row for pid, row in rows.items() if pid in selected and pid != os.getpid()]
 
 
+def completed_json_file(path, started_ns):
+    """Read one completed regular-file snapshot without blocking on special files."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError('Playwright report is not a completed regular file')
+        if metadata.st_mtime_ns < started_ns:
+            raise ValueError('Playwright report predates the command')
+        chunks = []
+        while True:
+            chunk = os.read(descriptor, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(descriptor)
+    return json.loads(b''.join(chunks))
+
+
 def execution_counts(path, started_ns):
-    if Path(path).stat().st_mtime_ns < started_ns:
-        raise ValueError('Playwright report predates the command')
-    report = json.loads(Path(path).read_text())
+    report = completed_json_file(path, started_ns)
+    if not isinstance(report, dict):
+        raise ValueError('Playwright report must be a JSON object')
     tests = []
 
     def collect(suite):
