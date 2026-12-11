@@ -42,6 +42,27 @@ class Evidence(unittest.TestCase):
         self.assertFalse(m.retry_evidence(100,'Get:1 mirror+file:/etc/apt/apt-mirrors.txt resolute/main package\n'+FAILED)[0])
     def test_bad_signature_cannot_retry(self):self.assertFalse(m.retry_evidence(100,'NO_PUBKEY\n'+FAILED)[0])
 
+    def test_fallback_service_unavailable_confirms_archive_unavailability(self):
+        evidence = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                    '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+                    'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease '
+                    '503  Service Unavailable\n')
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
+    def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
+        base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                '  503  Service Unavailable [IP: 127.0.0.1 443]\n')
+        for stage, code, evidence in (
+            ('update', 100, base),
+            ('retry-update', 124, base),
+            ('retry-update', 100, base.replace('503  Service Unavailable', '403  Forbidden')),
+            ('retry-update', 100, base.replace('archive.ubuntu.com', 'security.ubuntu.com')),
+            ('download-retry', 100, base + 'Connection timed out\n'),
+            ('download-retry', 100, base + 'NO_PUBKEY fixture\n'),
+        ):
+            with self.subTest(stage=stage, code=code, evidence=evidence):
+                self.assertFalse(m.archive_unavailable_evidence(stage, code, evidence))
+
 class ActualWiring(unittest.TestCase):
     def main_fixture(self,download,code):
         with tempfile.TemporaryDirectory() as d:

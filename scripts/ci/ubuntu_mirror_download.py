@@ -568,6 +568,35 @@ def retry_evidence(code, text):
     return True, 'target-pool-native-fetch-failure'
 
 
+def archive_unavailable_evidence(stage, code, text):
+    """Confirm that the configured archive fallback explicitly refused service.
+
+    This is deliberately narrower than retry eligibility. A timeout, an APT
+    contract/security error, or an error from another source remains an
+    ordinary acquisition failure because none proves archive unavailability.
+    """
+    if stage not in ('retry-update', 'download-retry') or code != 100:
+        return False
+    if re.search(
+            r'(?i)(timed out|timeout|NO_PUBKEY|not signed|invalid signature|'
+            r'signatures could not be verified|hash sum mismatch|unexpected size|'
+            r'malformed entry|unmet dependencies|release file.*(?:expired|not valid yet)|'
+            r'does not have a release file|401\s+Unauthorized|403\s+Forbidden|'
+            r'could not get lock|unable to acquire .*lock|dpkg was interrupted)', text):
+        return False
+    failures = []
+    for line in text.splitlines():
+        match = re.match(r'^(?:Err:\d+\s+|E: Failed to fetch\s+)(\S+)', line)
+        if match:
+            failures.append(match.group(1))
+    if not failures or any(not uri.startswith('https://archive.ubuntu.com/ubuntu')
+                           for uri in failures):
+        return False
+    # Require a definite server-side refusal in native APT output. DNS and
+    # connectivity errors can be runner-local and therefore remain unknown.
+    return re.search(r'(?i)\b(?:502|503)\s+(?:Bad Gateway|Service Unavailable)\b', text) is not None
+
+
 def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
     # run is the bounded root supervisor. No phase-specific short deadline for dpkg.
     status = run(stage_prefix + 'update', ['apt-get', *options, 'update'], remaining())
@@ -678,6 +707,18 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             return [*apt_options(), *copy_sources(
                 etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
         result = pipeline(run, transaction, initial_options, packages, remaining, retry)
+        if result:
+            for fallback_stage in ('retry-update', 'download-retry'):
+                evidence = stage_logs.get(fallback_stage)
+                if (evidence and evidence['complete']
+                        and archive_unavailable_evidence(
+                            fallback_stage, evidence['code'],
+                            evidence['path'].read_text(errors='replace'))):
+                    print('APT-MIRROR runner-setup archive-unavailable stage=' +
+                          fallback_stage +
+                          ' evidence=primary-transport-and-fallback-service-unavailable',
+                          flush=True)
+                    break
         update_evidence = stage_logs.get('update')
         if (result and microsoft_independence_candidate and update_evidence
                 and update_evidence['complete'] and microsoft_403_only(

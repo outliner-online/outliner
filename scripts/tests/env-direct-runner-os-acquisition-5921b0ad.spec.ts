@@ -223,6 +223,7 @@ scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before 
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
         expect(log).toContain("OBSERVED_UNSAFE_REJECTED");
+        expect(log).not.toContain("runner-setup archive-unavailable");
         expect(log).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
         expect(log).not.toContain("Direct-runner stage: ready");
     }, 660000);
@@ -235,6 +236,8 @@ scenarioTest("observed-total-failure-no-legacy")(
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
+        expect(log).toContain("runner-setup archive-unavailable stage=retry-update");
+        expect(log.match(/Direct-runner stage: apt-install/g) ?? []).toHaveLength(0);
         expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
     },
     660000,
@@ -288,6 +291,7 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     expect(negativeLog).toContain("Setting up lsof");
     expect(negativeLog.match(/Required OS package is not installed: lsof/g)?.length).toBeGreaterThanOrEqual(2);
     expect(negativeLog).toContain("Direct-runner setup outcome: stage=verify-required-packages");
+    expect(negativeLog).not.toContain("runner-setup archive-unavailable");
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 

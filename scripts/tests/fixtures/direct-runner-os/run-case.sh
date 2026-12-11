@@ -322,6 +322,8 @@ NODE
     case "$status" in 100|124) ;; *) exit 64 ;; esac
     grep -q 'APT-MIRROR retry-evidence=' /tmp/total-failure-setup.log
     grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/total-failure-setup.log
+    grep -q 'APT-MIRROR runner-setup archive-unavailable stage=retry-update' /tmp/total-failure-setup.log
+    ! grep -q 'Direct-runner stage: apt-install' /tmp/total-failure-setup.log
     ! grep -q 'APT-MIRROR stage=install-no-download exit=0' /tmp/total-failure-setup.log
     ! grep -q 'Direct-runner stage: playwright-install-deps' /tmp/total-failure-setup.log
     ! grep -q 'Direct-runner stage: ready' /tmp/total-failure-setup.log
@@ -421,7 +423,13 @@ PY
 DPkg::Post-Invoke { "dpkg --remove --force-depends lsof >/dev/null 2>&1 || true"; };
 EOF
     echo MISSING_DEPENDENCY_CONTROL
-    bash /fixture/scripts/setup-direct-runner-os.sh
+    status=0
+    bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/missing-dependency-setup.log || status=$?
+    test "$status" = 1
+    grep -q 'Required OS package is not installed: lsof' /tmp/missing-dependency-setup.log
+    ! grep -q 'runner-setup archive-unavailable' /tmp/missing-dependency-setup.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/missing-dependency-setup.log
+    exit "$status"
     ;;
   *) exit 64 ;;
 esac

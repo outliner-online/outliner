@@ -41,6 +41,15 @@ checks or Playwright dependency installation. Strict Chromium setup uses the
 locked local CLI and cannot fall back to a different preinstalled revision.
 No service/test readiness is reached after a failed setup step.
 
+For the supported ranked Ubuntu mirror profile, the downloader distinguishes a
+confirmed archive outage from an unknown acquisition failure. It reports
+`runner-setup archive-unavailable` with the failing fallback stage only after
+the primary package transfer has produced eligible transport evidence and the
+configured authenticated fallback has explicitly returned a 502/503 service
+response. Timeouts, DNS/connectivity errors, authentication or signature
+failures, package/configuration errors, and errors from another source retain
+their native context and do not receive the archive-unavailable classification.
+
 ## Independent regression
 
 The fast offline deadline regressions for #5971 run through copied production
