@@ -251,6 +251,15 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
         expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
         expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=overlap package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=stale-catalog package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=unrelated-source package=lsof-missing source=observed catalog=prepared",
+        );
         expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");

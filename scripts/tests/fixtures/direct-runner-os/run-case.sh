@@ -205,12 +205,53 @@ PY
   printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
 }
 
+prepare_microsoft_phase() {
+  local phase=$1
+  local supplies_required=$2
+  local stale_catalog=$3
+
+  # Every invocation of the production setup must begin from its own checked
+  # package and source state.  In particular, do not let a preceding control's
+  # failed (or unexpectedly successful) transaction decide the next result.
+  dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
+  if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+    echo "$phase: required package lsof was not removed" >&2
+    exit 1
+  fi
+  rm -f /var/lib/apt/lists/*packages.microsoft.com* /var/cache/apt/archives/lsof_*.deb
+  write_observed_layout
+  write_microsoft_catalog "$supplies_required" "$stale_catalog"
+  : > /tmp/microsoft-source.log
+
+  grep -Fxq \
+    'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' \
+    /etc/apt/sources.list.d/microsoft-prod.list || {
+      echo "$phase: Microsoft source prerequisite is missing" >&2; exit 1;
+    }
+  grep -q '^URIs: mirror+file:/etc/apt/apt-mirrors.txt$' /etc/apt/sources.list.d/ubuntu.sources || {
+    echo "$phase: observed Ubuntu source prerequisite is missing" >&2; exit 1;
+  }
+  test -s /tmp/microsoft-repo/Release -a -s /tmp/microsoft-repo/Release.gpg || {
+    echo "$phase: Microsoft catalog prerequisite is missing" >&2; exit 1;
+  }
+  if [ "$stale_catalog" = 1 ]; then
+    grep -q '^Date: Sat, 01 Jan 2000 00:00:00 +0000$' /tmp/microsoft-repo/Release || {
+      echo "$phase: stale catalog prerequisite is missing" >&2; exit 1;
+    }
+  elif grep -q '^Date: Sat, 01 Jan 2000 00:00:00 +0000$' /tmp/microsoft-repo/Release; then
+    echo "$phase: catalog unexpectedly contains stale evidence" >&2
+    exit 1
+  fi
+  echo "MICROSOFT_PHASE_PREREQUISITES phase=$phase package=lsof-missing source=observed catalog=prepared"
+}
+
 case "$1" in
   microsoft-unrelated-403)
     warm_observed_control
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
-    start_microsoft_refusal 3
+    start_microsoft_refusal
+    prepare_microsoft_phase overlap 3 0
     cat /tmp/microsoft-provider-preconditions
     grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
     provider=$(sed -n 's/^INSTALLED_SELECTED_PROVIDER //p' /tmp/microsoft-provider-preconditions)
@@ -222,19 +263,20 @@ case "$1" in
     # Certificate-store maintenance is intentionally completed before the
     # observed runner layout is installed. This keeps the fixture's effective
     # APT source contract deterministic across base-image hook changes.
-    write_observed_layout
     test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
     grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
+    # The curl prerequisite probe is not evidence for the setup invocation.
+    : > /tmp/microsoft-source.log
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
     test "$status" -ne 0
+    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
     grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
     ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
     echo MICROSOFT_UNPROVEN_403_REJECTED
 
-    write_microsoft_catalog 0 1
-    : > /tmp/microsoft-source.log
+    prepare_microsoft_phase stale-catalog 0 1
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
     test "$status" -ne 0
@@ -244,8 +286,7 @@ case "$1" in
     ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log
     echo MICROSOFT_STALE_403_REJECTED
 
-    write_microsoft_catalog
-    : > /tmp/microsoft-source.log
+    prepare_microsoft_phase unrelated-source 0 0
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
     grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
