@@ -1,0 +1,95 @@
+name: Build daily E2E OS runtime
+
+on:
+  schedule:
+    - cron: '17 18 * * *'
+
+# Only the default-branch scheduled producer can write this dedicated pointer.
+concurrency:
+  group: e2e-runtime-good-v1
+  cancel-in-progress: false
+permissions:
+  contents: read
+
+jobs:
+  publish-verified-runtime:
+    if: github.event_name == 'schedule' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Prepare small trusted build context and verification SDK
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=$(node -p "require('./client/package-lock.json').packages['node_modules/playwright'].version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/e2e-runtime-context" "$RUNNER_TEMP/e2e-runtime-evidence"
+          cp .github/container/Dockerfile.e2e-runtime "$RUNNER_TEMP/e2e-runtime-context/Dockerfile"
+          cp scripts/install-test-container-os-packages.sh "$RUNNER_TEMP/e2e-runtime-context/install-os.sh"
+          cp scripts/verify-test-container-os-tools.sh "$RUNNER_TEMP/e2e-runtime-context/verify-os.sh"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --prefix "$RUNNER_TEMP/e2e-runtime-sdk" \
+            --ignore-scripts --no-audit --no-fund --package-lock=false "playwright@$version"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Build and publish isolated candidate only
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/e2e-runtime-context
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          no-cache: true
+          outputs: type=image,push=true,oci-mediatypes=true
+          build-args: PLAYWRIGHT_VERSION=${{ steps.source.outputs.version }}
+          tags: ghcr.io/outliner-online/outliner:e2e-runtime-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/outliner-online/outliner
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.outliner.runtime.workflow=outliner-online/outliner/.github/workflows/e2e-runtime.yml@refs/heads/main
+            io.outliner.runtime.ref=refs/heads/main
+            io.outliner.runtime.contract=1
+            io.outliner.runtime.run=${{ github.run_id }}
+            io.outliner.runtime.playwright=${{ steps.source.outputs.version }}
+      - name: Validate exact candidate OS and both actual browser engines offline
+        shell: bash
+        env:
+          CANDIDATE_DIGEST: ${{ steps.build.outputs.digest }}
+          PLAYWRIGHT_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="ghcr.io/outliner-online/outliner@$CANDIDATE_DIGEST"
+          docker pull "$image"
+          timeout --signal=TERM --kill-after=5s 180s docker run --rm --network none \
+            -e E2E_CANDIDATE_IMAGE="$image" -e GITHUB_SHA -e GITHUB_RUN_ID -e PLAYWRIGHT_VERSION \
+            -v "$RUNNER_TEMP/e2e-runtime-sdk:/probe:ro" \
+            -v "$GITHUB_WORKSPACE/scripts/ci/probe-e2e-runtime.cjs:/probe-runtime.cjs:ro" \
+            -v "$RUNNER_TEMP/e2e-runtime-evidence:/evidence" \
+            "$image" bash -euc '/usr/local/bin/verify-e2e-os; node /probe-runtime.cjs'
+      # Final success step: no pointer write is reachable on failed/cancelled setup,
+      # build, push or either engine probe. The PUT contains only the verified digest.
+      - name: Atomically promote verified last-known-good runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: >-
+          python3 scripts/ci/e2e-runtime-registry.py promote
+          --digest "$CANDIDATE_DIGEST"
+          --proof "$RUNNER_TEMP/e2e-runtime-evidence/proof.json"

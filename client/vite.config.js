@@ -10,7 +10,14 @@ export default defineConfig({
     // re-optimizes shared chunks and reloads every open test page.
     optimizeDeps: { include: ["dompurify", "mermaid"] },
     plugins: [
-        paraglideVitePlugin({ project: "./project.inlang", outdir: "./src/paraglide./src/lib/paraglide" }),
+        paraglideVitePlugin({
+            project: "./project.inlang",
+            outdir: "./src/paraglide./src/lib/paraglide",
+            // Paraglide 3.5 defaults to locale modules for serve and virtual
+            // modules for build. Unit tests invoke both against this directory;
+            // keep their generated coverage inventory independent of test order.
+            outputStructure: process.env.NODE_ENV === "test" ? "virtual-modules" : undefined,
+        }),
         tailwindcss(),
         sveltekit(sveltekitOptions),
     ],
