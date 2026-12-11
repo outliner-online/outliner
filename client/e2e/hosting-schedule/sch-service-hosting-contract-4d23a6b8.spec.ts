@@ -92,6 +92,7 @@ test("real service crosses all five Hosting routes and preserves read-only state
 
 for (const variant of ["invalid", "html", "unavailable"] as const) {
     test(`${variant} cannot pass any service operation`, async ({ page }) => {
+        const hostingOrigin = new URL(page.url()).origin;
         await scheduleCollection(pageId).doc("retained").set({
             ...payload,
             executedAt: null,
@@ -107,7 +108,7 @@ for (const variant of ["invalid", "html", "unavailable"] as const) {
             } else {
                 // Real Hosting bytes/errors, never a fulfilled success response.
                 await route.continue({
-                    url: `http://127.0.0.1:57100/${variant === "html" ? "index.html" : "api/unavailable"}`,
+                    url: `${hostingOrigin}/${variant === "html" ? "index.html" : "api/unavailable"}`,
                     method: variant === "html" ? "GET" : "POST",
                     postData: undefined,
                 });
@@ -117,7 +118,7 @@ for (const variant of ["invalid", "html", "unavailable"] as const) {
             const response = variant === "unavailable"
                 ? undefined
                 : page.waitForResponse(res =>
-                    res.request().resourceType() === "fetch" && new URL(res.url()).origin === "http://127.0.0.1:57100"
+                    res.request().resourceType() === "fetch" && new URL(res.url()).origin === hostingOrigin
                 );
             const failed = await page.evaluate(async ({ pageId, payload, operation }) => {
                 const service = (globalThis as unknown as { scheduleContract: Fixture; }).scheduleContract;
