@@ -48,5 +48,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git rev-parse HEAD
+          printf 'Contract commit: %s\n' "$GITHUB_SHA"
           bash scripts/run-schedule-page-hosting-contract.sh bash scripts/test-schedule-page-hosting.sh

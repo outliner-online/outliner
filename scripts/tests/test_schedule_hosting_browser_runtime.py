@@ -38,6 +38,8 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         self.assertNotIn("--with-deps", workflow)
         self.assertNotIn("install-deps", workflow)
         self.assertIn("scripts/run-schedule-page-hosting-contract.sh", workflow)
+        self.assertIn('"$GITHUB_SHA"', workflow)
+        self.assertNotIn("git rev-parse", workflow)
 
 
 if __name__ == "__main__":
