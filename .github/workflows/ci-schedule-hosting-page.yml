@@ -49,4 +49,5 @@ jobs:
         run: |
           set -euo pipefail
           printf 'Contract commit: %s\n' "$GITHUB_SHA"
-          bash scripts/run-schedule-page-hosting-contract.sh bash scripts/test-schedule-page-hosting.sh
+          SCHEDULE_HOSTING_REAL_CONTRACT=1 python3 -m unittest \
+            scripts.tests.test_schedule_hosting_browser_runtime.ScheduleHostingBrowserRuntime.test_verified_executable_reaches_clean_contract -v

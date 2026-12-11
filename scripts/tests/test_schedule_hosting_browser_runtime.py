@@ -1,6 +1,7 @@
 """Regression coverage for the standalone Schedule Hosting browser boundary."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -55,11 +56,44 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             self.assertIn("could not launch headlessly", result.stderr)
             self.assertNotIn("locked Playwright Chromium is missing", result.stderr)
 
+    @unittest.skipUnless(os.environ.get("SCHEDULE_HOSTING_REAL_CONTRACT") == "1",
+                         "runs only in the standalone Hosting contract job")
+    def test_verified_executable_reaches_clean_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            browser_root = Path(directory) / "browser-root"
+            launches = Path(directory) / "browser-launches"
+            source_env = os.environ.copy()
+            source_executable = subprocess.check_output([
+                "node", "-e",
+                "process.stdout.write(require('./client/node_modules/playwright').chromium.executablePath())",
+            ], cwd=ROOT, env=source_env, text=True)
+            contract_env = source_env.copy()
+            contract_env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
+            verified_executable = Path(subprocess.check_output([
+                "node", "-e",
+                "process.stdout.write(require('./client/node_modules/playwright').chromium.executablePath())",
+            ], cwd=ROOT, env=contract_env, text=True))
+            verified_executable.parent.mkdir(parents=True)
+            verified_executable.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' \"$0\" >> {shlex.quote(str(launches))}\n"
+                f"exec {shlex.quote(source_executable)} \"$@\"\n",
+            )
+            verified_executable.chmod(0o755)
+
+            result = subprocess.run([
+                "bash", str(WRAPPER), "bash", str(ROOT / "scripts/test-schedule-page-hosting.sh"),
+            ], cwd=ROOT, env=contract_env, text=True)
+            self.assertEqual(result.returncode, 0)
+            observed = launches.read_text().splitlines()
+            self.assertGreaterEqual(len(observed), 2, "expected preparation and contract browser launches")
+            self.assertEqual(set(observed), {str(verified_executable)})
+
     def test_workflow_never_installs_ubuntu_browser_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
         self.assertNotIn("--with-deps", workflow)
         self.assertNotIn("install-deps", workflow)
-        self.assertIn("scripts/run-schedule-page-hosting-contract.sh", workflow)
+        self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)
 
