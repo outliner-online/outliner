@@ -5,7 +5,6 @@ import shlex
 import subprocess
 import tempfile
 import unittest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "scripts/run-schedule-page-hosting-contract.sh"
@@ -13,10 +12,12 @@ WRAPPER = ROOT / "scripts/run-schedule-page-hosting-contract.sh"
 
 class ScheduleHostingBrowserRuntime(unittest.TestCase):
     def browser_setup_script(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text())
-        steps = workflow["jobs"]["schedule-hosting-page"]["steps"]
-        return next(step["run"] for step in steps
-                    if step.get("name") == "Install locked dependencies and emulator tools")
+        workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
+        step = workflow.split("      - name: Install locked dependencies and emulator tools\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        run = step.split("        run: |\n", 1)[1]
+        return "\n".join(line[10:] if line.startswith("          ") else line
+                         for line in run.splitlines())
 
     def run_dependency_failure_scenario(self, setup_script, directory):
         directory = Path(directory)
