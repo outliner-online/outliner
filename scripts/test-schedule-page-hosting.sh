@@ -39,6 +39,7 @@ mkdir -p "$fixture/home"
 env -i HOME="$fixture/home" PATH="$PATH" CI=true SENTRY_DSN= \
   FIREBASE_CLI_DISABLE_UPDATE_CHECK=true XDG_CACHE_HOME="$fixture/cache" PWTEST_CACHE_DIR="$fixture/playwright-cache" \
   PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+  PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:-}" \
   FIREBASE_EMULATORS_PATH="${FIREBASE_EMULATORS_PATH:-$HOME/.cache/firebase/emulators}" \
   node scripts/firebase-cli-npm.cjs emulators:exec --project demo-schedule-contract \
   --config "$fixture/firebase.json" --only auth,firestore,functions,hosting \

@@ -7,11 +7,19 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   schedule-hosting-page:
     runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     timeout-minutes: 15
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -30,10 +38,15 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/firebase-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
           echo "$RUNNER_TEMP/firebase-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          client/node_modules/.bin/playwright install --with-deps chromium
+          # The reviewed runtime image owns Ubuntu dependencies. This only
+          # acquires the revision locked by this checkout; it never runs apt.
+          client/node_modules/.bin/playwright install chromium
+      - name: Verify browser preparation and failure propagation
+        shell: bash
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v
       - name: Verify real private Hosting and Functions boundary
         shell: bash
         run: |
           set -euo pipefail
           git rev-parse HEAD
-          bash scripts/test-schedule-page-hosting.sh
+          bash scripts/run-schedule-page-hosting-contract.sh bash scripts/test-schedule-page-hosting.sh

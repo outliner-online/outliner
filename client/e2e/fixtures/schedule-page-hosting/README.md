@@ -18,3 +18,33 @@ is seeded only for the legacy visual spec. No token value is exported by fixture
 The dedicated Schedule Hosting workflow executes this private fixture in CI;
 normal application shards retain their existing fixture configuration. This is
 nonproduction evidence, not Google popup or deployed authenticated API proof.
+
+## Browser runtime
+
+CI runs inside the reviewed, digest-pinned E2E runtime image, which supplies
+Chromium's Ubuntu libraries independently of this job. The job downloads only
+the Chromium revision locked by `client/package-lock.json` into
+`PLAYWRIGHT_BROWSERS_PATH`; it does not run Playwright's `install-deps` or
+`--with-deps` package installation.
+
+Before any emulator or contract command starts,
+`scripts/run-schedule-page-hosting-contract.sh` asks the locked Playwright SDK
+for the exact executable, verifies that it belongs to `PLAYWRIGHT_BROWSERS_PATH`,
+and launches it headlessly. The verified path is forwarded through the
+contract's clean `env -i` boundary as `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` and
+is used by the dedicated Playwright configuration.
+
+For local execution, install the locked dependencies and browser first:
+
+```bash
+npm ci --prefix client
+PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" client/node_modules/.bin/playwright install chromium
+PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" bash scripts/run-schedule-page-hosting-contract.sh \
+  bash scripts/test-schedule-page-hosting.sh
+```
+
+If preparation fails, use the diagnostic's expected executable and root to
+check that the locked revision is present. A launch failure usually means the
+selected host lacks Chromium shared libraries; use the project's prebuilt E2E
+runtime (CI) or install Playwright's documented host prerequisites once (local)
+instead of ignoring the probe or running the contract with another browser.
