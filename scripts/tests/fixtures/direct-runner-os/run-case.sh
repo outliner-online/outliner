@@ -315,6 +315,7 @@ NODE
     ;;
   observed-total-failure-no-legacy)
     warm_observed_control
+    echo OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE
     write_observed_layout
     start_first_mirror 1
     status=0

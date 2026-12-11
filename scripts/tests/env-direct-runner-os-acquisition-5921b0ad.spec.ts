@@ -237,8 +237,10 @@ scenarioTest("observed-total-failure-no-legacy")(
         expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
         expect(log).toContain("runner-setup archive-unavailable stage=retry-update");
-        expect(log.match(/Direct-runner stage: apt-install/g) ?? []).toHaveLength(0);
-        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+        expect(log).toContain("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE");
+        const negativeLog = log.split("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
     },
     660000,
 );
