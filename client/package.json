@@ -55,8 +55,8 @@
     },
     "dependencies": {
         "@electric-sql/pglite": "^0.6.2",
-        "@hocuspocus/provider": "^4.9.0",
-        "@sentry/sveltekit": "^11.23.0",
+        "@hocuspocus/provider": "^4.10.0",
+        "@sentry/sveltekit": "^11.24.0",
         "@sinclair/typebox": "^0.34.52",
         "diff-match-patch": "^1.0.5",
         "dompurify": "^3.5.1",
