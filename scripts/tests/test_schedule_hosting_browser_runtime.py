@@ -33,6 +33,28 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             self.assertIn("Schedule Hosting browser preparation failed", result.stderr)
             self.assertIn("locked Playwright Chromium is missing", result.stderr)
 
+    def test_unlaunchable_runtime_fails_before_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "contract-ran"
+            browser_root = Path(directory) / "browser-root"
+            env = os.environ.copy()
+            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
+            executable = Path(subprocess.check_output([
+                "node", "-e",
+                "process.stdout.write(require('./client/node_modules/playwright').chromium.executablePath())",
+            ], cwd=ROOT, env=env, text=True))
+            executable.parent.mkdir(parents=True)
+            executable.write_text("#!/bin/sh\nexit 42\n")
+            executable.chmod(0o755)
+
+            result = subprocess.run(["bash", str(WRAPPER), "sh", "-c", f"touch '{marker}'"],
+                                    cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(marker.exists())
+            self.assertIn("Schedule Hosting browser preparation failed", result.stderr)
+            self.assertIn("could not launch headlessly", result.stderr)
+            self.assertNotIn("locked Playwright Chromium is missing", result.stderr)
+
     def test_workflow_never_installs_ubuntu_browser_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
         self.assertNotIn("--with-deps", workflow)
