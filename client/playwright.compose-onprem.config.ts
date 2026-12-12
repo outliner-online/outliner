@@ -8,5 +8,10 @@ export default defineConfig({
     retries: 0,
     timeout: 180_000,
     expect: { timeout: 30_000 },
-    use: { ...devices["Desktop Chrome"], headless: true, trace: "retain-on-failure" },
+    use: {
+        ...devices["Desktop Chrome"],
+        headless: true,
+        launchOptions: { executablePath: process.env.COMPOSE_CHROMIUM_EXECUTABLE },
+        trace: "retain-on-failure",
+    },
 });

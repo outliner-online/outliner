@@ -48,14 +48,26 @@ jobs:
       - run: npm ci
         id: client_npm
         working-directory: client
-      - run: npx playwright install --with-deps chromium
+      - name: Install and verify the locked Compose Chromium
         id: browser_dependencies
-        working-directory: client
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/onprem-compose-chromium
+        run: |
+          set -euo pipefail
+          node scripts/ci/compose-browser.cjs
+          node --test scripts/tests/env-compose-ci-browser-e192bb04.test.cjs
       - name: Run isolated production Compose browser and recovery test
         id: suite
         env:
           COMPOSE_CI_PROGRESS: ${{ runner.temp }}/onprem-compose-status/progress.json
-        run: scripts/test-onprem-compose.sh
+          COMPOSE_CHROMIUM_EXECUTABLE: ${{ steps.browser_dependencies.outputs.chromium }}
+          DEBUG: pw:browser
+        run: |
+          if [[ ! -x "$COMPOSE_CHROMIUM_EXECUTABLE" ]]; then
+            echo "::error::The verified Compose Chromium executable is unavailable"
+            exit 1
+          fi
+          scripts/test-onprem-compose.sh
       - name: Write versioned Compose status
         id: status
         if: always()
@@ -143,7 +155,7 @@ jobs:
           }
           (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
           # A successful shell entry without complete suite evidence must not become canned success.
-          if outcomes["suite"] == "success" and outcome != "success":
+          if (outcomes["suite"] == "success" and outcome != "success") or (preceding and outcomes["suite"] == "skipped"):
               raise SystemExit(1)
           PY_STATUS
       - name: Publish structured Compose status
