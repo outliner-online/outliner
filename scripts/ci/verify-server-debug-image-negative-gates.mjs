@@ -24,7 +24,7 @@ export const observationBudget = {
     parentTimeoutMilliseconds: 15 * 60_000,
     scenarioCount: scenarios.length,
     runDiscovery: { attempts: 15, intervalMilliseconds: 2_000 },
-    runCompletion: { attempts: 90, intervalMilliseconds: 2_000 },
+    runCompletion: { intervalMilliseconds: 2_000, nativeJobIntervalMilliseconds: 10_000 },
     jobEvidence: { attempts: 10, intervalMilliseconds: 2_000 },
     // Time left for final diagnostics, evidence recording/upload, deletion,
     // and cleanup after the enforced observation deadline is exhausted.
@@ -40,13 +40,24 @@ async function waitWithinDeadline(wait, milliseconds, deadlineAt, now, scenario,
     await wait(milliseconds);
 }
 
-export function findMatchingRun(runs, { verificationToken, headSha, dispatchedAfter }) {
+export function findMatchingRun(runs, { verificationToken, diagnosticRef, dispatchedAfter }) {
     const title = `Docker Build gate ${verificationToken}`;
-    return runs.find((run) =>
+    const matching = runs.filter((run) =>
         run.display_title === title
-        && run.head_sha === headSha
+        && run.head_branch === diagnosticRef
+        && run.event === "workflow_dispatch"
+        && run.path?.split("@")[0] === `.github/workflows/${diagnosticWorkflow}`
         && Date.parse(run.created_at) >= dispatchedAfter
     );
+    if (matching.length > 1) throw new Error("Ambiguous native diagnostic dispatch identity");
+    return matching[0];
+}
+
+function sourceVerificationStep(sourceSha) {
+    if (!/^[0-9a-f]{40}$/.test(sourceSha ?? "")) {
+        throw new Error("Docker negative control requires a full immutable source SHA");
+    }
+    return `Verify immutable source revision ${sourceSha}`;
 }
 
 function validateRun(scenario, run) {
@@ -80,7 +91,7 @@ function validateJobListing(scenario, run, response) {
     }
 }
 
-export function verifyNegativeGateEvidence(scenario, run, jobs) {
+export function verifyNegativeGateEvidence(scenario, run, jobs, sourceSha) {
     validateRun(scenario, run);
     validateJobListing(scenario, run, { jobs, total_count: jobs.length });
     if (run.conclusion !== "failure") {
@@ -110,6 +121,7 @@ export function verifyNegativeGateEvidence(scenario, run, jobs) {
     };
 
     expectStep("Checkout repository", "success");
+    expectStep(sourceVerificationStep(sourceSha), "success");
     expectStep("Set up Docker Buildx", "success");
     expectStep("Verify controlled server debug-image outcome", "success");
     expectStep("Upload server debug-image control evidence", "success");
@@ -147,7 +159,7 @@ export function verifyNegativeGateEvidence(scenario, run, jobs) {
     );
 }
 
-export function negativeGateEvidenceRecord(scenario, run, jobs) {
+export function negativeGateEvidenceRecord(scenario, run, jobs, sourceSha) {
     const expectedName = `Build server debug image (${scenario})`;
     const job = jobs.find((candidate) =>
         candidate.name === expectedName || candidate.name.endsWith(` / ${expectedName}`)
@@ -157,6 +169,7 @@ export function negativeGateEvidenceRecord(scenario, run, jobs) {
         runId: run.id,
         runAttempt: run.run_attempt,
         headSha: run.head_sha,
+        sourceSha,
         workflowConclusion: run.conclusion,
         job: {
             id: job.id,
@@ -167,7 +180,7 @@ export function negativeGateEvidenceRecord(scenario, run, jobs) {
     };
 }
 
-function pendingEvidenceReason(scenario, jobs) {
+function pendingEvidenceReason(scenario, jobs, sourceSha) {
     const expectedName = `Build server debug image (${scenario})`;
     const matchingJobs = jobs.filter((job) => job.name === expectedName || job.name.endsWith(` / ${expectedName}`));
     if (matchingJobs.length === 0) return "matching native debug job is missing";
@@ -178,7 +191,7 @@ function pendingEvidenceReason(scenario, jobs) {
     }
     if (job.status !== "completed") throw new Error(`${scenario}: invalid native debug job status ${job.status}`);
     if (!job.conclusion) return `native debug job ${job.id ?? job.name} is nonterminal`;
-    for (const name of requiredStepNames) {
+    for (const name of [...requiredStepNames, sourceVerificationStep(sourceSha)]) {
         const matches = job.steps?.filter((step) => step.name === name) ?? [];
         if (matches.length === 0) return `required step ${name} is missing`;
         if (matches.length === 1 && !matches[0].conclusion) return `required step ${name} is nonterminal`;
@@ -193,6 +206,8 @@ export async function observeVerifyRecordAndDelete(
     completed,
     {
         record,
+        sourceSha,
+        lastProvenStage = "evidence-unavailable (matching native debug job has not been observed)",
         wait = delay,
         attempts = observationBudget.jobEvidence.attempts,
         deadlineAt = Number.POSITIVE_INFINITY,
@@ -203,6 +218,13 @@ export async function observeVerifyRecordAndDelete(
     completed = { ...completed };
     validateRun(scenario, completed);
     let pending = "jobs evidence has not been fetched";
+    const detail = () =>
+        "terminal native job evidence is unresolved: dispatched run " + completed.id + " attempt "
+        + completed.run_attempt
+        + "; last proven stage=" + lastProvenStage + "; " + pending;
+    const requireRemainingObservation = () => {
+        if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+    };
     for (let attempt = 0; attempt < attempts; attempt++) {
         let response;
         try {
@@ -211,22 +233,27 @@ export async function observeVerifyRecordAndDelete(
             );
         } catch (error) {
             if (now() >= deadlineAt) {
-                throw observationDeadlineError(scenario, `terminal native job evidence is unresolved: ${pending}`);
+                throw observationDeadlineError(scenario, detail());
             }
             throw error;
         }
+        // A successful request can return after its observation window closed.
+        // Do not learn a new stage or accept evidence from that late response.
+        requireRemainingObservation();
         validateJobListing(scenario, completed, response);
         const jobs = response.jobs;
-        const reason = pendingEvidenceReason(scenario, jobs);
+        const reason = pendingEvidenceReason(scenario, jobs, sourceSha);
         if (!reason) {
             // Terminal-but-invalid evidence is deliberately not retried: it is
             // authoritative and must remain available for investigation.
-            verifyNegativeGateEvidence(scenario, completed, jobs);
-            const evidence = negativeGateEvidenceRecord(scenario, completed, jobs);
+            verifyNegativeGateEvidence(scenario, completed, jobs, sourceSha);
+            const evidence = negativeGateEvidenceRecord(scenario, completed, jobs, sourceSha);
+            requireRemainingObservation();
             await record(evidence);
             await github(`/repos/${repository}/actions/runs/${completed.id}`, { method: "DELETE" });
             return evidence;
         }
+        lastProvenStage = observedCompletionStage(scenario, completed, response, lastProvenStage);
         pending = reason;
         if (attempt + 1 < attempts) {
             await waitWithinDeadline(
@@ -235,7 +262,7 @@ export async function observeVerifyRecordAndDelete(
                 deadlineAt,
                 now,
                 scenario,
-                `terminal native job evidence is unresolved: ${pending}`,
+                detail(),
             );
         }
     }
@@ -260,7 +287,7 @@ export function createEvidenceRecorder(filename = "job_logs/server-debug-image-n
 
 async function main() {
     const repository = required("REPOSITORY");
-    const headRef = required("HEAD_REF");
+    const diagnosticRef = required("DIAGNOSTIC_REF");
     const headSha = required("HEAD_SHA");
     const parentRunId = required("PARENT_RUN_ID");
     const parentRunAttempt = required("PARENT_RUN_ATTEMPT");
@@ -294,7 +321,7 @@ async function main() {
     await runNegativeGateScenarios({
         github,
         repository,
-        headRef,
+        diagnosticRef,
         headSha,
         parentRunId,
         parentRunAttempt,
@@ -306,7 +333,7 @@ async function main() {
 export async function runNegativeGateScenarios({
     github,
     repository,
-    headRef,
+    diagnosticRef,
     headSha,
     parentRunId,
     parentRunAttempt,
@@ -315,6 +342,8 @@ export async function runNegativeGateScenarios({
     wait = delay,
     now = Date.now,
 }) {
+    sourceVerificationStep(headSha);
+    if (!diagnosticRef) throw new Error("Missing trusted diagnostic workflow ref");
     for (const scenario of scenarios) {
         const verificationToken = `${parentRunId}-${parentRunAttempt}-${scenario}-${randomUUID()}`;
         const dispatchedAfter = now() - 1_000;
@@ -322,28 +351,36 @@ export async function runNegativeGateScenarios({
             await github(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
                 method: "POST",
                 body: JSON.stringify({
-                    ref: headRef,
+                    // Dispatch on the trusted workflow branch. Its native check
+                    // attribution cannot follow an advancing PR source branch.
+                    ref: diagnosticRef,
                     inputs: {
                         diagnostic: "server-debug-image-gate",
-                        revision: headRef,
+                        revision: headSha,
+                        "debug-source-sha": headSha,
                         "debug-verification-scenario": scenario,
                         "verification-token": verificationToken,
                     },
                 }),
             });
 
-            const run = await waitForRun(github, repository, headRef, { verificationToken, headSha, dispatchedAfter }, {
+            const run = await waitForRun(github, repository, diagnosticRef, {
+                verificationToken,
+                diagnosticRef,
+                dispatchedAfter,
+            }, { deadlineAt, wait, now, scenario });
+            const { run: completed, lastProvenStage } = await waitForCompletion(github, repository, run, scenario, {
                 deadlineAt,
                 wait,
                 now,
-                scenario,
             });
-            const completed = await waitForCompletion(github, repository, run, scenario, { deadlineAt, wait, now });
             await observeVerifyRecordAndDelete(github, repository, scenario, completed, {
                 // Preserve the verified native conclusions in the parent artifact,
                 // then remove the deliberately red diagnostic run. A successful
                 // negative control must not masquerade as a current CI failure.
                 record,
+                sourceSha: headSha,
+                lastProvenStage,
                 deadlineAt,
                 wait,
                 now,
@@ -358,11 +395,11 @@ export async function runNegativeGateScenarios({
     }
 }
 
-async function waitForRun(github, repository, headRef, match, { deadlineAt, wait, now, scenario }) {
+async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt, wait, now, scenario }) {
     for (let attempt = 0; attempt < observationBudget.runDiscovery.attempts; attempt++) {
         const response = await github(
             `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?event=workflow_dispatch&branch=${
-                encodeURIComponent(headRef)
+                encodeURIComponent(diagnosticRef)
             }&per_page=20`,
         );
         const run = findMatchingRun(response.workflow_runs, match);
@@ -379,28 +416,83 @@ async function waitForRun(github, repository, headRef, match, { deadlineAt, wait
     throw new Error(`Timed out locating dispatched run ${match.verificationToken}`);
 }
 
+function observedCompletionStage(scenario, run, response, previous) {
+    validateJobListing(scenario, run, response);
+    const expectedName = "Build server debug image (" + scenario + ")";
+    const matching = response.jobs.filter((job) =>
+        job.name === expectedName || job.name.endsWith(" / " + expectedName)
+    );
+    if (matching.length > 1) throw new Error(scenario + ": ambiguous native debug job while observing completion");
+    if (!matching.length) return previous;
+    const job = matching[0];
+    if (["queued", "waiting", "pending", "requested"].includes(job.status)) {
+        return "queued (native debug job " + job.id + " is " + job.status + ")";
+    }
+    if (job.status === "completed" && job.conclusion && job.conclusion !== "failure") {
+        throw new Error(scenario + ": native debug job concluded " + job.conclusion + ", expected failure");
+    }
+    // Queued native jobs can already carry started_at. Only native job status
+    // or executed steps establish progress; workflow status and timestamps do not.
+    const started = job.status === "in_progress"
+        || job.steps?.some((step) =>
+            ["in_progress", "completed"].includes(step.status) && step.conclusion !== "skipped"
+        );
+    return started
+        ? "started-without-terminal (native debug job " + job.id + " started; terminal evidence is unresolved)"
+        : previous;
+}
+
 async function waitForCompletion(github, repository, selected, scenario, { deadlineAt, wait, now }) {
     const { id, run_attempt, head_sha } = selected;
     validateRun(scenario, { ...selected, status: "completed" });
-    for (let attempt = 0; attempt < observationBudget.runCompletion.attempts; attempt++) {
-        const run = await github(`/repos/${repository}/actions/runs/${id}/attempts/${run_attempt}`);
-        if (!run || run.id !== id || run.run_attempt !== run_attempt || run.head_sha !== head_sha) {
-            throw new Error(`${scenario}: completed run does not match selected run/attempt/head`);
+    let stage = "evidence-unavailable (matching native debug job has not been observed)";
+    let nextJobObservationAt = now();
+    let lastRunStatus = selected.status;
+    const detail = () =>
+        "terminal workflow-run evidence is unresolved: dispatched run " + id + " attempt " + run_attempt
+        + "; last proven stage=" + stage;
+    // This ceiling spans the entire existing shared window and also bounds a
+    // nonadvancing clock. It cannot impose the former early queue cutoff.
+    const maxPolls = Math.ceil(
+        (observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds)
+            / observationBudget.runCompletion.intervalMilliseconds,
+    );
+    for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
+        try {
+            const run = await github("/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt);
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+            if (!run || run.id !== id || run.run_attempt !== run_attempt || run.head_sha !== head_sha) {
+                throw new Error(scenario + ": completed run does not match selected run/attempt/head");
+            }
+            if (run.status === "completed") return { run, lastProvenStage: stage };
+            if (
+                now() >= nextJobObservationAt || run.status !== lastRunStatus
+                || deadlineAt - now() <= observationBudget.runCompletion.intervalMilliseconds
+            ) {
+                const response = await github(
+                    "/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt
+                        + "/jobs?per_page=100",
+                );
+                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+                stage = observedCompletionStage(scenario, run, response, stage);
+                nextJobObservationAt = now() + observationBudget.runCompletion.nativeJobIntervalMilliseconds;
+            }
+            lastRunStatus = run.status;
+        } catch (error) {
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+            throw error;
         }
-        if (run.status === "completed") return run;
         await waitWithinDeadline(
             wait,
-            observationBudget.runCompletion.intervalMilliseconds,
+            Math.min(observationBudget.runCompletion.intervalMilliseconds, deadlineAt - now()),
             deadlineAt,
             now,
             scenario,
-            `dispatched run ${id} attempt ${run_attempt} is not completed`,
+            detail(),
         );
     }
-    throw new Error(
-        `${scenario}: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
-            + `terminal workflow-run evidence is unresolved: dispatched run ${id} attempt ${run_attempt} is not completed`,
-    );
+    if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+    throw new Error(scenario + ": completion request bound exhausted after " + maxPolls + " polls: " + detail());
 }
 
 function required(name) {

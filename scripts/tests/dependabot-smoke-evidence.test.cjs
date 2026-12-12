@@ -121,6 +121,9 @@ test("dispatch-only timeout controls execute every shipped production step uncha
         if (entry.env) {
             delete entry.env.NODE_OPTIONS;
             delete entry.env.DEPENDABOT_FIXTURE_CREATE_TIMEOUT;
+            delete entry.env.DEPENDABOT_FIXTURE_SELECTED_ARTIFACT_ID;
+            delete entry.env.DEPENDABOT_FIXTURE_DOWNLOAD_STAGE;
+            delete entry.env.DEPENDABOT_FIXTURE_HIDE_ARTIFACT;
             if (!Object.keys(entry.env).length) delete entry.env;
         }
     }
@@ -128,3 +131,8 @@ test("dispatch-only timeout controls execute every shipped production step uncha
     assert.equal(fs.readFileSync(path.join(root, ".github/workflows/ci-dependabot-docker-selection.yml"), "utf8")
         .includes("NODE_OPTIONS"), false, "Production must never enable the test preload");
 });
+
+require("./dependabot-prior-artifact.cjs");
+require("./dependabot-download-recovery.cjs");
+require("./dependabot-visibility-boundary.cjs");
+require("./dependabot-visibility-oracle.cjs");

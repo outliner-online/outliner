@@ -15,4 +15,5 @@ tests:
   - scripts/tests/env-server-debug-cache-export-bounded-6f53a10c.spec.ts
   - scripts/tests/env-server-debug-cache-evidence-6f53a10c.spec.ts
   - scripts/tests/env-server-debug-negative-gate-evidence-6f53a10c.spec.ts
-- scripts/tests/server-debug-source-revision.test.cjs
+  - scripts/tests/server-debug-source-revision.test.cjs
+  - scripts/tests/env-server-debug-source-binding-6119c0de.spec.ts

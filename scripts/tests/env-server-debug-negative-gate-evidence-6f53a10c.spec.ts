@@ -19,6 +19,8 @@ import {
  *  Source: docs/dev-features/cic-server-debug-cache-export-bounded-6f53a10c.yaml
  */
 
+const sourceSha = "a".repeat(40);
+
 const names = {
     build: "Build server debug image",
     cache: "Export server debug image cache",
@@ -32,6 +34,7 @@ const names = {
 function evidence(scenario: string) {
     const conclusions: Record<string, string> = {
         "Checkout repository": "success",
+        [`Verify immutable source revision ${sourceSha}`]: "success",
         "Set up Docker Buildx": "success",
         [names.build]: scenario === "build-failure" ? "failure" : "success",
         [names.cache]: scenario === "build-failure" ? "skipped" : "success",
@@ -50,7 +53,16 @@ function evidence(scenario: string) {
         [names.upload]: "success",
     };
     return {
-        run: { id: 123, run_attempt: 1, head_sha: "abc", status: "completed", conclusion: "failure" },
+        run: {
+            id: 123,
+            run_attempt: 1,
+            head_sha: "abc",
+            head_branch: "main",
+            event: "workflow_dispatch",
+            path: ".github/workflows/firefox-selection-diagnostic.yml",
+            status: "completed",
+            conclusion: "failure",
+        },
         jobs: [{
             id: 456,
             run_id: 123,
@@ -77,21 +89,21 @@ describe("unmasked server debug-image gate evidence", () => {
         "accepts the intended %s native failure with a successful oracle",
         (scenario) => {
             const { run, jobs } = evidence(scenario);
-            expect(() => verifyNegativeGateEvidence(scenario, run, jobs)).not.toThrow();
+            expect(() => verifyNegativeGateEvidence(scenario, run, jobs, sourceSha)).not.toThrow();
         },
     );
 
     test("accepts the native job name returned through the diagnostic reusable-workflow caller", () => {
         const { run, jobs } = evidence("build-failure");
         jobs[0].name = `run-debug-gate / ${jobs[0].name}`;
-        expect(() => verifyNegativeGateEvidence("build-failure", run, jobs)).not.toThrow();
+        expect(() => verifyNegativeGateEvidence("build-failure", run, jobs, sourceSha)).not.toThrow();
     });
 
     test("retains the native run, job, and step conclusions as parent evidence", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         Object.assign(run, { id: 123, run_attempt: 2, head_sha: "abc" });
         Object.assign(jobs[0], { id: 456, run_attempt: 2 });
-        const record = negativeGateEvidenceRecord("native-smoke-failure", run, jobs);
+        const record = negativeGateEvidenceRecord("native-smoke-failure", run, jobs, sourceSha);
         expect(record).toMatchObject({
             scenario: "native-smoke-failure",
             runId: 123,
@@ -115,7 +127,7 @@ describe("unmasked server debug-image gate evidence", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         setStep(jobs, names.native, "success");
         setStep(jobs, names.upload, "failure");
-        expect(() => verifyNegativeGateEvidence("native-smoke-failure", run, jobs)).toThrow(
+        expect(() => verifyNegativeGateEvidence("native-smoke-failure", run, jobs, sourceSha)).toThrow(
             /Upload server debug-image control evidence concluded failure, expected success/,
         );
     });
@@ -123,13 +135,13 @@ describe("unmasked server debug-image gate evidence", () => {
     test("rejects a failed scenario oracle and incorrect sibling outcome", () => {
         const { run, jobs } = evidence("offline-smoke-failure");
         setStep(jobs, names.oracle, "failure");
-        expect(() => verifyNegativeGateEvidence("offline-smoke-failure", run, jobs)).toThrow(
+        expect(() => verifyNegativeGateEvidence("offline-smoke-failure", run, jobs, sourceSha)).toThrow(
             /Verify controlled server debug-image outcome concluded failure, expected success/,
         );
 
         setStep(jobs, names.oracle, "success");
         setStep(jobs, names.native, "failure");
-        expect(() => verifyNegativeGateEvidence("offline-smoke-failure", run, jobs)).toThrow(
+        expect(() => verifyNegativeGateEvidence("offline-smoke-failure", run, jobs, sourceSha)).toThrow(
             /Verify native modules load in the built image concluded failure, expected success/,
         );
     });
@@ -142,7 +154,7 @@ describe("unmasked server debug-image gate evidence", () => {
             // success; the successful diagnostic preserves the raw outcome.
             setStep(jobs, names.cache, "success");
             setStep(jobs, names.diagnostic, "success");
-            expect(() => verifyNegativeGateEvidence(scenario, run, jobs)).not.toThrow();
+            expect(() => verifyNegativeGateEvidence(scenario, run, jobs, sourceSha)).not.toThrow();
         },
     );
 
@@ -155,19 +167,22 @@ describe("unmasked server debug-image gate evidence", () => {
         const { run, jobs } = evidence("native-smoke-failure");
         setStep(jobs, names.cache, cache);
         setStep(jobs, names.diagnostic, diagnostic);
-        expect(() => verifyNegativeGateEvidence("native-smoke-failure", run, jobs)).toThrow(
+        expect(() => verifyNegativeGateEvidence("native-smoke-failure", run, jobs, sourceSha)).toThrow(
             new RegExp(`cache ${cache} and diagnostic ${diagnostic} are inconsistent`),
         );
     });
 
     test("matches only the exact head and newly dispatched unique attempt", () => {
-        const match = { verificationToken: "44-2-build-failure-nonce", headSha: "new", dispatchedAfter: 2_000 };
+        const match = { verificationToken: "44-2-build-failure-nonce", diagnosticRef: "main", dispatchedAfter: 2_000 };
         const oldAttempt = {
             display_title: "Docker Build gate 44-2-build-failure-nonce",
             head_sha: "new",
+            head_branch: "main",
+            event: "workflow_dispatch",
+            path: ".github/workflows/firefox-selection-diagnostic.yml",
             created_at: new Date(1_000).toISOString(),
         };
-        const wrongHead = { ...oldAttempt, head_sha: "old", created_at: new Date(3_000).toISOString() };
+        const wrongHead = { ...oldAttempt, head_branch: "pr-branch", created_at: new Date(3_000).toISOString() };
         const current = { ...oldAttempt, created_at: new Date(3_000).toISOString() };
         expect(findMatchingRun([oldAttempt, wrongHead], match)).toBeUndefined();
         expect(findMatchingRun([oldAttempt, wrongHead, current], match)).toBe(current);
@@ -191,6 +206,7 @@ describe("unmasked server debug-image gate evidence", () => {
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "native-smoke-failure", run, {
             attempts: 3,
             wait: async () => events.push("wait"),
+            sourceSha,
             record: async () => events.push("record"),
         })).resolves.toMatchObject({ scenario: "native-smoke-failure", runId: 123 });
         expect(events).toEqual(["fetch", "wait", "fetch", "wait", "fetch", "record", "delete"]);
@@ -207,6 +223,7 @@ describe("unmasked server debug-image gate evidence", () => {
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "build-failure", run, {
             attempts: 2,
             wait: async () => undefined,
+            sourceSha,
             record: async () => calls.push("record"),
         })).rejects.toThrow(
             "build-failure: timed out waiting for terminal native job evidence: matching native debug job is missing",
@@ -224,6 +241,7 @@ describe("unmasked server debug-image gate evidence", () => {
         };
 
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "offline-smoke-failure", run, {
+            sourceSha,
             record: async () => events.push("record"),
         })).rejects.toThrow(
             /offline-smoke-failure: Verify both SQLite bindings and SQL engines in the debug image concluded success/,
@@ -249,6 +267,7 @@ describe("unmasked server debug-image gate evidence", () => {
             return listing(jobs);
         };
         await expect(observeVerifyRecordAndDelete(github, "owner/repo", "build-failure", run, {
+            sourceSha,
             record: () => events.push("record"),
         })).rejects.toThrow(/build-failure: (invalid|.*mismatching)/);
         expect(events).toEqual(["/repos/owner/repo/actions/runs/123/attempts/1/jobs?per_page=100"]);
@@ -272,6 +291,7 @@ describe("unmasked server debug-image gate evidence", () => {
                 events.push(init?.method ?? "GET");
                 return response;
             }, "owner/repo", "build-failure", run, {
+                sourceSha,
                 record: () => events.push("record"),
             })).rejects.toThrow(/build-failure:/);
             expect(events).toEqual(["GET"]);
@@ -297,6 +317,7 @@ describe("unmasked server debug-image gate evidence", () => {
             wait: async () => {
                 events.push("wait");
             },
+            sourceSha,
             record: (record: { runId: number; runAttempt: number; }) => {
                 expect(record).toMatchObject({ runId: 123, runAttempt: 2 });
                 events.push("record");
@@ -321,6 +342,7 @@ describe("unmasked server debug-image gate evidence", () => {
         }, "owner/repo", "build-failure", run, {
             attempts: 2,
             wait: async () => undefined,
+            sourceSha,
             record: () => events.push("record"),
         })).rejects.toThrow(/build-failure: timed out.*nonterminal \(in_progress\)/);
         expect(events).toEqual(["GET", "GET"]);
@@ -372,10 +394,11 @@ describe("unmasked server debug-image gate evidence", () => {
         await expect(runNegativeGateScenarios({
             github,
             repository: "owner/repo",
-            headRef: "branch",
-            headSha: "abc",
+            diagnosticRef: "main",
+            headSha: sourceSha,
             parentRunId: "10",
             parentRunAttempt: "1",
+            sourceSha,
             record: (record: unknown) => records.push(record),
             deadlineAt,
             now: () => clock,
@@ -390,8 +413,8 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(deleted).toEqual(["build-failure", "native-smoke-failure"]);
     });
 
-    test("completion poll cap names the unresolved third run and retains earlier verified evidence", async () => {
-        const directory = mkdtempSync(join(tmpdir(), "negative-gate-completion-cap-"));
+    test("shared deadline names the queued third run and retains earlier verified evidence", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-completion-deadline-"));
         const filename = join(directory, "evidence.json");
         const fixtures = ["build-failure", "native-smoke-failure", "offline-smoke-failure"].map((scenario, index) => {
             const fixture = evidence(scenario);
@@ -402,7 +425,7 @@ describe("unmasked server debug-image gate evidence", () => {
             return { scenario, ...fixture };
         });
         const expected = fixtures.slice(0, 2).map(({ scenario, run, jobs }) =>
-            negativeGateEvidenceRecord(scenario, run, jobs)
+            negativeGateEvidenceRecord(scenario, run, jobs, sourceSha)
         );
         const events: string[] = [];
         let selected = fixtures[0];
@@ -434,7 +457,12 @@ describe("unmasked server debug-image gate evidence", () => {
             if (path === `/repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`) {
                 return selected.scenario === "offline-smoke-failure" ? { ...run, status: "in_progress" } : run;
             }
-            if (path.endsWith("/jobs?per_page=100")) return listing(jobs);
+            if (path.endsWith("/jobs?per_page=100")) {
+                if (selected.scenario === "offline-smoke-failure") {
+                    return listing(jobs.map((job) => ({ ...job, status: "queued", conclusion: "", steps: [] })));
+                }
+                return listing(jobs);
+            }
             if (init?.method === "DELETE") {
                 expect(path).toBe(`/repos/owner/repo/actions/runs/${run.id}`);
                 retained = readFileSync(filename, "utf8");
@@ -447,10 +475,11 @@ describe("unmasked server debug-image gate evidence", () => {
             await expect(runNegativeGateScenarios({
                 github,
                 repository: "owner/repo",
-                headRef: "branch",
-                headSha: "abc",
+                diagnosticRef: "main",
+                headSha: sourceSha,
                 parentRunId: "10",
                 parentRunAttempt: "1",
+                sourceSha,
                 record: createEvidenceRecorder(filename),
                 deadlineAt,
                 now: () => clock,
@@ -458,33 +487,36 @@ describe("unmasked server debug-image gate evidence", () => {
                     clock += milliseconds;
                 },
             })).rejects.toEqual(new Error(
-                `offline-smoke-failure: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
-                    + "terminal workflow-run evidence is unresolved: dispatched run 125 attempt 3 is not completed",
+                "offline-smoke-failure: observation deadline exhausted: "
+                    + "terminal workflow-run evidence is unresolved: dispatched run 125 attempt 3; "
+                    + "last proven stage=queued (native debug job 456 is queued)",
             ));
-            expect(clock).toBe(
-                observationBudget.runCompletion.attempts * observationBudget.runCompletion.intervalMilliseconds,
-            );
-            expect(clock).toBeLessThan(deadlineAt);
+            expect(clock).toBe(deadlineAt);
             expect(JSON.parse(readFileSync(filename, "utf8"))).toEqual(expected);
             expect(readFileSync(filename, "utf8")).toBe(retained);
             expect(readdirSync(directory)).toEqual(["evidence.json"]);
             const dispatch = "POST /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/dispatches";
             const discovery = "GET /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs"
-                + "?event=workflow_dispatch&branch=branch&per_page=20";
-            expect(events).toEqual([
-                ...fixtures.slice(0, 2).flatMap(({ run }) => [
-                    dispatch,
-                    discovery,
-                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`,
-                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
-                    `DELETE /repos/owner/repo/actions/runs/${run.id}`,
-                ]),
+                + "?event=workflow_dispatch&branch=main&per_page=20";
+            const earlierEvents = fixtures.slice(0, 2).flatMap(({ run }) => [
                 dispatch,
                 discovery,
-                ...Array(observationBudget.runCompletion.attempts).fill(
-                    "GET /repos/owner/repo/actions/runs/125/attempts/3",
-                ),
+                "GET /repos/owner/repo/actions/runs/" + run.id + "/attempts/" + run.run_attempt,
+                "GET /repos/owner/repo/actions/runs/" + run.id + "/attempts/" + run.run_attempt + "/jobs?per_page=100",
+                "DELETE /repos/owner/repo/actions/runs/" + run.id,
             ]);
+            expect(events.slice(0, earlierEvents.length)).toEqual(earlierEvents);
+            const pendingEvents = events.slice(earlierEvents.length);
+            expect(pendingEvents.slice(0, 2)).toEqual([dispatch, discovery]);
+            const runPath = "GET /repos/owner/repo/actions/runs/125/attempts/3";
+            const jobsPath = runPath + "/jobs?per_page=100";
+            expect(pendingEvents.slice(2).every((event) => event === runPath || event === jobsPath)).toBe(true);
+            expect(pendingEvents.filter((event) => event === runPath)).toHaveLength(
+                deadlineAt / observationBudget.runCompletion.intervalMilliseconds,
+            );
+            expect(pendingEvents.filter((event) => event === jobsPath).length).toBeLessThanOrEqual(
+                Math.ceil(deadlineAt / observationBudget.runCompletion.nativeJobIntervalMilliseconds) + 1,
+            );
         } finally {
             rmSync(directory, { recursive: true, force: true });
         }
@@ -503,12 +535,12 @@ describe("unmasked server debug-image gate evidence", () => {
                         expect(path).toBe("/repos/owner/repo/actions/runs/123");
                         const saved = JSON.parse(readFileSync(filename, "utf8"));
                         expect(saved).toHaveLength(events.length + 1);
-                        expect(saved.at(-1)).toEqual(negativeGateEvidenceRecord(scenario, run, jobs));
+                        expect(saved.at(-1)).toEqual(negativeGateEvidenceRecord(scenario, run, jobs, sourceSha));
                         expect(readdirSync(directory)).toEqual(["evidence.json"]);
                         events.push("delete");
                     }
                     return listing(jobs);
-                }, "owner/repo", scenario, run, { record });
+                }, "owner/repo", scenario, run, { record, sourceSha });
             }
             const saved = readFileSync(filename, "utf8");
             const { run, jobs } = evidence("offline-smoke-failure");
@@ -516,7 +548,7 @@ describe("unmasked server debug-image gate evidence", () => {
             await expect(observeVerifyRecordAndDelete(async (_path: string, init?: { method?: string; }) => {
                 expect(init?.method).toBeUndefined();
                 return listing(jobs);
-            }, "owner/repo", "offline-smoke-failure", run, { record })).rejects.toThrow(/expected success/);
+            }, "owner/repo", "offline-smoke-failure", run, { record, sourceSha })).rejects.toThrow(/expected success/);
             expect(readFileSync(filename, "utf8")).toBe(saved);
             expect(events).toEqual(["delete", "delete"]);
         } finally {
@@ -582,8 +614,8 @@ describe("unmasked server debug-image gate evidence", () => {
                     env: {
                         ...process.env,
                         REPOSITORY: "owner/repo",
-                        HEAD_REF: "fixture",
-                        HEAD_SHA: "abc",
+                        DIAGNOSTIC_REF: "main",
+                        HEAD_SHA: sourceSha,
                         PARENT_RUN_ID: "44",
                         PARENT_RUN_ATTEMPT: "1",
                         NEGATIVE_GATE_OBSERVATION_DEADLINE_MS: String(Date.now() + 60_000),
@@ -601,7 +633,7 @@ describe("unmasked server debug-image gate evidence", () => {
             const saved = JSON.parse(
                 readFileSync(join(directory, "job_logs/server-debug-image-negative-gates.json"), "utf8"),
             );
-            expect(saved).toEqual([negativeGateEvidenceRecord("build-failure", first.run, first.jobs)]);
+            expect(saved).toEqual([negativeGateEvidenceRecord("build-failure", first.run, first.jobs, sourceSha)]);
             const calls = JSON.parse(readFileSync(join(directory, "calls.json"), "utf8"));
             expect(calls.filter((call: string[]) => call[1] === "DELETE")).toHaveLength(1);
             expect(calls.filter((call: string[]) => call[0].endsWith("/dispatches"))).toHaveLength(2);
@@ -622,6 +654,7 @@ describe("unmasked server debug-image gate evidence", () => {
                 events.push(init?.method ?? "GET");
                 return listing(jobs);
             }, "owner/repo", "build-failure", run, {
+                sourceSha,
                 record: createEvidenceRecorder(filename),
             })).rejects.toThrow();
             expect(events).toEqual(["GET"]);
@@ -650,15 +683,9 @@ describe("unmasked server debug-image gate evidence", () => {
         const script = readFileSync(new URL("../ci/verify-server-debug-image-negative-gates.mjs", import.meta.url),
             "utf8");
         expect(script).toContain("const record = createEvidenceRecorder();");
-        const pollingPerScenario = observationBudget.runDiscovery.attempts
-                * observationBudget.runDiscovery.intervalMilliseconds
-            + observationBudget.runCompletion.attempts
-                * observationBudget.runCompletion.intervalMilliseconds
-            + observationBudget.jobEvidence.attempts
-                * observationBudget.jobEvidence.intervalMilliseconds;
+        expect(observationBudget.parentTimeoutMilliseconds).toBe(15 * 60_000);
         expect(
-            pollingPerScenario * observationBudget.scenarioCount
-                + observationBudget.requiredReserveMilliseconds,
-        ).toBeLessThanOrEqual(observationBudget.parentTimeoutMilliseconds);
+            observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds,
+        ).toBe(12 * 60_000);
     });
 });
