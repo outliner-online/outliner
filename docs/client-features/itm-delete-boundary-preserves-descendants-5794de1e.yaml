@@ -8,6 +8,8 @@ acceptance:
 - Deleting forward into a Text item preserves its descendant IDs, nesting, and order
 - Invalid or incomplete structural targets leave the outline and caret unchanged
 - Removing an adjacent visual container promotes its placements without changing their IDs or metadata
+- Starting Text editing mirrors its content and native caret after clearing the previous local cursor and selection
+- Boundary Delete begins only after the mounted Layout, native input mirror, and single current outline cursor agree on the preceding text boundary
 tests:
 - client/e2e/core/itm-backspace-visual-boundary-5794c4d5.spec.ts
 - client/e2e/core/itm-boundary-append-and-stale-storage-5794e6f7.spec.ts
