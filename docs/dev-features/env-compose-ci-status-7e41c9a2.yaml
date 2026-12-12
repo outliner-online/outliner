@@ -1,0 +1,25 @@
+id: ENV-7e41c9a2
+slug: env
+title: Deterministic production Compose CI stage evidence
+title-ja: 本番 Compose CI の実行段階を決定論的に記録する
+type: dev
+area: ci
+status: implemented
+summary:
+  en: Publish bounded versioned setup and suite evidence without masking native failures or inferring retry eligibility from logs.
+  ja: ネイティブの失敗を維持し、ログから再試行可能性を推測せず、セットアップとスイートの実行段階を記録する。
+changes:
+  - file: .github/workflows/ci-onprem.yml
+    description:
+      en: Identify required steps and always attempt structured status publication, including checkout and toolchain failures.
+  - file: scripts/test-onprem-compose.sh
+    description:
+      en: Mark ordered suite phases while preserving production assertions and commands.
+  - file: scripts/ci/compose-reporter.cjs
+    description:
+      en: Observe actual Playwright test begin and fixed final status.
+  - file: docs/compose-ci-status.md
+    description:
+      en: Define provenance, unknown and cancellation handling, proof limits and the unwired external-fetch retry oracle.
+tests:
+  - scripts/tests/env-compose-ci-status-7e41c9a2.test.cjs
