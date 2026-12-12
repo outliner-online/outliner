@@ -131,8 +131,11 @@ write_microsoft_catalog() {
     printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: controlled fixture package\n\n' \
       > /tmp/microsoft-packages
   fi
+  cp /tmp/microsoft-packages /tmp/microsoft-repo/main/binary-amd64/Packages
   gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
   xz -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.xz
+  package_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages)
+  package_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages | cut -d ' ' -f 1)
   gz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
   gz_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
   xz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.xz)
@@ -144,8 +147,9 @@ write_microsoft_catalog() {
     release_date=$(date -Ru)
     valid_until=$(date -Ru -d '+1 day')
   fi
-  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n %s %s main/binary-amd64/Packages.xz\n' \
-    "$release_date" "$valid_until" "$gz_digest" "$gz_size" "$xz_digest" "$xz_size" \
+  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages\n %s %s main/binary-amd64/Packages.gz\n %s %s main/binary-amd64/Packages.xz\n' \
+    "$release_date" "$valid_until" "$package_digest" "$package_size" \
+    "$gz_digest" "$gz_size" "$xz_digest" "$xz_size" \
     > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   if [ ! -d "$GNUPGHOME" ]; then
