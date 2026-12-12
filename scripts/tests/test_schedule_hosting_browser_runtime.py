@@ -54,6 +54,57 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
                 break
         return textwrap.dedent("\n".join(lines))
 
+    def run_workflow_install_script(self, workflow, directory):
+        directory = Path(directory)
+        directory.mkdir()
+        fake_bin = directory / "bin"
+        fake_bin.mkdir()
+        installer_marker = directory / "installer-ran"
+        unexpected_marker = directory / "unexpected-command"
+        firebase_package = f"firebase-tools@{(ROOT / '.firebase-tools-version').read_text().strip()}"
+        expected_npm = [
+            ["ci", "--no-audit", "--no-fund"],
+            ["ci", "--prefix", "client", "--no-audit", "--no-fund"],
+            ["ci", "--prefix", "functions", "--no-audit", "--no-fund"],
+            ["install", "--prefix", f"{directory}/firebase-tools", "--no-audit", "--no-fund",
+             firebase_package],
+        ]
+        (fake_bin / "npm").write_text(
+            "#!/usr/bin/env python3\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "import sys\n"
+            f"expected = {expected_npm!r}\n"
+            "arguments = sys.argv[1:]\n"
+            "if arguments in expected:\n"
+            "    raise SystemExit(0)\n"
+            "Path(os.environ['SCHEDULE_UNEXPECTED_COMMAND_MARKER']).write_text(' '.join(arguments))\n"
+            "raise SystemExit(42)\n"
+        )
+        (fake_bin / "bash").write_text(
+            "#!/bin/sh\n"
+            'if [ "$#" -ne 1 ] || [ "$1" != scripts/ci/install-schedule-hosting-browser.sh ]; then\n'
+            '  printf "%s\\n" "$*" > "$SCHEDULE_UNEXPECTED_COMMAND_MARKER"\n'
+            "  exit 42\n"
+            "fi\n"
+            'printf "%s\\n" "$*" > "$SCHEDULE_INSTALLER_MARKER"\n'
+            "exit 0\n"
+        )
+        for executable in fake_bin.iterdir():
+            executable.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{fake_bin}:{env['PATH']}"
+        env["RUNNER_TEMP"] = str(directory)
+        env["GITHUB_PATH"] = str(directory / "github-path")
+        env["SCHEDULE_INSTALLER_MARKER"] = str(installer_marker)
+        env["SCHEDULE_UNEXPECTED_COMMAND_MARKER"] = str(unexpected_marker)
+        result = subprocess.run(
+            ["/bin/bash", "-c", self.workflow_install_script(workflow)],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        return result, installer_marker, unexpected_marker
+
     def test_preparation_survives_failed_dependency_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
             resolver, env, resolver_marker = self.dependency_failure(directory)
@@ -200,51 +251,24 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
-            fake_bin = directory / "bin"
-            fake_bin.mkdir()
-            installer_marker = directory / "installer-ran"
-            retrieval_marker = directory / "retrieval-ran"
-            (fake_bin / "npm").write_text("#!/bin/sh\nexit 0\n")
-            (fake_bin / "bash").write_text(
-                "#!/bin/sh\n"
-                'printf "%s\\n" "$*" > "$SCHEDULE_INSTALLER_MARKER"\n'
-                "exit 0\n"
-            )
-            (fake_bin / "fetch-browser-packages").write_text(
-                "#!/bin/sh\n"
-                'touch "$SCHEDULE_RETRIEVAL_MARKER"\n'
-                "exit 42\n"
-            )
-            for executable in fake_bin.iterdir():
-                executable.chmod(0o755)
-
-            env = os.environ.copy()
-            env["PATH"] = f"{fake_bin}:{env['PATH']}"
-            env["RUNNER_TEMP"] = str(directory)
-            env["GITHUB_PATH"] = str(directory / "github-path")
-            env["SCHEDULE_INSTALLER_MARKER"] = str(installer_marker)
-            env["SCHEDULE_RETRIEVAL_MARKER"] = str(retrieval_marker)
-
-            unchanged = subprocess.run(
-                ["/bin/bash", "-c", self.workflow_install_script(workflow)],
-                cwd=ROOT, env=env, capture_output=True, text=True,
+            unchanged, installer_marker, unexpected_marker = self.run_workflow_install_script(
+                workflow, directory / "unchanged",
             )
             self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
             self.assertIn("scripts/ci/install-schedule-hosting-browser.sh",
                           installer_marker.read_text())
+            self.assertFalse(unexpected_marker.exists())
 
-            installer_marker.unlink()
             mutated = workflow.replace(
                 "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
-                "          fetch-browser-packages\n"
+                "          npm exec fetch-browser-packages\n"
                 "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
             )
-            blocked = subprocess.run(
-                ["/bin/bash", "-c", self.workflow_install_script(mutated)],
-                cwd=ROOT, env=env, capture_output=True, text=True,
+            blocked, installer_marker, unexpected_marker = self.run_workflow_install_script(
+                mutated, directory / "mutated",
             )
             self.assertEqual(blocked.returncode, 42, blocked.stderr)
-            self.assertTrue(retrieval_marker.exists())
+            self.assertEqual(unexpected_marker.read_text(), "exec fetch-browser-packages")
             self.assertFalse(installer_marker.exists())
 
 
