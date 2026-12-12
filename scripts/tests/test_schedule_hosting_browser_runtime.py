@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -47,27 +48,46 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
                 "bash", str(JOB), *resolver, "--", "sh", "-c", f"touch '{marker}'",
             ], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(resolver_marker.exists())
+            self.assertTrue(resolver_marker.exists(), result.stderr)
             self.assertIn("update", resolver_marker.read_text())
             self.assertIn("continuing with the prebuilt runtime", result.stderr)
             self.assertTrue(marker.exists())
             self.assertIn("Verified Schedule Hosting Chromium", result.stdout)
 
-    def test_mandatory_dependency_resolution_blocks_preparation(self):
+    def test_regression_if_dependency_resolution_becomes_mandatory(self):
         with tempfile.TemporaryDirectory() as directory:
             resolver, env, resolver_marker = self.dependency_failure(directory)
-            setup_marker = Path(directory) / "setup-ran"
             contract_marker = Path(directory) / "contract-ran"
+            mutant_root = Path(directory) / "mutant-repository"
+            (mutant_root / "scripts/ci").mkdir(parents=True)
+            (mutant_root / "client").symlink_to(ROOT / "client", target_is_directory=True)
+            for relative in [
+                "scripts/run-schedule-page-hosting-job.sh",
+                "scripts/run-schedule-page-hosting-contract.sh",
+                "scripts/ci/prepare-schedule-hosting-browser.cjs",
+            ]:
+                destination = mutant_root / relative
+                shutil.copy2(ROOT / relative, destination)
+
+            installer = (ROOT / "scripts/ci/install-schedule-hosting-browser.sh").read_text()
+            optional = (
+                'if [[ $# -gt 0 ]] && ! "$@"; then\n'
+                '  echo "Optional Chromium dependency check failed; continuing with the prebuilt runtime." >&2\n'
+                "fi"
+            )
+            mandatory = 'if [[ $# -gt 0 ]]; then\n  "$@"\nfi'
+            self.assertIn(optional, installer)
+            mutated_installer = mutant_root / "scripts/ci/install-schedule-hosting-browser.sh"
+            mutated_installer.write_text(installer.replace(optional, mandatory))
+
             blocked = subprocess.run([
-                "bash", "-c", 'set -e; "$1" install-deps chromium; touch "$2"; '
-                'bash "$3" "$1" install-deps chromium -- sh -c "touch \'$4\'"',
-                "mandatory-browser-dependencies", resolver[0], str(setup_marker), str(JOB),
-                str(contract_marker),
-            ], cwd=ROOT, env=env, capture_output=True, text=True)
+                "bash", str(mutant_root / "scripts/run-schedule-page-hosting-job.sh"),
+                *resolver, "--", "sh", "-c", f"touch '{contract_marker}'",
+            ], cwd=mutant_root, env=env, capture_output=True, text=True)
             self.assertNotEqual(blocked.returncode, 0)
-            self.assertTrue(resolver_marker.exists())
-            self.assertFalse(setup_marker.exists())
+            self.assertTrue(resolver_marker.exists(), blocked.stderr)
             self.assertFalse(contract_marker.exists())
+            self.assertIn("Controlled Ubuntu dependency resolution failure", blocked.stderr)
 
     def test_missing_runtime_fails_before_contract(self):
         with tempfile.TemporaryDirectory() as directory:
