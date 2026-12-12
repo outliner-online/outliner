@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { assertNativeEvidencePaths } from "./helpers/e2e-evidence-paths";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const workflow = (name: string) => parse(fs.readFileSync(path.join(ROOT, ".github/workflows", name), "utf8"));
@@ -90,8 +91,7 @@ describe("ENV-934d0f2a: Firefox promotion to ordinary E2E CI", () => {
         for (const raw of ["client/logs/", "server/logs/", "logs/", "firebase-debug.log"]) {
             expect(upload.with.path.trim().split("\n").map((value: string) => value.trim())).not.toContain(raw);
         }
-        expect(job.env.E2E_EXECUTION_REPORT).toContain("${{ github.workspace }}/job_logs/");
-        expect(job.env.E2E_EXPECTED_COLLECTION).toContain("${{ github.workspace }}/job_logs/");
+        assertNativeEvidencePaths(ROOT, job);
     });
 
     it("bounds new-2 inside the unchanged job deadline and requires its archive", () => {
