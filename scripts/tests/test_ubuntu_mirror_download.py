@@ -267,9 +267,10 @@ class Unsupported(unittest.TestCase):
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
             'microsoft-unrelated-403','unavailable','slow','missing',
+            'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',infrastructure)
-        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',infrastructure)
+        self.assertRegex(infrastructure, rb'path: \|\n\s+job_logs/direct-runner-os-regression\*\.log\n\s+job_logs/runner-public-apt-evidence\.json')
         self.assertIn(b'    timeout-minutes: 30\n',infrastructure)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)
