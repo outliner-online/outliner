@@ -73,6 +73,21 @@ still be required before a separate recovery claim.
 
 ## Current hosted-runner capture
 
+The actual [infrastructure job in run 48989478794, attempt 1](https://github.com/outliner-online/outliner/actions/runs/48989478794/job/150680895355)
+captured image `ubuntu26` version `20261129.15.1` at
+`2026-12-12T15:09:46.234Z`, on tested merge
+`e138210c9fb4a7a51c6b7ee20af8c7f7c44dbc47`. Artifact `16623093717`, named
+`direct-runner-os-regression-48989478794-1`, contains
+`runner-public-apt-evidence.json`. It records the exact Azure/archive/security
+priority sequence above with no withheld source or mirror entries. Both the
+archive/update/backports and security paragraphs name the Ubuntu archive
+keyring, whose SHA-256 is
+`80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31`.
+This current native observation corroborates the Azure configuration. The
+separate native acquisition controls establish package authentication and
+readiness; the configuration snapshot alone does not. It provides no west-region
+source evidence.
+
 The infrastructure regression job now runs
 `scripts/ci/runner-public-apt-evidence.cjs` before any native fixture setup. It
 records the runner image version, workflow run/attempt/commit identity, SHA-256
