@@ -215,7 +215,7 @@ PY
 
 assert_no_outage_phase() {
   local log=$1 pattern
-  for pattern in 'Direct-runner stage: apt-install' 'APT-MIRROR stage=install-no-download exit=0' \
+  for pattern in 'Direct-runner stage: apt-install' 'APT-MIRROR stage=install-no-download' \
     'Direct-runner stage: playwright-install-deps' 'Direct-runner stage: playwright-browser' \
     'Direct-runner stage: ready'; do
     if grep -Fq "$pattern" "$log"; then
@@ -383,6 +383,18 @@ NODE
     grep -Fxq 'Forbidden outage outcome observed: Direct-runner stage: ready' \
       /tmp/outage-forbidden-control.stderr
     echo OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL
+    printf '%s\n' \
+      'APT-MIRROR stage=install-no-download exit=100' \
+      'APT-MIRROR stage=install-no-download exit=100' \
+      > /tmp/outage-failed-install-control.log
+    if assert_no_outage_phase /tmp/outage-failed-install-control.log \
+      > /tmp/outage-failed-install-control.stdout 2> /tmp/outage-failed-install-control.stderr; then
+      exit 1
+    fi
+    test ! -s /tmp/outage-failed-install-control.stdout
+    grep -Fxq 'Forbidden outage outcome observed: APT-MIRROR stage=install-no-download' \
+      /tmp/outage-failed-install-control.stderr
+    echo OUTAGE_FAILED_INSTALL_NEGATIVE_CONTROL
     echo OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE
     write_observed_layout
     start_first_mirror 1
