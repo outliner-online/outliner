@@ -22,18 +22,20 @@ def reject_unsafe_source_metadata(text):
     """Reject explicit trust relaxations before structural Deb822 parsing.
 
     A malformed earlier paragraph must not prevent inspection of a later,
-    independently parseable security field.
+    independently parseable security field. APT field names are case-insensitive
+    and whitespace after the colon is optional. Empty/folded security values
+    are refused conservatively instead of entering legacy acquisition.
     """
     for line in text.splitlines():
-        match = re.fullmatch(r'([A-Za-z-]+):[ \t]+([^\n]+)', line)
+        match = re.fullmatch(r'([A-Za-z-]+):[ \t]*(.*)', line)
         if not match:
             continue
-        key, value = match[1], match[2].strip()
-        if key == 'Trusted' and value.lower() in ('yes', 'true', '1'):
+        key, value = match[1].lower(), match[2].strip().lower()
+        if key == 'trusted' and value not in ('no', 'false', '0'):
             raise ValueError('weakened-source-trust')
-        if key in ('Check-Date', 'Check-Valid-Until') and value.lower() not in ('yes', 'true', '1'):
+        if key in ('check-date', 'check-valid-until') and value not in ('yes', 'true', '1'):
             raise ValueError('weakened-source-validity')
-        if key.startswith(('Allow-', 'Valid-Until-')):
+        if key.startswith(('allow-', 'valid-until-')):
             raise ValueError('unsupported-source-security-override')
 
 
@@ -55,6 +57,7 @@ def parse_mirrors(text):
 
 
 def source_fields(block):
+    reject_unsafe_source_metadata(block)
     fields = {}
     for line in block.splitlines():
         if not line.strip() or line.startswith('#'):
@@ -63,13 +66,6 @@ def source_fields(block):
         if not match or match[1] in fields:
             raise ValueError('unsupported-deb822-or-folding')
         fields[match[1]] = match[2].strip()
-    if fields.get('Trusted', '').lower() in ('yes', 'true', '1'):
-        raise ValueError('weakened-source-trust')
-    for key in ('Check-Date', 'Check-Valid-Until'):
-        if fields.get(key, 'yes').lower() not in ('yes', 'true', '1'):
-            raise ValueError('weakened-source-validity')
-    if any(key.startswith(('Allow-', 'Valid-Until-')) for key in fields):
-        raise ValueError('unsupported-source-security-override')
     return fields
 
 
