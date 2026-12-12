@@ -24,8 +24,8 @@ nonproduction evidence, not Google popup or deployed authenticated API proof.
 CI runs inside the reviewed, digest-pinned E2E runtime image, which supplies
 Chromium's Ubuntu libraries independently of this job. The job downloads only
 the Chromium revision locked by `client/package-lock.json` into
-`PLAYWRIGHT_BROWSERS_PATH`; it does not run Playwright's `install-deps` or
-`--with-deps` package installation.
+`PLAYWRIGHT_BROWSERS_PATH`; its controlled resolver probe cannot reach the real
+package manager, so no Ubuntu packages are installed by the job.
 
 The CI setup calls Playwright's real `install-deps chromium` resolver with a
 controlled `apt-get` replacement that records the attempted Ubuntu resolution
