@@ -47,9 +47,14 @@ test("a 502 followed by an authoritative failed test does not rerun", async () =
     expect(result.output).not.toMatch(/never reached a runner|lost their runner|Re-queued/);
 });
 
-test("exhausted gateway failures stop after three reads and bounded real delays", async () => {
-    const result = await runRecovery([gatewayFailure, gatewayFailure, gatewayFailure]);
-    expectUnavailable(result, 3);
+test("exhausted gateway failures stop after both bounded page representations", async () => {
+    const result = await runRecovery(Array(6).fill(gatewayFailure));
+    expect(result.status).toBe(1);
+    expect(result.output).not.toMatch(noClassification);
+    expect(result.requests).toEqual([
+        ...Array(3).fill(get),
+        ...Array(3).fill(get.replace("per_page=100", "per_page=10")),
+    ]);
     expect(result.calls[1].at - result.calls[0].at).toBeGreaterThanOrEqual(2000);
     expect(result.calls[2].at - result.calls[1].at).toBeGreaterThanOrEqual(4000);
     expect(result.elapsed).toBeLessThan(30_000);
@@ -94,14 +99,17 @@ test("one incomplete job prevents classification of an otherwise eligible siblin
     }]), 1);
 });
 
-test("a complete first page keeps the existing recovery route when more than 100 jobs exist", async () => {
+test("a complete first page cannot classify until the remaining jobs are read", async () => {
     const jobs = Array.from({ length: 100 }, (_, index) => job({
         id: 456 + index,
         name: `job-${index}`,
         conclusion: index === 0 ? "cancelled" : "success",
     }));
-    const result = await runRecovery([{ status: 200, body: { total_count: 101, jobs } }]);
+    const result = await runRecovery([
+        { status: 200, body: { total_count: 101, jobs } },
+        { status: 200, body: { total_count: 101, jobs: [job({ id: 900, conclusion: "success" })] } },
+    ]);
     expect(result.status).toBe(0);
     expect(result.output).toContain("1 job(s) in run 123 never reached a runner");
-    expect(result.requests).toEqual([get, `POST ${failedJobsEndpoint}`]);
+    expect(result.requests).toEqual([get, `${get}&page=2`, `POST ${failedJobsEndpoint}`]);
 });
