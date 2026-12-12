@@ -7,6 +7,13 @@ export default defineConfig({
     timeout: 30000,
     workers: 1,
     retries: 0,
-    use: { baseURL: "http://127.0.0.1:57100", headless: true, trace: "off", screenshot: "off", video: "off" },
+    use: {
+        baseURL: "http://127.0.0.1:57100",
+        headless: true,
+        launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
+        trace: "off",
+        screenshot: "off",
+        video: "off",
+    },
     reporter: "list",
 });

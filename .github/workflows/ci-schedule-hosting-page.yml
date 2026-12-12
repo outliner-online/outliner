@@ -11,7 +11,11 @@ permissions:
 jobs:
   schedule-hosting-page:
     runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.65.2-jammy@sha256:46f326bfdc573a03f8502f45190077ab6b96ebd44b2b74550a570c22c5b045a0
     timeout-minutes: 15
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -30,10 +34,20 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/firebase-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
           echo "$RUNNER_TEMP/firebase-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          client/node_modules/.bin/playwright install --with-deps chromium
+          bash scripts/ci/install-schedule-hosting-browser.sh
+      - name: Verify browser preparation and failure propagation
+        shell: bash
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v
       - name: Verify real private Hosting and Functions boundary
         shell: bash
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          bash scripts/test-schedule-page-hosting.sh
+          printf 'Contract commit: %s\n' "$GITHUB_SHA"
+          export SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER="$RUNNER_TEMP/schedule-apt-probe"
+          PATH="$PWD/scripts/tests/fixtures/schedule-browser-unavailable-bin:$PATH" \
+            SCHEDULE_HOSTING_REAL_CONTRACT=1 \
+            bash scripts/run-schedule-page-hosting-job.sh \
+              client/node_modules/.bin/playwright install-deps chromium -- \
+              python3 -m unittest \
+                scripts.tests.test_schedule_hosting_browser_runtime.ScheduleHostingBrowserRuntime.test_verified_executable_reaches_clean_contract -v
+          test -s "$SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"
