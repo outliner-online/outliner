@@ -18,6 +18,34 @@ if (entry === path.resolve("scripts/tests/dependabot-docker-selection-smoke.mjs"
     record({ kind: "updater-smoke-start", pid: process.pid });
 }
 
+if (/\/_actions\/actions\/upload-artifact\/[^/]+\/dist\/upload\/index\.js$/.test(entry)) {
+    assert.equal(process.env.INPUT_NAME, `dependabot-docker-selection-${identity.runAttempt}`);
+    record({
+        kind: "artifact-upload-start",
+        stage: process.env.INPUT_OVERWRITE === "true" ? "recovery" : "initial",
+        pid: process.pid,
+    });
+}
+
+if (process.env.DEPENDABOT_FIXTURE_DOWNLOAD_STAGE) {
+    assert.match(entry, /\/_actions\/actions\/download-artifact\/[^/]+\/dist\/index\.js$/);
+    const stage = process.env.DEPENDABOT_FIXTURE_DOWNLOAD_STAGE;
+    assert.ok(stage === "initial" || stage === "recovery");
+    const selectedArtifactId = process.env.DEPENDABOT_FIXTURE_SELECTED_ARTIFACT_ID;
+    assert.match(selectedArtifactId ?? "", /^[1-9]\d*$/);
+    assert.equal(process.env["INPUT_ARTIFACT-IDS"]?.trim(), selectedArtifactId);
+    assert.equal(process.env.INPUT_NAME ?? "", "");
+    record({ kind: "artifact-download-start", stage, selectedArtifactId, pid: process.pid });
+    if (process.env.DEPENDABOT_FIXTURE_HIDE_ARTIFACT === "true") {
+        const { installVisibilityControl } = require("./visibility.cjs");
+        const expected = new URL(process.env.ACTIONS_RESULTS_URL);
+        assert.equal(expected.protocol, "https:");
+        installVisibilityControl(https, expected.origin, selectedArtifactId,
+            row => record({ ...row, stage, pid: process.pid }));
+        syncBuiltinESMExports();
+    }
+}
+
 if (process.env.DEPENDABOT_FIXTURE_CREATE_TIMEOUT === "true") {
     assert.match(entry, /\/_actions\/actions\/upload-artifact\/[^/]+\/dist\/upload\/index\.js$/);
     const expected = new URL(process.env.ACTIONS_RESULTS_URL);
