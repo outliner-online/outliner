@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
     testDir: "./e2e/compose-onprem",
+    reporter: process.env.COMPOSE_CI_PROGRESS ? [["list"], ["../scripts/ci/compose-reporter.cjs"]] : undefined,
     fullyParallel: false,
     workers: 1,
     retries: 0,

@@ -173,7 +173,7 @@ def main():
             event_value = progress.get('event', 'phase')
             attempt_value = progress.get('attempt')
             event_clock = progress.get('wall_seconds')
-            if (event_value not in ('phase', 'attempt_end')
+            if (event_value not in ('phase', 'attempt_end', 'prerequisite')
                     or (event_value == 'phase' and phase_value not in (
                         'pre_readiness', 'readiness', 'post_readiness', 'completion'))
                     or type(attempt_value) is not int or attempt_value not in (1, 2)
@@ -183,6 +183,13 @@ def main():
             if elapsed < -0.02 or elapsed > observed_elapsed + 0.02:
                 continue
             elapsed = max(0, elapsed)
+            if event_value == 'prerequisite':
+                prerequisite = progress.get('prerequisite')
+                if prerequisite in ('node', 'pm2', 'java', 'curl', 'nc', 'lsof',
+                                    'configuration', 'environment_files', 'server_build',
+                                    'port_cleanup', 'service_readiness', 'ready'):
+                    record['prerequisite'] = prerequisite
+                continue
             if event_value == 'attempt_end':
                 if startup_attempts and startup_attempts[-1]['attempt'] == attempt_value:
                     end_current_attempt(elapsed)
@@ -239,7 +246,7 @@ def main():
                 'updated_at', 'exit_code', 'reason', 'pid', 'budget_seconds',
                 'startup_completed', 'retained_service_processes', 'remaining_processes',
                 'process_snapshot', 'cleanup_error', 'error',
-                'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds',
+                'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds', 'prerequisite',
             }
             for key in record.keys() - allowed:
                 del record[key]

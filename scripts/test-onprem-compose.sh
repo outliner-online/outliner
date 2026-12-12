@@ -2,6 +2,9 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+mark() { node "$ROOT/scripts/ci/compose-progress.cjs" "$1"; }
+mark suite-entry
+
 export OUTLINER_LOCAL_PASSWORD=${OUTLINER_LOCAL_PASSWORD:-compose-smoke-password}
 export OUTLINER_DATA_DIR=${OUTLINER_DATA_DIR:-"$(mktemp -d)/data"}
 export OUTLINER_ONPREM_PORT=${OUTLINER_ONPREM_PORT:-17070}
@@ -20,6 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+mark intentional-config-fixtures
 if env -u OUTLINER_LOCAL_PASSWORD "${COMPOSE[@]}" config --quiet >/dev/null 2>&1; then
   echo "compose unexpectedly accepted a missing OUTLINER_LOCAL_PASSWORD" >&2
   exit 1
@@ -29,8 +33,11 @@ if env -u OUTLINER_DATA_DIR "${COMPOSE[@]}" config --quiet >/dev/null 2>&1; then
   exit 1
 fi
 "${COMPOSE[@]}" config --quiet
+mark compose-build
 "${COMPOSE[@]}" build
+mark compose-startup
 "${COMPOSE[@]}" up -d --wait
+mark runtime-checks
 
 # Verify the running application image, not the host toolchain or a build-stage
 # image, uses the required Node.js LTS major.
@@ -57,10 +64,14 @@ if [[ "$runtime_network" != "true" || "$app_networks" != *"outliner-onprem_runti
 fi
 
 cd "$ROOT/client"
+mark browser-runner
 npx playwright test --config playwright.compose-onprem.config.ts
+mark post-browser-audit
 
 if [[ -s "$OUTLINER_EGRESS_AUDIT_DIR/attempts.jsonl" ]]; then
   echo "on-prem server attempted external runtime access:" >&2
   cat "$OUTLINER_EGRESS_AUDIT_DIR/attempts.jsonl" >&2
   exit 1
 fi
+
+mark complete
