@@ -70,6 +70,18 @@ class Evidence(unittest.TestCase):
             'retry-update', 100,
             evidence.replace('Invalid response from proxy: HTTP/1.0 503', 'proxy detail 503')))
 
+    def test_optional_backports_refusal_with_acquired_required_indexes_is_partial(self):
+        evidence = (
+            'Hit:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+            'Hit:2 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+            'Err:3 https://archive.ubuntu.com/ubuntu resolute-backports InRelease\n'
+            '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+            'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/'
+            'resolute-backports/InRelease  503  Service Unavailable\n')
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100, evidence, required_candidates_available=True))
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
     def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
         base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
                 '  503  Service Unavailable [IP: 127.0.0.1 443]\n')

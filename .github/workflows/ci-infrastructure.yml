@@ -72,7 +72,7 @@ jobs:
           mkdir -p job_logs
           node -e 'const e=require("./job_logs/direct-runner-fixture-build.json"); if(e.outcome!=="success"||e.exitCode!==0) process.exit(1)'
           groups=(
-            'success,observed-lookalike-rejected,observed-total-failure-no-legacy,microsoft-only-no-ubuntu,unavailable,missing,nonroot-playwright-slow'
+            'success,observed-lookalike-rejected,observed-total-failure-no-legacy,observed-partial-fallback,microsoft-only-no-ubuntu,unavailable,missing,nonroot-playwright-slow'
             'observed-layout-failover,observed-unsafe-rejected,microsoft-unrelated-403,install-failure,slow,nonroot-success'
           )
           pids=()

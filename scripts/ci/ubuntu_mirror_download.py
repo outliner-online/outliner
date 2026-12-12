@@ -599,7 +599,7 @@ def retry_evidence(code, text):
     return True, 'target-pool-native-fetch-failure'
 
 
-def archive_unavailable_evidence(stage, code, text):
+def archive_unavailable_evidence(stage, code, text, required_candidates_available=False):
     """Confirm that the configured archive fallback explicitly refused service.
 
     This is deliberately narrower than retry eligibility. A timeout, an APT
@@ -629,6 +629,15 @@ def archive_unavailable_evidence(stage, code, text):
             not uri.startswith('https://archive.ubuntu.com/ubuntu')
             and private_mirror_failure.fullmatch(uri) is None
             for uri in failures)):
+        return False
+    # A failed optional pocket does not prove that required-package sources
+    # are unavailable. Fresh fallback runs expose acquired base/update package
+    # indexes in native APT output; preserve the strict update failure without
+    # upgrading that partial result to a confirmed archive outage.
+    usable_suites = set(re.findall(
+        r'(?m)^(?:Get|Hit):\d+\s+https://archive\.ubuntu\.com/ubuntu\s+'
+        r'(resolute(?:-updates)?)\s+InRelease(?:\s|$)', text))
+    if required_candidates_available and {'resolute', 'resolute-updates'} <= usable_suites:
         return False
     # Require a definite server-side refusal in native APT output. APT retains
     # an HTTP proxy's arbitrary reason phrase, so the native "Invalid response
@@ -708,6 +717,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         directory = Path(temp)
         directory.chmod(0o755)
         stage_logs = {}
+        fallback_options = None
         microsoft_independence_candidate = has_unrelated_microsoft_source(etc)
         initial_options = apt_options()
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
@@ -735,6 +745,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             print('APT-MIRROR stage=' + stage + ' exit=' + str(code) + ' ended=' + str(time.time()), flush=True)
             return code
         def retry(code, omit_microsoft=False, stage_prefix=''):
+            nonlocal fallback_options
             evidence = stage_logs.get(stage_prefix + 'download-first')
             if not evidence or evidence['code'] != code or not evidence['complete']:
                 print('APT-MIRROR fallback-refused reason=incomplete-download-first-evidence', flush=True)
@@ -746,16 +757,24 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 return None
             # Use a fresh private copy. Never overwrite the image mirror/source files.
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
-            return [*apt_options(), *copy_sources(
+            fallback_options = [*apt_options(), *copy_sources(
                 etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
+            return fallback_options
         result = pipeline(run, transaction, initial_options, packages, remaining, retry)
         if result:
             for fallback_stage in ('retry-update', 'download-retry'):
                 evidence = stage_logs.get(fallback_stage)
+                required_candidates_available = False
+                if fallback_stage == 'retry-update' and fallback_options is not None:
+                    try:
+                        required_candidates_available = bool(transaction(fallback_options, packages))
+                    except subprocess.SubprocessError:
+                        pass
                 if (evidence and evidence['complete']
                         and archive_unavailable_evidence(
                             fallback_stage, evidence['code'],
-                            evidence['path'].read_text(errors='replace'))):
+                            evidence['path'].read_text(errors='replace'),
+                            required_candidates_available)):
                     print('APT-MIRROR runner-setup archive-unavailable stage=' +
                           fallback_stage +
                           ' evidence=primary-transport-and-fallback-service-unavailable',
