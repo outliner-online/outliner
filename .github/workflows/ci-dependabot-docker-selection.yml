@@ -18,8 +18,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Verify smoke install recovery controls
+        run: python3 -m unittest scripts.tests.test_dependabot_smoke_install -v
+
       - name: Install smoke harness dependencies
-        run: npm ci --prefix scripts/tests --ignore-scripts --no-audit --no-fund
+        run: bash scripts/ci/install-dependabot-smoke-harness.sh
 
       - name: Install the pinned Dependabot CLI
         env:

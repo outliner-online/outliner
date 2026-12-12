@@ -6,6 +6,9 @@ category: environment
 status: implemented
 components:
 - .github/dependabot.yml
+- .github/workflows/ci-dependabot-docker-selection.yml
+- scripts/ci/install-dependabot-smoke-harness.sh
 tests:
 - scripts/tests/env-dependabot-actions-and-docker-coverage-b8751e2c.spec.ts
 - scripts/tests/dependabot-docker-selection-smoke.mjs
+- scripts/tests/test_dependabot_smoke_install.py
