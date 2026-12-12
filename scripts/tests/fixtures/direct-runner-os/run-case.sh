@@ -211,8 +211,8 @@ start_partial_alternative() {
     >/dev/null 2>&1
   cp /usr/local/share/ca-certificates/archive-fixture.crt /tmp/archive-fixture.crt
   update-ca-certificates >/dev/null
-  echo '127.0.0.1 archive.ubuntu.com' >> /etc/hosts
-  echo 'Acquire::https::Proxy::archive.ubuntu.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  # Route only native APT through the control; urllib retains public DNS.
+  echo 'Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18092";' >> /etc/apt/apt.conf.d/80fixture-proxy
   python3 -u /fixture/scripts/tests/fixtures/direct-runner-os/partial-alternative.py \
     > /tmp/partial-alternative.log 2>&1 &
   partial_pid=$!

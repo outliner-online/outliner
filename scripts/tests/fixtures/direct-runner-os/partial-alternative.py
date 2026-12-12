@@ -1,7 +1,10 @@
 """Serve the real signed fallback except for an optional backports pocket."""
 
 import http.server
+import select
+import socket
 import ssl
+import threading
 import urllib.error
 import urllib.request
 
@@ -32,10 +35,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
-server = http.server.ThreadingHTTPServer(('0.0.0.0', 443), Handler)
+class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_CONNECT(self):
+        if self.path != 'archive.ubuntu.com:443':
+            self.send_error(403, 'only the configured fallback is controlled')
+            return
+        with socket.create_connection(('127.0.0.1', 18444), timeout=10) as upstream:
+            self.send_response(200, 'Connection established')
+            self.end_headers()
+            self.close_connection = True
+            while True:
+                readable, _, _ = select.select((self.connection, upstream), (), (), 60)
+                if not readable:
+                    return
+                for source in readable:
+                    data = source.recv(65536)
+                    if not data:
+                        return
+                    destination = upstream if source is self.connection else self.connection
+                    destination.sendall(data)
+
+
+# Only APT's explicit proxy targets this server. Keep public DNS unchanged so
+# both forwarding fixtures acquire real signed bytes without proxy-env reliance.
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 18444), Handler)
 server.daemon_threads = True
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain('/tmp/archive-fixture.crt', '/tmp/archive-fixture.key')
 server.socket = context.wrap_socket(server.socket, server_side=True)
+proxy = http.server.ThreadingHTTPServer(('127.0.0.1', 18092), ProxyHandler)
+proxy.daemon_threads = True
+threading.Thread(target=proxy.serve_forever, daemon=True).start()
 print('PARTIAL_ALTERNATIVE_LISTENING', flush=True)
 server.serve_forever()
