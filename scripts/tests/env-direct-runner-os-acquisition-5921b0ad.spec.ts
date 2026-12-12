@@ -291,6 +291,9 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_GENERIC_FAILURE_REJECTED");
         expect(log).toContain("MICROSOFT_UNRELATED_FIREFOX_LAUNCHED");
+        expect(log).toContain("UBUNTU_SIGNED_SNAPSHOT_PREPARED");
+        expect(log).toContain("MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED");
+        expect(log).toContain("UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
         expect(log).toContain("stage=ready exit=0");
     },

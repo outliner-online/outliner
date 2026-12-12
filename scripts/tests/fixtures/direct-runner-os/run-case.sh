@@ -117,6 +117,7 @@ pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
     f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
     f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
 PY
+  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs capture
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
@@ -250,12 +251,46 @@ server.socket = context.wrap_socket(server.socket, server_side=True)
 print('MICROSOFT_SOURCE_LISTENING', flush=True)
 server.serve_forever()
 PY
-  python3 -u /tmp/microsoft-403.py >/tmp/microsoft-source.log 2>&1 &
+  : > /tmp/microsoft-source.log
+  python3 -u /tmp/microsoft-403.py >>/tmp/microsoft-source.log 2>&1 &
   microsoft_pid=$!
   trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
   grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log
   printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
+}
+
+start_ubuntu_index_replay() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=archive.ubuntu.com \
+    -addext 'subjectAltName=DNS:archive.ubuntu.com,DNS:security.ubuntu.com' \
+    -keyout /tmp/ubuntu-snapshot.key -out /usr/local/share/ca-certificates/ubuntu-snapshot.crt >/dev/null 2>&1
+  update-ca-certificates >/dev/null
+  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs serve > /tmp/ubuntu-snapshot.log 2>&1 &
+  snapshot_pid=$!
+  trap 'cat /tmp/microsoft-source.log /tmp/ubuntu-snapshot.log; kill "$microsoft_pid" "$snapshot_pid" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do
+    if curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null; then break; fi
+    sleep .05
+  done
+  curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null
+  # Public index acquisition is deliberately unavailable in the timed phases.
+  # The proxy serves only the original signed Ubuntu snapshot; it has no upstream.
+  cat > /etc/apt/apt.conf.d/98fixture-ubuntu-snapshot <<'EOF'
+Acquire::http::Proxy "http://127.0.0.1:9";
+Acquire::https::Proxy "http://127.0.0.1:9";
+Acquire::http::Proxy::us-east-2.ec2.archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::http::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::http::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::packages.microsoft.com "DIRECT";
+#clear Acquire::CompressionTypes::Order;
+Acquire::CompressionTypes::Order { "gz"; };
+Acquire::By-Hash "false";
+Acquire::Languages "none";
+EOF
+  echo MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED
 }
 
 prepare_microsoft_phase() {
@@ -397,6 +432,7 @@ case "$1" in
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
     start_microsoft_refusal
+    start_ubuntu_index_replay
     prepare_microsoft_phase overlap 3 0
     cat /tmp/microsoft-provider-preconditions
     grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
@@ -438,6 +474,7 @@ case "$1" in
     grep -q '"browserEngine":"firefox".*"status":"launched"' /tmp/microsoft-setup.log
     echo MICROSOFT_UNRELATED_FIREFOX_LAUNCHED
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
+    grep -q 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/' /tmp/ubuntu-snapshot.log
     echo MICROSOFT_UNRELATED_403_READY
     ;;
   observed-layout-failover)
