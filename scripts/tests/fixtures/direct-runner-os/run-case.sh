@@ -117,6 +117,7 @@ pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
     f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
     f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
 PY
+  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs capture
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
@@ -258,7 +259,8 @@ server.socket = context.wrap_socket(server.socket, server_side=True)
 print('MICROSOFT_SOURCE_LISTENING', flush=True)
 server.serve_forever()
 PY
-  python3 -u /tmp/microsoft-403.py >/tmp/microsoft-source.log 2>&1 &
+  : > /tmp/microsoft-source.log
+  python3 -u /tmp/microsoft-403.py >>/tmp/microsoft-source.log 2>&1 &
   microsoft_pid=$!
   trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
@@ -276,6 +278,171 @@ assert_no_outage_phase() {
       return 1
     fi
   done
+}
+
+start_ubuntu_index_replay() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=archive.ubuntu.com \
+    -addext 'subjectAltName=DNS:archive.ubuntu.com,DNS:security.ubuntu.com' \
+    -keyout /tmp/ubuntu-snapshot.key -out /usr/local/share/ca-certificates/ubuntu-snapshot.crt >/dev/null 2>&1
+  update-ca-certificates >/dev/null
+  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs serve > /tmp/ubuntu-snapshot.log 2>&1 &
+  snapshot_pid=$!
+  trap 'cat /tmp/microsoft-source.log /tmp/ubuntu-snapshot.log; kill "$microsoft_pid" "$snapshot_pid" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do
+    if curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null; then break; fi
+    sleep .05
+  done
+  curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null
+  # Public index acquisition is deliberately unavailable in the timed phases.
+  # The proxy serves only the original signed Ubuntu snapshot; it has no upstream.
+  cat > /etc/apt/apt.conf.d/98fixture-ubuntu-snapshot <<'EOF'
+Acquire::http::Proxy "http://127.0.0.1:9";
+Acquire::https::Proxy "http://127.0.0.1:9";
+Acquire::http::Proxy::us-east-2.ec2.archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::http::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::http::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
+Acquire::https::Proxy::packages.microsoft.com "DIRECT";
+#clear Acquire::CompressionTypes::Order;
+Acquire::CompressionTypes::Order { "gz"; };
+Acquire::By-Hash "false";
+Acquire::Languages "none";
+EOF
+  echo MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED
+}
+
+prepare_microsoft_phase() {
+  local phase=$1
+  local supplies_required=$2
+  local stale_catalog=$3
+
+  # Every invocation of the production setup must begin from its own checked
+  # package and source state.  In particular, do not let a preceding control's
+  # failed (or unexpectedly successful) transaction decide the next result.
+  dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
+  if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+    echo "$phase: required package lsof was not removed" >&2
+    exit 1
+  fi
+  rm -f /var/lib/apt/lists/*packages.microsoft.com* /var/cache/apt/archives/lsof_*.deb
+  write_observed_layout
+  write_microsoft_catalog "$supplies_required" "$stale_catalog"
+  : > /tmp/microsoft-source.log
+
+  grep -Fxq \
+    'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' \
+    /etc/apt/sources.list.d/microsoft-prod.list || {
+      echo "$phase: Microsoft source prerequisite is missing" >&2; exit 1;
+    }
+  grep -q '^URIs: mirror+file:/etc/apt/apt-mirrors.txt$' /etc/apt/sources.list.d/ubuntu.sources || {
+    echo "$phase: observed Ubuntu source prerequisite is missing" >&2; exit 1;
+  }
+  test -s /tmp/microsoft-repo/Release -a -s /tmp/microsoft-repo/Release.gpg || {
+    echo "$phase: Microsoft catalog prerequisite is missing" >&2; exit 1;
+  }
+  if [ "$stale_catalog" = 1 ]; then
+    grep -q '^Date: Sat, 01 Jan 2000 00:00:00 +0000$' /tmp/microsoft-repo/Release || {
+      echo "$phase: stale catalog prerequisite is missing" >&2; exit 1;
+    }
+  elif grep -q '^Date: Sat, 01 Jan 2000 00:00:00 +0000$' /tmp/microsoft-repo/Release; then
+    echo "$phase: catalog unexpectedly contains stale evidence" >&2
+    exit 1
+  fi
+  echo "MICROSOFT_PHASE_PREREQUISITES phase=$phase package=lsof-missing source=observed catalog=prepared"
+}
+
+validate_overlap_rejection() {
+  local setup_log=$1
+  local source_log=$2
+  local status=$3
+  if [ "$status" -eq 0 ]; then
+    echo 'overlap: setup unexpectedly succeeded' >&2; return 1
+  fi
+  grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' "$source_log" || {
+    echo 'overlap: phase-local Microsoft InRelease 403 is missing' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' "$setup_log" || {
+    echo 'overlap: required-package overlap rejection is missing' >&2; return 1;
+  }
+  if grep -q 'Direct-runner stage: ready' "$setup_log"; then
+    echo 'overlap: setup reached forbidden ready stage' >&2; return 1
+  fi
+  echo MICROSOFT_UNPROVEN_403_REJECTED
+}
+
+validate_stale_rejection() {
+  local setup_log=$1
+  local source_log=$2
+  local status=$3
+  if [ "$status" -eq 0 ]; then
+    echo 'stale-catalog: setup unexpectedly succeeded' >&2; return 1
+  fi
+  grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' "$source_log" || {
+    echo 'stale-catalog: phase-local Microsoft InRelease 403 is missing' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' "$setup_log" || {
+    echo 'stale-catalog: independence proof did not start' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence phase=catalog-freshness result=rejected reason=not-current' \
+    "$setup_log" || {
+      echo 'stale-catalog: phase-local freshness rejection is missing' >&2; return 1;
+    }
+  if grep -q 'proof=microsoft-source-independence status=established' "$setup_log"; then
+    echo 'stale-catalog: independence was unexpectedly established' >&2; return 1
+  fi
+  if grep -q 'Direct-runner stage: ready' "$setup_log"; then
+    echo 'stale-catalog: setup reached forbidden ready stage' >&2; return 1
+  fi
+  echo MICROSOFT_STALE_403_REJECTED
+}
+
+run_microsoft_phase_oracle_controls() {
+  local directory=/tmp/microsoft-phase-oracle-controls
+  local setup_log=$directory/setup.log
+  local source_log=$directory/source.log
+  local output=$directory/output.log
+  mkdir -p "$directory"
+  printf '%s\n' 'MICROSOFT_SOURCE_RESPONSE 403 /ubuntu/26.04/prod/dists/resolute/InRelease' > "$source_log"
+
+  printf '%s\n' \
+    'APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap' \
+    'Direct-runner stage: ready' > "$setup_log"
+  if validate_overlap_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+    echo 'overlap oracle accepted a forbidden ready marker' >&2; exit 1
+  fi
+  if grep -q MICROSOFT_UNPROVEN_403_REJECTED "$output"; then
+    echo 'overlap oracle emitted its rejection marker after failure' >&2; exit 1
+  fi
+  echo MICROSOFT_OVERLAP_FORBIDDEN_READY_REJECTED
+
+  for forbidden in \
+    'APT-MIRROR proof=microsoft-source-independence status=established' \
+    'Direct-runner stage: ready'; do
+    printf '%s\n' \
+      'APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403' \
+      'APT-MIRROR proof=microsoft-source-independence phase=catalog-freshness result=rejected reason=not-current' \
+      "$forbidden" > "$setup_log"
+    if validate_stale_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+      echo "stale-catalog oracle accepted forbidden evidence: $forbidden" >&2; exit 1
+    fi
+    if grep -q MICROSOFT_STALE_403_REJECTED "$output"; then
+      echo 'stale-catalog oracle emitted its rejection marker after forbidden evidence' >&2; exit 1
+    fi
+  done
+  echo MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED
+
+  printf '%s\n' \
+    'APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403' \
+    'APT-MIRROR contract/setup failure; no retry' > "$setup_log"
+  if validate_stale_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+    echo 'stale-catalog oracle accepted a generic post-start failure' >&2; exit 1
+  fi
+  if grep -q MICROSOFT_STALE_403_REJECTED "$output"; then
+    echo 'stale-catalog oracle emitted its rejection marker after generic failure' >&2; exit 1
+  fi
+  echo MICROSOFT_STALE_GENERIC_FAILURE_REJECTED
 }
 
 case "$1" in
@@ -319,10 +486,13 @@ EOF
     echo "UNRELATED_INSTALL_FAILURE_VERIFIED exit=$status"
     ;;
   microsoft-unrelated-403)
+    run_microsoft_phase_oracle_controls
     warm_microsoft_control
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
-    start_microsoft_refusal 3
+    start_microsoft_refusal
+    start_ubuntu_index_replay
+    prepare_microsoft_phase overlap 3 0
     cat /tmp/microsoft-provider-preconditions
     grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
     provider=$(sed -n 's/^INSTALLED_SELECTED_PROVIDER //p' /tmp/microsoft-provider-preconditions)
@@ -334,30 +504,21 @@ EOF
     # Certificate-store maintenance is intentionally completed before the
     # observed runner layout is installed. This keeps the fixture's effective
     # APT source contract deterministic across base-image hook changes.
-    write_observed_layout
     test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/InRelease)" = 403
     grep -q 'MICROSOFT_SOURCE_REQUEST /ubuntu/26.04/prod/dists/resolute/InRelease' /tmp/microsoft-source.log
+    # The curl prerequisite probe is not evidence for the setup invocation.
+    : > /tmp/microsoft-source.log
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
-    test "$status" -ne 0
-    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
-    echo MICROSOFT_UNPROVEN_403_REJECTED
+    validate_overlap_rejection /tmp/microsoft-unproven.log /tmp/microsoft-source.log "$status"
 
-    write_microsoft_catalog 0 1
-    : > /tmp/microsoft-source.log
+    prepare_microsoft_phase stale-catalog 0 1
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
-    test "$status" -ne 0
-    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
-    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
-    ! grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log
-    echo MICROSOFT_STALE_403_REJECTED
+    validate_stale_rejection /tmp/microsoft-stale.log /tmp/microsoft-source.log "$status"
 
-    write_microsoft_catalog
-    : > /tmp/microsoft-source.log
+    prepare_microsoft_phase unrelated-source 0 0
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
     grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
@@ -369,7 +530,10 @@ EOF
     fi
     grep -q 'MICROSOFT_SOURCE_REQUEST .*/Release.gpg' /tmp/microsoft-source.log
     test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
+    grep -q '"browserEngine":"firefox".*"status":"launched"' /tmp/microsoft-setup.log
+    echo MICROSOFT_UNRELATED_FIREFOX_LAUNCHED
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
+    grep -q 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/' /tmp/ubuntu-snapshot.log
     echo MICROSOFT_UNRELATED_403_READY
     ;;
   observed-layout-failover)

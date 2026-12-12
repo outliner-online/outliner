@@ -285,8 +285,24 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
         expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
         expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=overlap package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=stale-catalog package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=unrelated-source package=lsof-missing source=observed catalog=prepared",
+        );
         expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
+        expect(log).toContain("MICROSOFT_OVERLAP_FORBIDDEN_READY_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_GENERIC_FAILURE_REJECTED");
+        expect(log).toContain("MICROSOFT_UNRELATED_FIREFOX_LAUNCHED");
+        expect(log).toContain("UBUNTU_SIGNED_SNAPSHOT_PREPARED");
+        expect(log).toContain("MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED");
+        expect(log).toContain("UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
         expect(log).toContain("stage=ready exit=0");
     },
