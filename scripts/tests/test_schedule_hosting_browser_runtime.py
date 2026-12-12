@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +40,19 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             "name:Verify browser preparation and failure propagation",
             "name:Verify real private Hosting and Functions boundary",
         ])
+
+    def workflow_install_script(self, workflow):
+        step = "      - name: Install locked dependencies and emulator tools\n"
+        self.assertIn(step, workflow)
+        remainder = workflow.split(step, 1)[1]
+        run_block = remainder.split("        run: |\n", 1)[1]
+        lines = []
+        for line in run_block.splitlines():
+            if line.startswith("          ") or not line:
+                lines.append(line)
+            else:
+                break
+        return textwrap.dedent("\n".join(lines))
 
     def test_preparation_survives_failed_dependency_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -181,6 +195,57 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)
+
+    def test_same_step_mandatory_package_retrieval_blocks_browser_setup(self):
+        workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            fake_bin = directory / "bin"
+            fake_bin.mkdir()
+            installer_marker = directory / "installer-ran"
+            retrieval_marker = directory / "retrieval-ran"
+            (fake_bin / "npm").write_text("#!/bin/sh\nexit 0\n")
+            (fake_bin / "bash").write_text(
+                "#!/bin/sh\n"
+                'printf "%s\\n" "$*" > "$SCHEDULE_INSTALLER_MARKER"\n'
+                "exit 0\n"
+            )
+            (fake_bin / "fetch-browser-packages").write_text(
+                "#!/bin/sh\n"
+                'touch "$SCHEDULE_RETRIEVAL_MARKER"\n'
+                "exit 42\n"
+            )
+            for executable in fake_bin.iterdir():
+                executable.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env['PATH']}"
+            env["RUNNER_TEMP"] = str(directory)
+            env["GITHUB_PATH"] = str(directory / "github-path")
+            env["SCHEDULE_INSTALLER_MARKER"] = str(installer_marker)
+            env["SCHEDULE_RETRIEVAL_MARKER"] = str(retrieval_marker)
+
+            unchanged = subprocess.run(
+                ["/bin/bash", "-c", self.workflow_install_script(workflow)],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+            self.assertIn("scripts/ci/install-schedule-hosting-browser.sh",
+                          installer_marker.read_text())
+
+            installer_marker.unlink()
+            mutated = workflow.replace(
+                "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
+                "          fetch-browser-packages\n"
+                "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
+            )
+            blocked = subprocess.run(
+                ["/bin/bash", "-c", self.workflow_install_script(mutated)],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(blocked.returncode, 42, blocked.stderr)
+            self.assertTrue(retrieval_marker.exists())
+            self.assertFalse(installer_marker.exists())
 
 
 if __name__ == "__main__":
