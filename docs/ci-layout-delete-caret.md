@@ -80,3 +80,9 @@ reliable. A subsequent focused run of the same demo case passed once on the
 original component (15.4 seconds) and once with the correction (17.0 seconds),
 both with zero retries. That comparison found no deterministic regression; it
 does not establish the cause of the intermittent route lookup failure.
+
+After the shared component change, the ordinary Chromium basic regression passed
+all 48 cases in 1.6 minutes. The ordinary Firefox selection-basic runner passed
+all 19 cases in 1.2 minutes and verified their execution in Firefox 159.0. Neither
+run had skipped or flaky cases. The client production build and both required
+TypeScript checks (`client/e2e/tsconfig.json` and `client/tsconfig.json`) passed.
