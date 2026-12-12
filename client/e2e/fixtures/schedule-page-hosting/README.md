@@ -33,7 +33,10 @@ and exits nonzero without changing the runner. That expected failure is
 non-authoritative: setup continues to the locked browser acquisition, real
 headless launch verification and isolated Hosting/Functions contract. This
 keeps the dependency-failure path exercised by the actual workflow rather than
-only by a helper test.
+only by a helper test. The workflow invokes
+`scripts/run-schedule-page-hosting-job.sh` for this entire sequence, so the
+resolver failure, verified browser, and contract share one fail-fast entry
+boundary.
 
 Before any emulator or contract command starts,
 `scripts/run-schedule-page-hosting-contract.sh` asks the locked Playwright SDK

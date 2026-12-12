@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "scripts/run-schedule-page-hosting-contract.sh"
-SETUP = ROOT / "scripts/ci/install-schedule-hosting-browser.sh"
+JOB = ROOT / "scripts/run-schedule-page-hosting-job.sh"
 UNAVAILABLE_BIN = ROOT / "scripts/tests/fixtures/schedule-browser-unavailable-bin"
 
 
@@ -17,6 +17,7 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         marker = Path(directory) / "resolver-ran"
         env = os.environ.copy()
         env["PATH"] = f"{UNAVAILABLE_BIN}:{env['PATH']}"
+        env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(directory) / "browser-root"))
         env["SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"] = str(marker)
         command = [str(ROOT / "client/node_modules/.bin/playwright"), "install-deps", "chromium"]
         return command, env, marker
@@ -28,31 +29,27 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
                 steps.append(f"uses:{line.split(':', 1)[1].strip()}")
             elif line.startswith("      - name:"):
                 name = line.split(":", 1)[1].strip()
-                if name == "Verify browser preparation and failure propagation":
-                    break
                 steps.append(f"name:{name}")
         self.assertEqual(steps, [
             "uses:actions/checkout@v7",
             "uses:actions/setup-node@v7",
             "uses:actions/setup-java@v6",
             "name:Install locked dependencies and emulator tools",
+            "name:Verify browser preparation and failure propagation",
+            "name:Verify real private Hosting and Functions boundary",
         ])
 
     def test_preparation_survives_failed_dependency_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
             resolver, env, resolver_marker = self.dependency_failure(directory)
-            setup = subprocess.run(["bash", str(SETUP), *resolver], cwd=ROOT,
-                                   env=env, capture_output=True, text=True)
-            self.assertEqual(setup.returncode, 0, setup.stderr)
-            self.assertTrue(resolver_marker.exists())
-            self.assertIn("update", resolver_marker.read_text())
-            self.assertIn("continuing with the prebuilt runtime", setup.stderr)
-
             marker = Path(directory) / "contract-ran"
             result = subprocess.run([
-                "bash", str(WRAPPER), "sh", "-c", f"touch '{marker}'",
+                "bash", str(JOB), *resolver, "--", "sh", "-c", f"touch '{marker}'",
             ], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(resolver_marker.exists())
+            self.assertIn("update", resolver_marker.read_text())
+            self.assertIn("continuing with the prebuilt runtime", result.stderr)
             self.assertTrue(marker.exists())
             self.assertIn("Verified Schedule Hosting Chromium", result.stdout)
 
@@ -62,10 +59,10 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             setup_marker = Path(directory) / "setup-ran"
             contract_marker = Path(directory) / "contract-ran"
             blocked = subprocess.run([
-                "bash", "-c", 'set -e; "$1" install-deps chromium; touch "$2"; bash "$3"; '
-                'bash "$4" sh -c "touch \'$5\'"',
-                "mandatory-browser-dependencies", resolver[0], str(setup_marker), str(SETUP),
-                str(WRAPPER), str(contract_marker),
+                "bash", "-c", 'set -e; "$1" install-deps chromium; touch "$2"; '
+                'bash "$3" "$1" install-deps chromium -- sh -c "touch \'$4\'"',
+                "mandatory-browser-dependencies", resolver[0], str(setup_marker), str(JOB),
+                str(contract_marker),
             ], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertNotEqual(blocked.returncode, 0)
             self.assertTrue(resolver_marker.exists())
@@ -150,8 +147,17 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self.assert_workflow_setup_sequence(inserted_prerequisite)
+        inserted_before_contract = workflow.replace(
+            "      - name: Verify real private Hosting and Functions boundary\n",
+            "      - name: Mandatory browser OS dependencies\n"
+            "        run: resolve-browser-dependencies\n"
+            "      - name: Verify real private Hosting and Functions boundary\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.assert_workflow_setup_sequence(inserted_before_contract)
         self.assertIn("client/node_modules/.bin/playwright install-deps chromium", workflow)
         self.assertIn("schedule-browser-unavailable-bin", workflow)
+        self.assertIn("scripts/run-schedule-page-hosting-job.sh", workflow)
         self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)

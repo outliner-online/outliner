@@ -38,13 +38,7 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/firebase-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
           echo "$RUNNER_TEMP/firebase-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          # Exercise Playwright's real Ubuntu resolver with apt unavailable;
-          # the reviewed runtime image already owns the required libraries.
-          export SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER="$RUNNER_TEMP/schedule-apt-probe"
-          PATH="$PWD/scripts/tests/fixtures/schedule-browser-unavailable-bin:$PATH" \
-            bash scripts/ci/install-schedule-hosting-browser.sh \
-            client/node_modules/.bin/playwright install-deps chromium
-          test -s "$SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"
+          bash scripts/ci/install-schedule-hosting-browser.sh
       - name: Verify browser preparation and failure propagation
         shell: bash
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v
@@ -53,5 +47,11 @@ jobs:
         run: |
           set -euo pipefail
           printf 'Contract commit: %s\n' "$GITHUB_SHA"
-          SCHEDULE_HOSTING_REAL_CONTRACT=1 python3 -m unittest \
-            scripts.tests.test_schedule_hosting_browser_runtime.ScheduleHostingBrowserRuntime.test_verified_executable_reaches_clean_contract -v
+          export SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER="$RUNNER_TEMP/schedule-apt-probe"
+          PATH="$PWD/scripts/tests/fixtures/schedule-browser-unavailable-bin:$PATH" \
+            SCHEDULE_HOSTING_REAL_CONTRACT=1 \
+            bash scripts/run-schedule-page-hosting-job.sh \
+              client/node_modules/.bin/playwright install-deps chromium -- \
+              python3 -m unittest \
+                scripts.tests.test_schedule_hosting_browser_runtime.ScheduleHostingBrowserRuntime.test_verified_executable_reaches_clean_contract -v
+          test -s "$SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"
