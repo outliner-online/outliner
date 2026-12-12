@@ -90,6 +90,12 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             'printf "%s\\n" "$*" > "$SCHEDULE_INSTALLER_MARKER"\n'
             "exit 0\n"
         )
+        for command in ["apt", "apt-get"]:
+            (fake_bin / command).write_text(
+                "#!/bin/sh\n"
+                f'printf "%s\\n" "{command} $*" > "$SCHEDULE_UNEXPECTED_COMMAND_MARKER"\n'
+                "exit 42\n"
+            )
         for executable in fake_bin.iterdir():
             executable.chmod(0o755)
 
@@ -259,17 +265,24 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
                           installer_marker.read_text())
             self.assertFalse(unexpected_marker.exists())
 
-            mutated = workflow.replace(
-                "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
-                "          npm exec fetch-browser-packages\n"
-                "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
-            )
-            blocked, installer_marker, unexpected_marker = self.run_workflow_install_script(
-                mutated, directory / "mutated",
-            )
-            self.assertEqual(blocked.returncode, 42, blocked.stderr)
-            self.assertEqual(unexpected_marker.read_text(), "exec fetch-browser-packages")
-            self.assertFalse(installer_marker.exists())
+            mutations = {
+                "npm": ("npm exec fetch-browser-packages", "exec fetch-browser-packages"),
+                "apt": ("apt update", "apt update"),
+                "apt-get": ("apt-get update", "apt-get update"),
+            }
+            for name, (command, expected) in mutations.items():
+                with self.subTest(command=name):
+                    mutated = workflow.replace(
+                        "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
+                        f"          {command}\n"
+                        "          bash scripts/ci/install-schedule-hosting-browser.sh\n",
+                    )
+                    blocked, installer_marker, unexpected_marker = self.run_workflow_install_script(
+                        mutated, directory / f"mutated-{name}",
+                    )
+                    self.assertEqual(blocked.returncode, 42, blocked.stderr)
+                    self.assertEqual(unexpected_marker.read_text().strip(), expected)
+                    self.assertFalse(installer_marker.exists())
 
 
 if __name__ == "__main__":
