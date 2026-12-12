@@ -1,8 +1,4 @@
-"""Exercise a never-finishing report through the shipped step and runner signals.
-
-The external deadline is runner emulation, not a claim that the Python parser
-or a hosted runner always enforces its own deadline while blocked in I/O.
-"""
+"""Exercise report completion through the shipped new-3 workflow entry point."""
 import json
 import os
 from pathlib import Path
@@ -62,31 +58,6 @@ class New3WatchdogTest(unittest.TestCase):
         # supervisor's shorter internal command deadline.
         return env, step['timeout-minutes'] * 60 * (1.5 / (23 * 60))
 
-    def emulate_runner_deadline(self, entry, root, status_path, started, budget):
-        deadline = started + budget
-        while time.monotonic() < deadline:
-            self.assertIsNone(entry.poll(), (root / 'console.log').read_text())
-            time.sleep(min(.01, max(0, deadline - time.monotonic())))
-        status = json.loads(status_path.read_text())
-        self.assertEqual(status['phase'], 'validating_report')
-        self.assertEqual(status['status'], 'running')
-        self.assertEqual(status['child_exit_code'], 0)
-        self.assertNotIn('test_counts', status)
-        self.assertLess(status['budget_seconds'], budget)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int((root / 'child.pid').read_text()), 0)
-        # Verify exec preserved the original entry PID as the real supervisor.
-        command = Path(f'/proc/{entry.pid}/cmdline').read_bytes().split(b'\0')
-        self.assertEqual(command[1], b'../scripts/ci/run-bounded-e2e.py')
-        # Emulate the runner's 7.5s INT grace and 2.5s TERM grace, scaled only
-        # for this fixture. No writer ever opens the FIFO to release validation.
-        for signum, seconds in ((signal.SIGINT, 7.5), (signal.SIGTERM, 2.5)):
-            entry.send_signal(signum)
-            with self.assertRaises(subprocess.TimeoutExpired):
-                entry.wait(timeout=seconds * .04)
-        entry.kill()
-        entry.wait(timeout=2)
-
     def run_probe(self, mode, project='new-3b', exit_code=0):
         with tempfile.TemporaryDirectory(prefix='new3-watchdog-') as directory:
             root = Path(directory)
@@ -113,10 +84,7 @@ class New3WatchdogTest(unittest.TestCase):
                                          cwd=root, env=env, stdin=subprocess.DEVNULL,
                                          stdout=console, stderr=subprocess.STDOUT, start_new_session=True)
                 try:
-                    if mode == 'fifo':
-                        self.emulate_runner_deadline(entry, root, status_path, started, budget)
-                    else:
-                        entry.wait(timeout=budget)
+                    entry.wait(timeout=budget)
                     elapsed = time.monotonic() - started
                     status = json.loads(status_path.read_text())
                     output = (root / 'console.log').read_text()
@@ -129,16 +97,14 @@ class New3WatchdogTest(unittest.TestCase):
                         os.kill(int(child_pid.read_text()), 0)
                     events = [json.loads(line) for line in status_path.with_suffix('.supervisor.jsonl').read_text().splitlines()]
                     if mode == 'fifo':
-                        self.assertEqual(code, 137, output)
-                        self.assertGreaterEqual(elapsed, budget)
-                        self.assertLess(elapsed, 3)
+                        self.assertEqual(code, 125, output)
+                        self.assertLess(elapsed, budget)
                         self.assertTrue(stat.S_ISFIFO(result_path.stat().st_mode))
-                        self.assertEqual(status['phase'], 'validating_report')
-                        self.assertEqual(status['status'], 'running')
-                        self.assertNotIn('exit_code', status)
+                        self.assertEqual(status['status'], 'supervisor_failed')
+                        self.assertEqual(status['exit_code'], 125)
                         self.assertNotIn('test_counts', status)
-                        self.assertEqual(events[-1]['event'], 'validating_report')
-                        self.assertNotIn('finished', [event['event'] for event in events])
+                        self.assertEqual(events[-1]['event'], 'finished')
+                        self.assertIn('validating_report', [event['event'] for event in events])
                     else:
                         self.assertEqual(code, exit_code, output)
                         self.assertEqual(status['status'], 'passed' if exit_code == 0 else 'failed')
@@ -158,7 +124,7 @@ class New3WatchdogTest(unittest.TestCase):
                             pass
                     entry.wait(timeout=2)
 
-    def test_never_written_fifo_is_bounded_by_emulated_runner_deadline(self):
+    def test_never_written_fifo_reaches_terminal_failure_within_supervisor_bound(self):
         self.run_probe('fifo')
 
     def test_both_shipped_halves_preserve_verified_success(self):

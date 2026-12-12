@@ -90,6 +90,7 @@ class GitHub:
                 run_id, attempt = int(parts[2]), int(parts[4])
                 if route.endswith("/jobs"):
                     items = self.jobs[(run_id, attempt)]
+                    items = [{"run_id": run_id, **item} for item in items]
                     return Result(200, {"total_count": len(items) + int(self.truncated_jobs), "jobs": paged(items)})
                 result = copy.deepcopy(next(run for run in self.runs if run["id"] == run_id))
                 result["run_attempt"] = attempt

@@ -1,13 +1,15 @@
 id: ENV-c4e21a7b
 title: Non-Firebase containers use Node.js 26 LTS
 title-ja: Firebase 以外のコンテナで Node.js 26 LTS を使用する
-description: Production, debug, and on-premises Node.js container images use the Debian Bookworm Node.js 26 LTS variant, while runtime smoke checks enforce the effective major and the Firebase emulator image remains on its supported Node.js 22 runtime.
+description: Production, debug, and on-premises Node.js container images use the Debian Bookworm Node.js 26 LTS variant, while runtime smoke checks enforce the effective major and the Firebase emulator image remains on its supported Node.js 22 runtime. SQLite smoke checks independently load and read/write through the server and Hocuspocus consumers whether npm shares or splits their installed bindings; a missing or invalid native binding fails the check.
 category: environment
 status: implemented
 components:
 - .github/workflows/ci-docker-build.yml
 - Dockerfile.onprem
 - firebase/Dockerfile
+- scripts/ci/node26-data-smoke.mjs
+- scripts/ci/node26-committed-image-smoke.mjs
 - scripts/test-onprem-compose.sh
 - server/Dockerfile
 - server/Dockerfile.debug

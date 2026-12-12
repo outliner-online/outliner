@@ -12,6 +12,8 @@ on:
       - shared/**
       - scripts/test-onprem-compose.sh
       - scripts/onprem-egress-audit.cjs
+      - scripts/ci/compose-*
+      - scripts/tests/env-compose-ci-*
       - .github/workflows/ci-onprem.yml
   workflow_dispatch:
 
@@ -26,15 +28,130 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Initialize diagnostic evidence
+        id: diagnostics
+        run: |
+          mkdir -p "$RUNNER_TEMP/onprem-compose-status"
+          rm -f "$RUNNER_TEMP/onprem-compose-status/progress.json" "$RUNNER_TEMP/onprem-compose-status/report.json" "$RUNNER_TEMP/onprem-compose-status/progress.json.result"
       - uses: actions/checkout@v7
+        id: checkout
       - uses: actions/setup-node@v7
+        id: toolchain
         with:
           node-version: 22
           cache: npm
+      - name: Verify Compose diagnostic contract (offline)
+        id: diagnostic_tests
+        run: node --test scripts/tests/env-compose-ci-status-7e41c9a2.test.cjs
       - run: npm ci
+        id: root_npm
       - run: npm ci
+        id: client_npm
         working-directory: client
       - run: npx playwright install --with-deps chromium
+        id: browser_dependencies
         working-directory: client
       - name: Run isolated production Compose browser and recovery test
+        id: suite
+        env:
+          COMPOSE_CI_PROGRESS: ${{ runner.temp }}/onprem-compose-status/progress.json
         run: scripts/test-onprem-compose.sh
+      - name: Write versioned Compose status
+        id: status
+        if: always()
+        env:
+          STEP_OUTCOMES: ${{ toJSON(steps) }}
+          TRACE_REPOSITORY: ${{ github.repository }}
+          TRACE_RUN_ID: ${{ github.run_id }}
+          TRACE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          TRACE_JOB_KEY: ${{ github.job }}
+          TRACE_WORKFLOW_REF: ${{ github.workflow_ref }}
+          TRACE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          TRACE_SHA: ${{ github.sha }}
+          TRACE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TRACE_EVENT: ${{ github.event_name }}
+          TRACE_RUNNER: ${{ runner.name }}
+        run: |
+          python3 - <<'PY_STATUS'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path(os.environ["RUNNER_TEMP"]) / "onprem-compose-status"
+          directory.mkdir(parents=True, exist_ok=True)
+          steps = json.loads(os.environ["STEP_OUTCOMES"])
+          order = ["diagnostics", "checkout", "toolchain", "diagnostic_tests", "root_npm", "client_npm", "browser_dependencies", "suite"]
+          outcomes = {key: steps.get(key, {}).get("outcome", "unknown") for key in order}
+          phases = ["suite-entry", "intentional-config-fixtures", "compose-build", "compose-startup",
+                    "runtime-checks", "browser-runner", "test-begin", "post-browser-audit", "complete"]
+          progress = []
+          valid = False
+          try:
+              path = directory / "progress.json"
+              if path.stat().st_size <= 1024:
+                  progress = json.loads(path.read_text())
+                  valid = isinstance(progress, list) and 0 < len(progress) <= len(phases) and progress == phases[:len(progress)]
+          except (OSError, ValueError):
+              pass
+          if not valid:
+              progress = []
+
+          playwright_result = "unknown"
+          try:
+              result_path = directory / "progress.json.result"
+              if result_path.stat().st_size <= 128:
+                  result = json.loads(result_path.read_text())
+                  if isinstance(result, dict) and result.get("status") in ("passed", "failed", "timedout", "interrupted"):
+                      playwright_result = result["status"]
+          except (OSError, ValueError):
+              pass
+
+          stage = next((key for key in order if outcomes[key] != "success"), "suite")
+          native = outcomes[stage]
+          preceding = all(outcomes[key] == "success" for key in order[:order.index("suite")])
+          consistent = valid and preceding and outcomes["suite"] in ("success", "failure", "cancelled")
+          started = "started" if consistent and "test-begin" in progress else "unknown"
+          reached = "started" if consistent else "unknown"
+          if outcomes["suite"] == "skipped" and (preceding or (stage != "suite" and native == "failure")):
+              started = reached = "not-started"
+          reason = "native-step-" + native if native in ("failure", "cancelled", "skipped") else "evidence-unavailable"
+          outcome = "cancelled" if native == "cancelled" else "failure" if native == "failure" else "unknown"
+          if stage == "suite" and consistent:
+              stage = progress[-1]
+              if "test-begin" not in progress:
+                  started = "unknown" if "browser-runner" in progress else "not-started"
+              if native == "failure":
+                  reason = "suite-command-failed-cause-unverified"
+              if native == "failure" and stage == "test-begin" and playwright_result in ("failed", "timedout", "interrupted"):
+                  reason = "playwright-reported-" + playwright_result
+              if native == "success" and progress == phases and playwright_result == "passed":
+                  outcome, reason = "success", "suite-completed"
+          if outcomes["browser_dependencies"] == "failure" and stage == "browser_dependencies":
+              reason = "browser-dependency-command-failed-cause-unverified"
+          report = {
+              "schema": "outliner.compose-ci/v1",
+              "trace": {key: os.environ.get("TRACE_" + key.upper(), "")[:512] for key in
+                        ["repository", "run_id", "run_attempt", "job_key", "workflow_ref", "workflow_sha", "sha", "head_sha", "event", "runner"]},
+              "step_outcomes": outcomes,
+              "stage": stage,
+              "suite_reached": reached,
+              "test_execution": started,
+              "playwright_result": playwright_result if consistent and "test-begin" in progress else "unknown",
+              "outcome": outcome,
+              "reason": reason,
+              "retry": {"eligible": False, "reason": "no-authoritative-external-fetch-oracle", "max_setup_retries": 1},
+          }
+          (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+          # A successful shell entry without complete suite evidence must not become canned success.
+          if outcomes["suite"] == "success" and outcome != "success":
+              raise SystemExit(1)
+          PY_STATUS
+      - name: Publish structured Compose status
+        id: publish_status
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compose-ci-status-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/onprem-compose-status/report.json
+          if-no-files-found: error
+          retention-days: 7
