@@ -342,6 +342,7 @@ scenarioTest("observed-partial-fallback")(
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
+        expect(log).toContain("PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED");
         expect(log).toContain("PARTIAL_ALTERNATIVE_BACKPORTS_503");
         expect(log).toContain("stage=retry-update exit=100");
         expect(log).toContain("resolute-backports/InRelease");

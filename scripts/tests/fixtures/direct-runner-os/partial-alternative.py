@@ -10,13 +10,20 @@ import urllib.request
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def log_message(self, *_args):
         pass
 
     def do_GET(self):
         print('PARTIAL_ALTERNATIVE_REQUEST ' + self.path, flush=True)
         if self.path == '/ubuntu/dists/resolute-backports/InRelease':
-            self.send_error(503, 'optional backports deliberately unavailable')
+            body = b'optional backports deliberately unavailable\n'
+            # Keep a complete native 503 response on the persistent TLS stream.
+            self.send_response(503, 'Service Unavailable')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             print('PARTIAL_ALTERNATIVE_BACKPORTS_503', flush=True)
             return
         request = urllib.request.Request(

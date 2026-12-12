@@ -787,6 +787,21 @@ NODE
     grep -q 'PARTIAL_ALTERNATIVE_BACKPORTS_503' /tmp/partial-alternative.log
     grep -q 'stage=retry-update exit=100' /tmp/partial-fallback-setup.log
     grep -q 'resolute-backports/InRelease' /tmp/partial-fallback-setup.log
+    # The actual native refusal must require the retained-candidate distinction.
+    python3 - <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, '/fixture/scripts/ci')
+from ubuntu_mirror_download import archive_unavailable_evidence
+log=Path('/tmp/partial-fallback-setup.log').read_text()
+stage=log.split('APT-MIRROR stage=retry-update started=',1)[1].split(
+    'APT-MIRROR stage=retry-update exit=',1)[0]
+if not archive_unavailable_evidence('retry-update',100,stage):
+    raise SystemExit('partial fixture did not isolate a native service refusal')
+if archive_unavailable_evidence('retry-update',100,stage,required_candidates_available=True):
+    raise SystemExit('partial fixture did not retain base/update index evidence')
+print('PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED')
+PY
     if grep -q 'runner-setup archive-unavailable' /tmp/partial-fallback-setup.log; then exit 1; fi
     assert_no_outage_phase /tmp/partial-fallback-setup.log
     echo OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE
