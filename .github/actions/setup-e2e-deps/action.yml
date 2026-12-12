@@ -132,7 +132,7 @@ runs:
     - name: Add local node_modules/.bin to PATH
       shell: bash
       run: |
-        echo "${{ github.workspace }}/node_modules/.bin" >> "$GITHUB_PATH"
+        echo "$(pwd -P)/node_modules/.bin" >> "$GITHUB_PATH"
 
     # Separate cache identities prevent a Chromium-only shard from winning the
     # Firefox cache write. A legacy shared cache is still a valid restore source;
