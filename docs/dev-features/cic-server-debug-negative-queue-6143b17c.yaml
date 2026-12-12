@@ -12,5 +12,6 @@ changes:
   - Exact-attempt native job observations use a bounded cadence and distinguish queueing, proven execution, and unavailable evidence.
   - Queued jobs with non-null start timestamps do not establish runner execution.
   - Delayed wrong-attempt, unexpectedly successful, expired, and incomplete controls cannot publish verified evidence or delete their child.
+  - Final native job responses must arrive and verify before the same deadline; expired responses retain the last proven stage and valid earlier sibling records without recording or deleting the late child.
 tests:
   - scripts/tests/env-server-debug-negative-queue-6143b17c.spec.ts

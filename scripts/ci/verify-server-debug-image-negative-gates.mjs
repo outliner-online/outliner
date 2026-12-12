@@ -207,6 +207,7 @@ export async function observeVerifyRecordAndDelete(
     {
         record,
         sourceSha,
+        lastProvenStage = "evidence-unavailable (matching native debug job has not been observed)",
         wait = delay,
         attempts = observationBudget.jobEvidence.attempts,
         deadlineAt = Number.POSITIVE_INFINITY,
@@ -217,6 +218,13 @@ export async function observeVerifyRecordAndDelete(
     completed = { ...completed };
     validateRun(scenario, completed);
     let pending = "jobs evidence has not been fetched";
+    const detail = () =>
+        "terminal native job evidence is unresolved: dispatched run " + completed.id + " attempt "
+        + completed.run_attempt
+        + "; last proven stage=" + lastProvenStage + "; " + pending;
+    const requireRemainingObservation = () => {
+        if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+    };
     for (let attempt = 0; attempt < attempts; attempt++) {
         let response;
         try {
@@ -225,10 +233,13 @@ export async function observeVerifyRecordAndDelete(
             );
         } catch (error) {
             if (now() >= deadlineAt) {
-                throw observationDeadlineError(scenario, `terminal native job evidence is unresolved: ${pending}`);
+                throw observationDeadlineError(scenario, detail());
             }
             throw error;
         }
+        // A successful request can return after its observation window closed.
+        // Do not learn a new stage or accept evidence from that late response.
+        requireRemainingObservation();
         validateJobListing(scenario, completed, response);
         const jobs = response.jobs;
         const reason = pendingEvidenceReason(scenario, jobs, sourceSha);
@@ -237,10 +248,12 @@ export async function observeVerifyRecordAndDelete(
             // authoritative and must remain available for investigation.
             verifyNegativeGateEvidence(scenario, completed, jobs, sourceSha);
             const evidence = negativeGateEvidenceRecord(scenario, completed, jobs, sourceSha);
+            requireRemainingObservation();
             await record(evidence);
             await github(`/repos/${repository}/actions/runs/${completed.id}`, { method: "DELETE" });
             return evidence;
         }
+        lastProvenStage = observedCompletionStage(scenario, completed, response, lastProvenStage);
         pending = reason;
         if (attempt + 1 < attempts) {
             await waitWithinDeadline(
@@ -249,7 +262,7 @@ export async function observeVerifyRecordAndDelete(
                 deadlineAt,
                 now,
                 scenario,
-                `terminal native job evidence is unresolved: ${pending}`,
+                detail(),
             );
         }
     }
@@ -356,13 +369,18 @@ export async function runNegativeGateScenarios({
                 diagnosticRef,
                 dispatchedAfter,
             }, { deadlineAt, wait, now, scenario });
-            const completed = await waitForCompletion(github, repository, run, scenario, { deadlineAt, wait, now });
+            const { run: completed, lastProvenStage } = await waitForCompletion(github, repository, run, scenario, {
+                deadlineAt,
+                wait,
+                now,
+            });
             await observeVerifyRecordAndDelete(github, repository, scenario, completed, {
                 // Preserve the verified native conclusions in the parent artifact,
                 // then remove the deliberately red diagnostic run. A successful
                 // negative control must not masquerade as a current CI failure.
                 record,
                 sourceSha: headSha,
+                lastProvenStage,
                 deadlineAt,
                 wait,
                 now,
@@ -420,7 +438,7 @@ function observedCompletionStage(scenario, run, response, previous) {
             ["in_progress", "completed"].includes(step.status) && step.conclusion !== "skipped"
         );
     return started
-        ? "started-without-terminal (native debug job " + job.id + " started; workflow result is unresolved)"
+        ? "started-without-terminal (native debug job " + job.id + " started; terminal evidence is unresolved)"
         : previous;
 }
 
@@ -446,7 +464,7 @@ async function waitForCompletion(github, repository, selected, scenario, { deadl
             if (!run || run.id !== id || run.run_attempt !== run_attempt || run.head_sha !== head_sha) {
                 throw new Error(scenario + ": completed run does not match selected run/attempt/head");
             }
-            if (run.status === "completed") return run;
+            if (run.status === "completed") return { run, lastProvenStage: stage };
             if (
                 now() >= nextJobObservationAt || run.status !== lastRunStatus
                 || deadlineAt - now() <= observationBudget.runCompletion.intervalMilliseconds

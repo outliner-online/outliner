@@ -67,7 +67,7 @@ function nativeEvidence(scenario: string, index: number) {
     return { run, job };
 }
 
-function parentFixture(mode: Mode) {
+function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; returnedAt: number; }) {
     const directory = mkdtempSync(join(tmpdir(), "negative-gate-queue-"));
     const filename = join(directory, "evidence.json");
     const record = createEvidenceRecorder(filename);
@@ -126,7 +126,12 @@ function parentFixture(mode: Mode) {
             };
         }
         if (path === attemptPath + "/jobs?per_page=100") {
-            if (terminal) return { total_count: 1, jobs: [job] };
+            if (terminal) {
+                // The response can finish after the request began. Acceptance
+                // must still satisfy the parent's original absolute deadline.
+                if (finalJobsResponse?.scenarioIndex === selected) clock = finalJobsResponse.returnedAt;
+                return { total_count: 1, jobs: [job] };
+            }
             if (
                 mode === "unavailable" || mode === "workflow-queued"
                 || (mode === "started-then-unavailable" && clock >= 250_000)
@@ -181,7 +186,8 @@ function parentFixture(mode: Mode) {
                 if (mode !== "frozen") clock += milliseconds;
             },
             record: (entry: { scenario: string; runId: number; }) => {
-                expect(clock).toBeLessThan(deadlineAt);
+                // Observe expired writes instead of guarding the real recorder
+                // here and accidentally hiding the production defect.
                 record(entry);
                 records.push({ scenario: entry.scenario, runId: entry.runId, at: clock });
             },
@@ -199,6 +205,7 @@ test("the real parent accepts one child after four queued minutes and records be
         expect(fixture.deletes).toEqual([700, 701, 702]);
         expect(fixture.records.map(record => record.scenario)).toEqual(scenarios);
         expect(fixture.records[0].at).toBeGreaterThanOrEqual(terminalAt);
+        expect(fixture.records.every(record => record.at < deadlineAt)).toBe(true);
         expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(3);
         expect(fixture.requests.every(request => request.at < deadlineAt)).toBe(true);
     } finally {
@@ -263,6 +270,70 @@ test("a nonadvancing clock still has a request bound covering the whole shared w
         expect(fixture.records).toEqual([]);
         expect(fixture.deletes).toEqual([]);
         expect(existsSync(fixture.filename)).toBe(false);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test.each([deadlineAt, deadlineAt + 1])(
+    "final jobs returned at %d cannot publish expired evidence or delete the child",
+    async returnedAt => {
+        const fixture = parentFixture("valid", { scenarioIndex: 0, returnedAt });
+        try {
+            const result = fixture.run();
+            await result.catch(() => undefined);
+            expect(fixture.clock()).toBe(returnedAt);
+            expect(fixture.dispatches).toEqual(["build-failure"]);
+            expect(fixture.records).toEqual([]);
+            expect(fixture.deletes).toEqual([]);
+            expect(existsSync(fixture.filename)).toBe(false);
+            expect(readdirSync(fixture.directory)).toEqual([]);
+            expect(fixture.requests.every(request => request.at < deadlineAt)).toBe(true);
+            await expect(result).rejects.toThrow(
+                /build-failure: observation deadline exhausted: .*dispatched run 700 attempt 1; last proven stage=started-without-terminal/,
+            );
+        } finally {
+            fixture.cleanup();
+        }
+    },
+);
+
+test("a late final jobs payload retains only the earlier verified sibling", async () => {
+    const fixture = parentFixture("valid", { scenarioIndex: 1, returnedAt: deadlineAt });
+    try {
+        const result = fixture.run();
+        await result.catch(() => undefined);
+        expect(fixture.dispatches).toEqual(["build-failure", "native-smoke-failure"]);
+        expect(fixture.deletes).toEqual([700]);
+        expect(fixture.records).toEqual([{ scenario: "build-failure", runId: 700, at: terminalAt }]);
+        const saved = JSON.parse(readFileSync(fixture.filename, "utf8"));
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toMatchObject({
+            scenario: "build-failure",
+            runId: 700,
+            runAttempt: 1,
+            sourceSha,
+            headSha: "d".repeat(40),
+        });
+        expect(readdirSync(fixture.directory)).toEqual(["evidence.json"]);
+        await expect(result).rejects.toThrow(
+            /native-smoke-failure: observation deadline exhausted: .*dispatched run 701 attempt 1; last proven stage=evidence-unavailable/,
+        );
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("final native jobs just inside the original deadline still verify and clean up normally", async () => {
+    const fixture = parentFixture("valid", { scenarioIndex: 0, returnedAt: deadlineAt - 1 });
+    try {
+        await fixture.run();
+        expect(fixture.clock()).toBe(deadlineAt - 1);
+        expect(fixture.dispatches).toEqual(scenarios);
+        expect(fixture.deletes).toEqual([700, 701, 702]);
+        expect(fixture.records.map(record => record.scenario)).toEqual(scenarios);
+        expect(fixture.records.every(record => record.at === deadlineAt - 1)).toBe(true);
+        expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(3);
     } finally {
         fixture.cleanup();
     }
