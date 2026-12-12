@@ -24,6 +24,7 @@ const allScenarios = [
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
     "observed-partial-fallback",
+    "observed-base-only-fallback",
     "microsoft-unrelated-403",
     "microsoft-only-no-ubuntu",
     "install-failure",
@@ -347,6 +348,29 @@ scenarioTest("observed-partial-fallback")(
         expect(log).toContain("stage=retry-update exit=100");
         expect(log).toContain("resolute-backports/InRelease");
         const outcome = log.split("OBSERVED_PARTIAL_FALLBACK_CONTROL_COMPLETE")[1];
+        expect(outcome).not.toContain("runner-setup archive-unavailable");
+        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+        expect(outcome).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+scenarioTest("observed-base-only-fallback")(
+    "a satisfiable signed base-only transaction keeps an updates refusal unclassified",
+    () => {
+        const { result, elapsed, log } = run("observed-base-only-fallback", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).toContain("BASE_ONLY_REQUIRED_TRANSACTION_VERIFIED");
+        expect(log).toMatch(/BASE_ONLY_NATIVE_TRANSACTION Inst lsof .*\/resolute /);
+        expect(log).toContain("BASE_ONLY_REQUIRED_PACKAGE_STILL_MISSING");
+        expect(log).toContain("PARTIAL_ALTERNATIVE_UPDATES_503");
+        expect(log).toContain("PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED");
+        expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
+        expect(log).toContain("stage=retry-update exit=100");
+        expect(log).toContain("resolute-updates/InRelease");
+        const outcome = log.split("BASE_ONLY_REQUIRED_PACKAGE_STILL_MISSING")[1];
         expect(outcome).not.toContain("runner-setup archive-unavailable");
         expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
         expect(outcome).not.toContain("Direct-runner stage: ready");

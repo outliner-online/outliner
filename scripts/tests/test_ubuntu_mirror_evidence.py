@@ -92,6 +92,17 @@ class Evidence(unittest.TestCase):
             'retry-update', 100, evidence, required_candidates_available=True))
         self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
 
+    def test_base_alone_can_satisfy_required_transaction_despite_updates_refusal(self):
+        evidence = (
+            'Get:1 https://archive.ubuntu.com/ubuntu resolute InRelease [292 kB]\n'
+            'Err:2 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+            '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+            'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/'
+            'resolute-updates/InRelease  503  Service Unavailable\n')
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100, evidence, required_candidates_available=True))
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
     def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
         base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
                 '  503  Service Unavailable [IP: 127.0.0.1 443]\n')
@@ -134,13 +145,15 @@ class LegacyPreflight(unittest.TestCase):
         check.assert_not_called()
 
 class ActualWiring(unittest.TestCase):
-    def main_fixture(self,download,code):
+    def main_fixture(self,download,code,retry_update=None):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);etc=root/'etc';(etc/'sources.list.d').mkdir(parents=True)
             (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES);(etc/'apt-mirrors.txt').write_text(MIRRORS)
             calls=[]
             def supervisor(argv,seconds,log):
                 calls.append((argv,log.name))
+                if log.name == 'retry-update.log' and retry_update is not None:
+                    log.write_text(retry_update);return 100
                 if argv[-1]=='update':log.write_text('Hit:1 '+EC2+' resolute InRelease\n');return 0
                 if log.name == 'download-first.log':
                     if download is not None:log.write_text(download)
@@ -172,6 +185,17 @@ class ActualWiring(unittest.TestCase):
         result,calls=self.main_fixture(FAILED,100)
         self.assertEqual(result,0)
         self.assertEqual([name for _,name in calls],['update.log','download-first.log','retry-update.log','download-retry.log','install-no-download.log'])
+
+    def test_successful_empty_private_transaction_does_not_claim_archive_loss(self):
+        evidence = ('Err:1 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+                    '  503 Service Unavailable\n')
+        with patch.object(m, 'archive_unavailable_evidence',
+                          wraps=m.archive_unavailable_evidence) as classify:
+            result,calls=self.main_fixture(FAILED,100,retry_update=evidence)
+        self.assertEqual(result,100)
+        self.assertEqual([name for _,name in calls],
+                         ['update.log','download-first.log','retry-update.log'])
+        self.assertEqual(classify.call_args.args, ('retry-update',100,evidence,True))
 
     def test_started_package_timeout_has_one_retry_then_offline_install(self):
         result,calls=self.main_fixture(START,124)

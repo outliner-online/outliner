@@ -49,6 +49,14 @@ configured authenticated fallback has explicitly returned a 502/503 service
 response. Timeouts, DNS/connectivity errors, authentication or signature
 failures, package/configuration errors, and errors from another source retain
 their native context and do not receive the archive-unavailable classification.
+A successful native simulation against the fresh private fallback lists also
+prevents that classification: a signed base index alone can satisfy every
+missing required package while the updates pocket refuses service. This check
+does not turn a strict partial update into success or permit installation.
+The isolated base-only control removes lsof and its cached bytes, proves its
+nonempty required transaction using only the signed base source, and retains
+the real updates-only 503 with native exit 100. A separate total-loss control
+still requires the confirmed-outage label.
 For other authenticated source layouts, strict setup first refreshes indices
 and checks APT's enabled acquired index targets. If required packages are
 missing and there is no signed Ubuntu `Packages` index, setup reports the

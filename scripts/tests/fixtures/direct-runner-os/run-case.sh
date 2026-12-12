@@ -205,6 +205,7 @@ start_first_mirror() {
 }
 
 start_partial_alternative() {
+  local failed_pocket=${1:-backports}
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -subj /CN=archive.ubuntu.com -addext 'subjectAltName=DNS:archive.ubuntu.com' \
     -keyout /tmp/archive-fixture.key -out /usr/local/share/ca-certificates/archive-fixture.crt \
@@ -213,12 +214,45 @@ start_partial_alternative() {
   update-ca-certificates >/dev/null
   # Route only native APT through the control; urllib retains public DNS.
   echo 'Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18092";' >> /etc/apt/apt.conf.d/80fixture-proxy
-  python3 -u /fixture/scripts/tests/fixtures/direct-runner-os/partial-alternative.py \
+  python3 -u /fixture/scripts/tests/fixtures/direct-runner-os/partial-alternative.py "resolute-$failed_pocket" \
     > /tmp/partial-alternative.log 2>&1 &
   partial_pid=$!
   trap 'cat /tmp/first-mirror.log /tmp/partial-alternative.log; kill "$proxy_pid" "$partial_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do grep -q PARTIAL_ALTERNATIVE_LISTENING /tmp/partial-alternative.log && break; sleep .05; done
   grep -q PARTIAL_ALTERNATIVE_LISTENING /tmp/partial-alternative.log
+}
+
+verify_base_only_required_transaction() {
+  python3 - <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+sys.path.insert(0, '/fixture/scripts/ci')
+from ubuntu_mirror_download import apt_options, copy_sources, required, transaction
+with tempfile.TemporaryDirectory(prefix='fixture-base-only-') as name:
+    directory=Path(name)
+    directory.chmod(0o755)
+    sources=('Types: deb\nURIs: https://archive.ubuntu.com/ubuntu/\n'
+             'Suites: resolute\nComponents: main universe restricted multiverse\n'
+             'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n')
+    options=[*apt_options(), '-o', 'Dir::Etc::sourcelist=/dev/null',
+             *copy_sources(Path('/etc/apt'),directory,sources,'')]
+    subprocess.run(['apt-get',*options,'update'],check=True,timeout=90,
+                   env={**os.environ,'LC_ALL':'C'})
+    indexes=[path.name for path in (directory/'lists').iterdir() if path.is_file()]
+    if not any('_dists_resolute_InRelease' in name for name in indexes):
+        raise SystemExit('base-only control did not acquire its signed release')
+    if any('_dists_resolute-' in name for name in indexes):
+        raise SystemExit('base-only control acquired another suite')
+    rows=transaction(options,required('firefox'))
+    if not any(row.startswith('Inst lsof ') and '/resolute ' in row for row in rows):
+        raise SystemExit('base-only control requires a missing lsof transaction from resolute')
+    for row in rows:
+        print('BASE_ONLY_NATIVE_TRANSACTION ' + row,flush=True)
+    print('BASE_ONLY_REQUIRED_TRANSACTION_VERIFIED',flush=True)
+PY
 }
 
 write_microsoft_catalog() {
@@ -774,19 +808,29 @@ NODE
     grep -q OBSERVED_ALTERNATIVE_BLOCKED /tmp/first-mirror.log
     echo "OBSERVED_TOTAL_FAILURE_VERIFIED exit=$status"
     ;;
-  observed-partial-fallback)
+  observed-partial-fallback|observed-base-only-fallback)
     warm_observed_control
     echo OBSERVED_PARTIAL_FALLBACK_CONTROL_COMPLETE
+    failed_pocket=backports
+    if [ "$1" = observed-base-only-fallback ]; then failed_pocket=updates; fi
     write_observed_layout
     start_first_mirror
-    start_partial_alternative
+    start_partial_alternative "$failed_pocket"
+    if [ "$1" = observed-base-only-fallback ]; then
+      verify_base_only_required_transaction
+      if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+        echo 'FIXTURE_PROVISIONING_FAILURE base-only simulation installed the probe package' >&2
+        exit 80
+      fi
+      echo BASE_ONLY_REQUIRED_PACKAGE_STILL_MISSING
+    fi
     status=0
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh \
       2>&1 | tee /tmp/partial-fallback-setup.log || status=$?
     test "$status" = 100
-    grep -q 'PARTIAL_ALTERNATIVE_BACKPORTS_503' /tmp/partial-alternative.log
+    grep -q "PARTIAL_ALTERNATIVE_${failed_pocket^^}_503" /tmp/partial-alternative.log
     grep -q 'stage=retry-update exit=100' /tmp/partial-fallback-setup.log
-    grep -q 'resolute-backports/InRelease' /tmp/partial-fallback-setup.log
+    grep -q "resolute-$failed_pocket/InRelease" /tmp/partial-fallback-setup.log
     # The actual native refusal must require the retained-candidate distinction.
     python3 - <<'PY'
 from pathlib import Path
@@ -799,7 +843,7 @@ stage=log.split('APT-MIRROR stage=retry-update started=',1)[1].split(
 if not archive_unavailable_evidence('retry-update',100,stage):
     raise SystemExit('partial fixture did not isolate a native service refusal')
 if archive_unavailable_evidence('retry-update',100,stage,required_candidates_available=True):
-    raise SystemExit('partial fixture did not retain base/update index evidence')
+    raise SystemExit('partial fixture ignored the satisfiable required transaction')
 print('PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED')
 PY
     if grep -q 'runner-setup archive-unavailable' /tmp/partial-fallback-setup.log; then exit 1; fi

@@ -642,14 +642,11 @@ def archive_unavailable_evidence(stage, code, text, required_candidates_availabl
             and private_mirror_failure.fullmatch(uri) is None
             for uri in failures)):
         return False
-    # A failed optional pocket does not prove that required-package sources
-    # are unavailable. Fresh fallback runs expose acquired base/update package
-    # indexes in native APT output; preserve the strict update failure without
-    # upgrading that partial result to a confirmed archive outage.
-    usable_suites = set(re.findall(
-        r'(?m)^(?:Get|Hit):\d+\s+https://archive\.ubuntu\.com/ubuntu\s+'
-        r'(resolute(?:-updates)?)\s+InRelease(?:\s|$)', text))
-    if required_candidates_available and {'resolute', 'resolute-updates'} <= usable_suites:
+    # A successful simulation against the fresh private lists proves the
+    # required transaction is still satisfiable. No fixed suite pair is needed:
+    # base alone may serve every missing package despite an updates refusal.
+    # Keep the strict failure, but do not label it a confirmed archive outage.
+    if required_candidates_available:
         return False
     # Require a definite server-side refusal in native APT output. APT retains
     # an HTTP proxy's arbitrary reason phrase, so the native "Invalid response
@@ -779,7 +776,8 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 required_candidates_available = False
                 if fallback_stage == 'retry-update' and fallback_options is not None:
                     try:
-                        required_candidates_available = bool(transaction(fallback_options, packages))
+                        transaction(fallback_options, packages)
+                        required_candidates_available = True
                     except subprocess.SubprocessError:
                         pass
                 if (evidence and evidence['complete']

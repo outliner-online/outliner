@@ -1,12 +1,18 @@
-"""Serve the real signed fallback except for an optional backports pocket."""
+"""Serve real signed fallback bytes except for one controlled suite refusal."""
 
 import http.server
 import select
 import socket
 import ssl
+import sys
 import threading
 import urllib.error
 import urllib.request
+
+
+failed_suite = sys.argv[1] if len(sys.argv) == 2 else 'resolute-backports'
+if failed_suite not in ('resolute-backports', 'resolute-updates'):
+    raise SystemExit('fixture requires an explicit supported failed suite')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -17,14 +23,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         print('PARTIAL_ALTERNATIVE_REQUEST ' + self.path, flush=True)
-        if self.path == '/ubuntu/dists/resolute-backports/InRelease':
-            body = b'optional backports deliberately unavailable\n'
+        if self.path == '/ubuntu/dists/' + failed_suite + '/InRelease':
+            body = (failed_suite + ' deliberately unavailable\n').encode()
             # Keep a complete native 503 response on the persistent TLS stream.
             self.send_response(503, 'Service Unavailable')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            print('PARTIAL_ALTERNATIVE_BACKPORTS_503', flush=True)
+            print('PARTIAL_ALTERNATIVE_' + failed_suite.split('-')[1].upper() + '_503', flush=True)
             return
         request = urllib.request.Request(
             'https://archive.ubuntu.com' + self.path,
