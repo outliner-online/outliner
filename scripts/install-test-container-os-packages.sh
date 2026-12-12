@@ -50,13 +50,52 @@ fi
 shift
 
 replace_archive_host() {
-    local from=$1
-    local to=$2
-    local source
+    # Match only active HTTP(S) archive URI authorities. Comments, options,
+    # credentials, similarly named domains and separate security sources must
+    # never turn an unchanged selection into an apparent fallback.
+    node - "$1" "$2" <<'NODE'
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const [primary, fallback] = process.argv.slice(2);
+const host = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
+const security = /^security\.ubuntu\.com(?::[0-9]+)?$/i;
+if (!host.test(primary) || !host.test(fallback) || primary.toLowerCase() === fallback.toLowerCase()
+    || security.test(primary) || security.test(fallback)) process.exit(1);
 
-    while IFS= read -r -d '' source; do
-        sed -i "s#${from//./\\.}#${to}#g" "$source"
-    done < <(find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) -print0)
+const files = ["/etc/apt/sources.list"];
+for (const entry of fs.readdirSync("/etc/apt/sources.list.d", { withFileTypes: true })) {
+    if (entry.isFile() && /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(list|sources)$/.test(entry.name)) {
+        files.push("/etc/apt/sources.list.d/" + entry.name);
+    }
+}
+function rewriteUri(uri) {
+    const match = /^(https?:\/\/)([^/ \t?#@]+)(\/[^ \t?#]*)?$/i.exec(uri);
+    return match && match[2].toLowerCase() === primary.toLowerCase()
+        ? match[1] + fallback + (match[3] ?? "")
+        : uri;
+}
+function rewriteParagraph(paragraph) {
+    const enabled = paragraph.match(/^Enabled:[ \t]*(.*)$/im);
+    if (enabled && !/^(yes|true|1)$/i.test(enabled[1].trim())) return paragraph;
+    if (!/^Types:[ \t]+(?:deb|deb-src)(?:[ \t]|$)/im.test(paragraph)) return paragraph;
+    return paragraph.replace(/^(URIs:[ \t]*)([^\n]*(?:\n[ \t]+[^\n]*)*)/gim, (_, field, value) =>
+        field + value.replace(/(^|\s)(https?:\/\/\S+)/gi, (_, prefix, uri) => prefix + rewriteUri(uri)));
+}
+let changed = false;
+for (const filename of files) {
+    if (!fs.existsSync(filename) || !fs.lstatSync(filename).isFile()) continue;
+    const original = fs.readFileSync(filename, "utf8");
+    const updated = filename.endsWith(".sources")
+        ? original.split(/(\n[ \t]*\n)/).map(rewriteParagraph).join("")
+        : original.replace(/^([ \t]*deb(?:-src)?[ \t]+(?:\[[^\]\n]*\][ \t]+)?)(\S+)/gm,
+            (_, prefix, uri) => prefix + rewriteUri(uri));
+    if (updated !== original) {
+        execFileSync("tee", [filename], { input: updated, stdio: ["pipe", "ignore", "inherit"] });
+        changed = true;
+    }
+}
+if (!changed) process.exit(1);
+NODE
 }
 
 install_from_current_source() {
@@ -64,11 +103,14 @@ install_from_current_source() {
     shift
     echo "APT fetch attempt: ${label}" >&2
     rm -rf /var/lib/apt/lists/*
-    if ! apt-get "${apt_options[@]}" update; then
-        echo "APT fetch failure: ${label}" >&2
+    local refresh_status=0
+    apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update || refresh_status=$?
+    if (( refresh_status != 0 )); then
+        echo "APT fetch failure: ${label}; stage=refresh native-exit=${refresh_status}" >&2
         return 1
     fi
     echo "APT fetch succeeded: ${label}" >&2
+    echo "APT package installation attempt: ${label}" >&2
     if ! apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"; then
         echo "APT package installation failure: ${label}" >&2
         return 1
@@ -76,8 +118,11 @@ install_from_current_source() {
 }
 
 if ! install_from_current_source "primary host ${primary_host}" "$@"; then
-    echo "Primary APT source failed; retrying once through ${fallback_host}." >&2
-    replace_archive_host "$primary_host" "$fallback_host"
+    if ! replace_archive_host "$primary_host" "$fallback_host"; then
+        echo "APT source selection unchanged; no fallback attempted for ${primary_host}." >&2
+        exit 1
+    fi
+    echo "APT archive host rewrite: ${primary_host} -> ${fallback_host}; separately configured security sources unchanged." >&2
     if ! install_from_current_source "fallback host ${fallback_host}" "$@"; then
         echo "APT package acquisition exhausted the bounded primary and fallback attempts." >&2
         exit 1

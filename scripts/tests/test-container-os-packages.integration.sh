@@ -102,6 +102,20 @@ grep -q 'Required OS package is not installed: python3-pip' "$fixture/verify-mis
 timeout "$fixture_setup_timeout_seconds" docker build --no-cache \
     -f "$fixture/Dockerfile.fixture" -t outliner-apt-regression:fixture "$fixture"
 
+# Jammy's ForceIPv4 acquisition requires a non-loopback IPv4 interface,
+# even for loopback-only sources. An internal bridge supplies it without
+# permitting external egress; all HTTP endpoints still bind only to loopback.
+(
+    control="outliner-apt-signed-refresh-$BASHPID"
+    network=$(docker network create --internal "$control")
+    trap 'docker rm -f "$control" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null' EXIT
+    # Keep a separate guard outside the seven native cases and their one-budget installers.
+    timeout --signal=TERM --kill-after=5 300 docker run --rm --name "$control" --network "$network" \
+        --add-host security.ubuntu.com:127.0.0.1 \
+        -v "$repo_root/scripts/tests/fixtures/test-container-apt/signed-refresh.cjs:/signed-refresh.cjs:ro" \
+        outliner-apt-regression:fixture node /signed-refresh.cjs
+)
+
 # Complete fixture-specific preparation before the installer is admitted. These
 # are separate bounded processes, so delayed BuildKit output cannot consume the
 # installer's timeout or shutdown grace.

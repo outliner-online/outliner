@@ -8,6 +8,7 @@ on:
       - 'scripts/install-test-container-os-packages.sh'
       - 'scripts/verify-test-container-os-tools.sh'
       - 'scripts/tests/test-container-os-packages.integration.sh'
+      - 'scripts/tests/fixtures/test-container-apt/**'
   push:
     branches:
       - main
