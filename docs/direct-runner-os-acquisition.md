@@ -41,6 +41,28 @@ checks or Playwright dependency installation. Strict Chromium setup uses the
 locked local CLI and cannot fall back to a different preinstalled revision.
 No service/test readiness is reached after a failed setup step.
 
+For the supported ranked Ubuntu mirror profile, the downloader distinguishes a
+confirmed archive outage from an unknown acquisition failure. It reports
+`runner-setup archive-unavailable` with the failing fallback stage only after
+the primary package transfer has produced eligible transport evidence and the
+configured authenticated fallback has explicitly returned a 502/503 service
+response. Timeouts, DNS/connectivity errors, authentication or signature
+failures, package/configuration errors, and errors from another source retain
+their native context and do not receive the archive-unavailable classification.
+A successful native simulation against the fresh private fallback lists also
+prevents that classification: a signed base index alone can satisfy every
+missing required package while the updates pocket refuses service. This check
+does not turn a strict partial update into success or permit installation.
+The isolated base-only control removes lsof and its cached bytes, proves its
+nonempty required transaction using only the signed base source, and retains
+the real updates-only 503 with native exit 100. A separate total-loss control
+still requires the confirmed-outage label.
+For other authenticated source layouts, strict setup first refreshes indices
+and checks APT's enabled acquired index targets. If required packages are
+missing and there is no signed Ubuntu `Packages` index, setup reports the
+`legacy-ubuntu-index-preflight` archive-unavailable stage before any install or
+dpkg repair. A usable Ubuntu index preserves the existing legacy acquisition.
+
 ## Independent regression
 
 The fast offline deadline regressions for #5971 run through copied production
@@ -140,7 +162,9 @@ caches, so the other acquisition scenarios remain independent.
 The affected controls verify the package/browser bytes and source-contract hashes,
 then install their prerequisites through native `apt-get --no-download` with the
 prepared package lists and cache. The old public warm-up resource is deliberately
-made unavailable. No live index refresh or browser download is needed at that
+made unavailable and native strict `apt-get update` must report exit 100 through
+the closed transport before offline preparation starts. No successful live index
+refresh or browser download is needed at that
 boundary. Each observed-layout control removes `lsof` and all prepared/cached
 `lsof` package bytes before exercising the real source route. Missing or modified
 prepared evidence exits 80 as fixture provisioning failure before any scenario
@@ -153,3 +177,17 @@ post-transaction dpkg removal, and must exit 1 at `verify-required-packages`.
 A separate native control leaves the browser cache directory present but makes
 that exact Chromium executable unusable. It must fail preparation, without a
 replacement download, before the missing-package marker.
+
+### Microsoft controls and public index latency
+
+The Microsoft 403 control keeps its separate native warm-up, installed-provider
+and transaction proof. After that fresh authenticated warm-up it snapshots the
+original signed Ubuntu InRelease files and their exact compressed/decompressed
+Packages bytes, verifying the native keyring signatures and signed SHA256 entries. The
+three timed phases use local HTTP/HTTPS replay with no upstream connection; their
+source names, suites, keyring and native APT signature/resolution checks remain
+unchanged. HTTPS uses a fixture certificate trusted only inside the disposable
+container. The replay serves only those verified bytes and the natively resolved
+`lsof` package. Live public index access is disabled during the timed phases.
+Both refusal outcomes and the unrelated-source Firefox launch remain mandatory;
+a timeout or missing specific refusal evidence cannot satisfy a control.

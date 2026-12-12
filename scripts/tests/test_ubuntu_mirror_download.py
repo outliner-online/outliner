@@ -232,7 +232,7 @@ class Unsupported(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:
             self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,Path(d)),78)
             pipeline.assert_not_called()
-    def test_azure_or_plain_list_preserves_legacy(self):
+    def test_incomplete_azure_or_plain_list_preserves_legacy(self):
         from test_ubuntu_mirror_candidate import SOURCES
         for mirrors in ('https://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n',m.__dict__.get('FIRST','http://us-east-2.ec2.archive.ubuntu.com/ubuntu/')+'\nhttps://archive.ubuntu.com/ubuntu/\n'):
             with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:
@@ -261,13 +261,16 @@ class Unsupported(unittest.TestCase):
         self.assertEqual(infrastructure.count(added),1)
         groups=re.findall(rb"            '([^']+)'",infrastructure)
         groups=[group.decode().split(',') for group in groups
-                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
-        self.assertEqual(len(groups),2)
+                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group or b'observed-azure-layout-failover' in group]
+        self.assertEqual(len(groups),3)
         self.assertEqual(sorted(value for group in groups for value in group),sorted([
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
-            'microsoft-unrelated-403','unavailable','slow','missing',
+            'observed-partial-fallback','observed-base-only-fallback',
+            'microsoft-unrelated-403','microsoft-only-no-ubuntu','install-failure',
+            'unavailable','slow','missing',
             'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
+            'observed-azure-layout-failover','observed-azure-total-failure','observed-azure-unsafe-rejected','observed-azure-security-unavailable',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',infrastructure)
         self.assertRegex(infrastructure, rb'path: \|\n\s+job_logs/direct-runner-os-regression\*\.log\n\s+job_logs/runner-public-apt-evidence\.json')
