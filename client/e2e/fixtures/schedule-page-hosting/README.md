@@ -27,6 +27,13 @@ the Chromium revision locked by `client/package-lock.json` into
 `PLAYWRIGHT_BROWSERS_PATH`; it does not run Playwright's `install-deps` or
 `--with-deps` package installation.
 
+The CI setup calls the shipped browser installer with `/bin/false` as a
+controlled unavailable dependency-resolution probe. Its expected failure is
+non-authoritative: setup continues to the locked browser acquisition, real
+headless launch verification and isolated Hosting/Functions contract. This
+keeps the dependency-failure path exercised by the actual workflow rather than
+only by a helper test.
+
 Before any emulator or contract command starts,
 `scripts/run-schedule-page-hosting-contract.sh` asks the locked Playwright SDK
 for the exact executable, verifies that it belongs to `PLAYWRIGHT_BROWSERS_PATH`,

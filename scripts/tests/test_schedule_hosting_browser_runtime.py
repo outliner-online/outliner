@@ -146,7 +146,7 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self.assert_workflow_setup_sequence(inserted_prerequisite)
-        self.assertIn("bash scripts/ci/install-schedule-hosting-browser.sh", workflow)
+        self.assertIn("bash scripts/ci/install-schedule-hosting-browser.sh /bin/false", workflow)
         self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)
