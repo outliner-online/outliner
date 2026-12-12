@@ -139,7 +139,7 @@ write_microsoft_catalog() {
     release_date=$(date -Ru)
     valid_until=$(date -Ru -d '+1 day')
   fi
-  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
+  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
     "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   if [ ! -d "$GNUPGHOME" ]; then
