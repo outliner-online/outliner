@@ -14,4 +14,3 @@ changes:
   - Delayed wrong-attempt, unexpectedly successful, expired, and incomplete controls cannot publish verified evidence or delete their child.
 tests:
   - scripts/tests/env-server-debug-negative-queue-6143b17c.spec.ts
-
