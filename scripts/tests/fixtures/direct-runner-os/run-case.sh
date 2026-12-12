@@ -222,6 +222,11 @@ case "$1" in
     warm_observed_control
     echo MICROSOFT_ONLY_CONTROL_COMPLETE
     write_microsoft_catalog
+    mkdir -p /tmp/microsoft-repo/dists/resolute
+    cp /tmp/microsoft-repo/Release /tmp/microsoft-repo/Release.gpg /tmp/microsoft-repo/dists/resolute/
+    gpg --batch --yes --output /tmp/microsoft-repo/dists/resolute/InRelease \
+      --clearsign /tmp/microsoft-repo/Release
+    cp -a /tmp/microsoft-repo/main /tmp/microsoft-repo/dists/resolute/
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
     find /var/lib/apt/lists -type f -delete
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/microsoft-prod.gpg] file:/tmp/microsoft-repo resolute main' \
