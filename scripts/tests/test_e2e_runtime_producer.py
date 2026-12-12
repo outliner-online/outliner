@@ -21,19 +21,38 @@ class Producer(unittest.TestCase):
         triggers = producer.get('on', producer.get(True))
         self.assertEqual(triggers, {'schedule': [{'cron': '17 18 * * *'}]})
         self.assertEqual(producer['concurrency'], {'group': 'e2e-runtime-good-v1', 'cancel-in-progress': False})
-        job = producer['jobs']['publish-verified-runtime']
+        job = producer['jobs']['build-candidate']
         self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'write'})
         self.assertIn("github.event_name == 'schedule'", job['if'])
         self.assertIn("github.ref == 'refs/heads/main'", job['if'])
         self.assertIn("github.repository == 'outliner-online/outliner'", job['if'])
         steps = job['steps']
-        self.assertIn('e2e-runtime-registry.py promote', steps[-1]['run'])
-        self.assertNotIn('if', steps[-1])  # Normal success-only step; never always().
-        self.assertNotIn('continue-on-error', steps[-1])
-        probe = steps[-2]
+        promotion = producer['jobs']['promote-verified-runtime']
+        self.assertEqual(promotion['needs'], ['build-candidate', 'native-admission'])
+        self.assertEqual(promotion['permissions'], {'contents': 'read', 'packages': 'write'})
+        promote = promotion['steps'][-1]
+        self.assertIn('e2e-runtime-registry.py promote', promote['run'])
+        self.assertNotIn('if', promote)
+        self.assertNotIn('continue-on-error', promote)
+        self.assertEqual(promote['run'].count('--native-proof'), 2)
+        probe = next(s for s in steps if s.get('name') == 'Validate exact candidate OS and both actual browser engines offline')
         self.assertIn('docker run --rm --network none', probe['run'])
         self.assertIn('"$image"', probe['run'])
         self.assertIn('probe-e2e-runtime.cjs', probe['run'])
+        self.assertIn('-e GITHUB_RUN_ATTEMPT', probe['run'])
+        admission = producer['jobs']['native-admission']
+        self.assertEqual(admission['permissions'], {'contents': 'read', 'packages': 'read'})
+        self.assertEqual(admission['strategy']['matrix']['project'], ['basic', 'firefox-selection-basic'])
+        self.assertEqual(admission['needs'], 'build-candidate')
+        self.assertIn('needs.build-candidate.outputs.digest', admission['container']['image'])
+        self.assertEqual(next(s for s in admission['steps'] if s.get('uses') == './.github/actions/setup-e2e-deps')['with'],
+                         {'runtime': 'prebuilt', 'browser': '${{ env.E2E_BROWSER }}'})
+        commands = '\n'.join(s.get('run', '') for s in admission['steps'])
+        for command in ['bash scripts/ci/run-e2e-startup.sh', 'verify-startup-evidence.py --require-success',
+                        'node scripts/run-firefox-selection.mjs --project=firefox-selection-basic',
+                        'npm run github:test:e2e -- --project=basic', 'record-runtime-admission.py']:
+            self.assertIn(command, commands)
+        self.assertNotRegex(commands, 'apt-get|install-deps|--with-deps')
         build = next(s for s in steps if s.get('id') == 'build')['with']
         self.assertEqual(build['outputs'], 'type=image,push=true,oci-mediatypes=true')
         self.assertEqual(build['platforms'], 'linux/amd64')

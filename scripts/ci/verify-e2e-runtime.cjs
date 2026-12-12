@@ -48,7 +48,15 @@ function resolvedManifest(contract, env = process.env) {
         "Invalid resolved digest");
     assert(/^[a-f0-9]{40}$/.test(resolution.sourceCommit) && /^[1-9][0-9]*$/.test(resolution.buildRun),
         "Invalid runtime provenance");
-    if (resolution.bootstrap) assert(resolution.image === contract.image, "Invalid bootstrap digest");
+    if (resolution.admission === true) {
+        const producer = "outliner-online/outliner/.github/workflows/e2e-runtime.yml@refs/heads/main";
+        assert(env.GITHUB_EVENT_NAME === "schedule" && env.GITHUB_REF === "refs/heads/main"
+            && env.GITHUB_REPOSITORY === "outliner-online/outliner" && env.GITHUB_WORKFLOW_REF === producer
+            && resolution.producerWorkflow === producer && resolution.sourceCommit === env.GITHUB_SHA
+            && resolution.buildRun === env.GITHUB_RUN_ID && resolution.buildRunAttempt === env.GITHUB_RUN_ATTEMPT
+            && /^[1-9][0-9]*$/.test(resolution.buildRunAttempt) && resolution.bootstrap === false,
+            "Untrusted runtime admission context");
+    } else if (resolution.bootstrap) assert(resolution.image === contract.image, "Invalid bootstrap digest");
     else assert(/^sha256:[a-f0-9]{64}$/.test(resolution.pointerDigest), "Missing verified pointer digest");
     return { ...contract, ...resolution };
 }

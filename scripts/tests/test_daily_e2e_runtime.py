@@ -11,10 +11,11 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 SOURCE = 'a' * 40
 ENV = dict(GITHUB_EVENT_NAME='schedule', GITHUB_REF='refs/heads/main',
-           GITHUB_REPOSITORY=r.REPO, GITHUB_SHA=SOURCE, GITHUB_RUN_ID='123')
+           GITHUB_REPOSITORY=r.REPO, GITHUB_SHA=SOURCE, GITHUB_RUN_ID='123',
+           GITHUB_RUN_ATTEMPT='1', GITHUB_WORKFLOW_REF=r.WORKFLOW)
 
 
-class DailyRuntime(unittest.TestCase):
+class RuntimeFixture(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.temp = tempfile.TemporaryDirectory()
@@ -32,11 +33,22 @@ class DailyRuntime(unittest.TestCase):
                        'digest': config_digest, 'size': len(config)}, 'layers': []})
         self.image_digest = self.store(self.body)
         self.proof = dict(image=r.IMAGE + '@' + self.image_digest, sourceCommit=SOURCE,
-            buildRun='123', playwrightVersion='1.65.2', engines=[
+            buildRun='123', buildRunAttempt='1', producerWorkflow=r.WORKFLOW,
+            playwrightVersion='1.65.2', engines=[
                 dict(name=n, status='passed', revision='1255', version='159.0')
                 for n in ['chromium', 'firefox']])
+        self.proof['nativeAdmission'] = self.receipts()
         self.bootstrap = dict(image=r.IMAGE + '@' + self.image_digest,
                               sourceCommit=SOURCE, buildRun='123')
+
+    def receipts(self):
+        identity = r.producer_identity(ENV)
+        return [dict(schema=1, image=r.IMAGE + '@' + self.image_digest, producer=identity.copy(),
+            consumer=identity.copy(), project=project, browser=browser,
+            startup=dict(status='passed', phase='completion', executionId='123-1',
+                         nonce='b' * 32, prerequisite='ready'),
+            tests=dict(status='passed', cases=3, executed=3, reportSha256='c' * 64))
+            for project, browser in [('basic', 'chromium'), ('firefox-selection-basic', 'firefox')]]
 
     def store(self, body):
         reference = r.digest(body)
@@ -48,6 +60,7 @@ class DailyRuntime(unittest.TestCase):
                                       proof or self.proof, env or ENV)
         self.registry.put_good(payload)
 
+class DailyRuntime(RuntimeFixture):
     def test_only_explicit_manifest_absence_can_bootstrap(self):
         self.assertTrue(r.absent(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'))
         for status, body in [(401, b'{}'), (403, b'{}'), (500, b'{}'), (404, b'{}'),
@@ -70,6 +83,7 @@ class DailyRuntime(unittest.TestCase):
         changed['annotations'] = {'build': 'next-verified-build'}
         self.image_digest = self.store(r.encode(changed))
         self.proof['image'] = r.IMAGE + '@' + self.image_digest
+        self.proof['nativeAdmission'] = self.receipts()
         self.promote()
         resolution = r.resolve(self.registry, self.bootstrap)
         self.assertFalse(resolution['bootstrap'])
