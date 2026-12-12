@@ -99,9 +99,38 @@ test.describe("ITM-5794de1e: Delete boundary descendant preservation", () => {
             return { a: a.id, layout: layout.id, z: items.at(2).id, visual1: visual1.id, visual2: visual2.id };
         });
 
-        await TestHelpers.focusGlobalTextarea(page);
-        await TestHelpers.setCursor(page, seeded.a, 5);
-        await expect.poll(async () => (await CursorValidator.getCursorData(page)).cursors[0]?.offset).toBe(5);
+        const layout = page.locator(`.outliner-item[data-item-id="${seeded.layout}"]`).getByTestId("layout-block");
+        await expect(layout.getByTestId("layout-cell")).toHaveCount(2);
+        await expect(layout.locator(`[data-item-id="${seeded.visual1}"]`)).toHaveAttribute("data-column-span", "4");
+        await expect(layout.locator(`[data-item-id="${seeded.visual2}"]`)).toHaveAttribute("data-column-span", "8");
+
+        // Start the real editing session so the native input mirror and outline cursor agree.
+        // A store-only setCursor can precede the textarea's selectionchange readback.
+        await page.locator(`.outliner-item[data-item-id="${seeded.a}"] .item-text`).click();
+        const textarea = page.locator(".global-textarea");
+        await expect(textarea).toBeFocused();
+        await expect(textarea).toHaveValue("Alpha");
+        await page.keyboard.press("End");
+        await expect.poll(() => textarea.evaluate(element => ({
+            start: (element as HTMLTextAreaElement).selectionStart,
+            end: (element as HTMLTextAreaElement).selectionEnd,
+        }))).toEqual({ start: 5, end: 5 });
+        const expectedCursor = { itemId: seeded.a, offset: 5, isActive: true, userId: "local" };
+        await expect.poll(async () => {
+            const data = await CursorValidator.getCursorData(page);
+            const position = ({ itemId, offset, isActive, userId }: typeof expectedCursor) => ({
+                itemId,
+                offset,
+                isActive,
+                userId,
+            });
+            return {
+                activeItemId: data.activeItemId,
+                cursors: data.cursors.map(position),
+                instances: data.cursorInstances.map(position),
+                selections: data.selectionCount,
+            };
+        }).toEqual({ activeItemId: seeded.a, cursors: [expectedCursor], instances: [expectedCursor], selections: 0 });
         await page.keyboard.press("Delete");
 
         const state = await page.evaluate(() => {
@@ -115,6 +144,7 @@ test.describe("ITM-5794de1e: Delete boundary descendant preservation", () => {
         });
         expect(state.map(item => item.id)).toEqual([seeded.a, seeded.visual1, seeded.visual2, seeded.z]);
         expect(state[0].text).toBe("Alpha");
+        expect(state[3].text).toBe("Z");
         expect(state.slice(1, 3).map(item => [item.componentType, item.columnSpan])).toEqual([
             ["yjstable", 4],
             ["calendar", 8],
@@ -122,7 +152,9 @@ test.describe("ITM-5794de1e: Delete boundary descendant preservation", () => {
         const cursor = await CursorValidator.getCursorData(page);
         expect(cursor.activeItemId).toBe(seeded.a);
         expect(cursor.cursors).toHaveLength(1);
-        expect(cursor.cursors[0].offset).toBe(5);
+        expect(cursor.cursors[0]).toMatchObject(expectedCursor);
+        expect(cursor.cursorInstances).toHaveLength(1);
+        expect(cursor.cursorInstances[0]).toMatchObject(expectedCursor);
     });
 
     test("missing destination text makes a real Backspace a complete no-op", async ({ page }) => {
