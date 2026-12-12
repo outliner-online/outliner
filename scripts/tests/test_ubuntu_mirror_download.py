@@ -266,7 +266,8 @@ class Unsupported(unittest.TestCase):
         self.assertEqual(sorted(value for group in groups for value in group),sorted([
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
-            'microsoft-unrelated-403','unavailable','slow','missing',
+            'microsoft-unrelated-403','microsoft-only-no-ubuntu','install-failure',
+            'unavailable','slow','missing',
             'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',infrastructure)

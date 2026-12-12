@@ -20,6 +20,8 @@ const allScenarios = [
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
     "microsoft-unrelated-403",
+    "microsoft-only-no-ubuntu",
+    "install-failure",
     "unavailable",
     "slow",
     "missing",
@@ -238,6 +240,7 @@ scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before 
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
         expect(log).toContain("OBSERVED_UNSAFE_REJECTED");
+        expect(log).not.toContain("runner-setup archive-unavailable");
         expect(log).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
         expect(log).not.toContain("Direct-runner stage: ready");
     }, 660000);
@@ -254,10 +257,16 @@ scenarioTest("observed-total-failure-no-legacy")(
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
-        const negativeLog = log.split("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT")[1];
+        expect(log).toContain("runner-setup archive-unavailable stage=retry-update");
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).toContain("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE");
+        expect(log).toContain("OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL");
+        expect(log).toContain("OUTAGE_FAILED_INSTALL_NEGATIVE_CONTROL");
+        const negativeLog = log.split("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("APT-MIRROR stage=install-no-download");
         expect(negativeLog).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
         expect(negativeLog).not.toContain("PREPARED_BROWSER_EXECUTED");
-        expect(negativeLog).not.toContain("APT-MIRROR stage=install-no-download exit=0");
         expect(negativeLog).not.toContain("Direct-runner stage: ready");
         expect(negativeLog).not.toContain("Direct-runner stage: playwright-install-deps");
         expect(negativeLog).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
@@ -284,21 +293,64 @@ scenarioTest("microsoft-unrelated-403")(
     660000,
 );
 
+scenarioTest("microsoft-only-no-ubuntu")(
+    "a usable third-party index cannot trigger repeated installs without an Ubuntu archive",
+    () => {
+        const { result, elapsed, log } = run("microsoft-only-no-ubuntu", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=79");
+        expect(log).toContain("Required OS package is not installed: lsof");
+        expect(log).toContain("archive-unavailable stage=legacy-ubuntu-index-preflight");
+        expect(log).toContain("microsoft-fixture-only");
+        expect(log).toContain("MICROSOFT_ONLY_CONTROL_COMPLETE");
+        const negativeLog = log.split("MICROSOFT_ONLY_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+scenarioTest("install-failure")(
+    "a native installation failure retains its diagnostic and is not an archive outage",
+    () => {
+        const { result, elapsed, log } = run("install-failure", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("UNRELATED_INSTALL_FAILURE_VERIFIED exit=100");
+        expect(log).toContain("FIXTURE_UNRELATED_INSTALL_FAILURE");
+        expect(log).toContain("APT-MIRROR stage=install-no-download exit=100");
+        expect(log).toContain("INSTALL_FAILURE_CONTROL_COMPLETE");
+        const negativeLog = log.split("INSTALL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("runner-setup archive-unavailable");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
 for (const scenario of ["unavailable", "slow"]) {
     scenarioTest(scenario)(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {
         const { result, elapsed, log } = run(scenario, 30000);
         expect(result.status).not.toBeNull();
         expect(result.status).not.toBe(0);
         expect(elapsed).toBeLessThan(18000); // 15s aggregate + container scheduling overhead
-        expect(log).toContain("stage=apt-update exit=");
+        expect(log).toContain("REQUIRED_PACKAGE_PRECONDITION_MISSING lsof");
         expect(log).toContain("127.0.0.1");
-        expect(log).toContain("Required OS package is not installed:");
-        expect(log).not.toContain("stage=ready");
+        expect(log).not.toContain("runner-setup archive-unavailable");
+        expect(log).not.toContain("Direct-runner stage: apt-install");
+        expect(log).not.toContain("Direct-runner stage: playwright-install-deps");
+        expect(log).not.toContain("Direct-runner stage: playwright-browser");
+        expect(log).not.toContain("Direct-runner stage: ready");
+        expect(log).not.toContain("INDEPENDENT_BROWSER_EXECUTED");
+        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
         if (scenario === "slow") {
             expect(elapsed).toBeGreaterThanOrEqual(9500);
             expect([124, 137]).toContain(result.status);
+            expect(log).toMatch(/stage=apt-update exit=(124|137)/);
             expect(log).toContain("SLOW_SOURCE_REQUEST");
         } else {
+            expect(result.status).toBe(100);
+            expect(log).toContain("stage=apt-update exit=100");
             expect(log).toMatch(/Failed to fetch|Could not connect|Connection refused/);
         }
     }, 40000);
@@ -317,6 +369,7 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     expect(negativeLog).toContain("Setting up lsof");
     expect(negativeLog.match(/Required OS package is not installed: lsof/g)?.length).toBeGreaterThanOrEqual(2);
     expect(negativeLog).toContain("Direct-runner setup outcome: stage=verify-required-packages");
+    expect(negativeLog).not.toContain("runner-setup archive-unavailable");
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 

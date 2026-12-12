@@ -487,6 +487,37 @@ def required(browser):
     return sorted(packages)
 
 
+def legacy_archive_preflight(browser, deadline_ms):
+    """Fail when required acquisition has no configured, acquired Ubuntu index."""
+    remaining = deadline_ms - (time.monotonic_ns() // 1000000)
+    if os.geteuid() != 0 or not (0 < remaining <= 595000):
+        print('APT-MIRROR legacy-preflight=unknown reason=guard', flush=True)
+        return 64
+    installed = installed_package_providers()
+    missing = [package for package in required(browser) if package not in installed]
+    if not missing:
+        print('APT-MIRROR legacy-preflight=not-required installed=all', flush=True)
+        return 0
+    for package in missing:
+        print('Required OS package is not installed: ' + package, flush=True)
+    # The caller has completed strict authenticated apt-get update. IndexTargets
+    # describes enabled acquired indices, unlike source text or stale list files.
+    output = subprocess.check_output([
+        'apt-get', 'indextargets', '--format', '$(ORIGIN)|$(IDENTIFIER)',
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True,
+       timeout=max(1, min(30, remaining / 1000)))
+    if len(output) > 262144:
+        print('APT-MIRROR legacy-preflight=unknown reason=index-evidence-bound', flush=True)
+        return 64
+    rows = [line.split('|') for line in output.splitlines()]
+    if any(row == ['Ubuntu', 'Packages'] for row in rows):
+        print('APT-MIRROR legacy-preflight=usable-ubuntu-index', flush=True)
+        return 0
+    print('APT-MIRROR runner-setup archive-unavailable stage=legacy-ubuntu-index-preflight '
+          'evidence=required-packages-missing-and-no-acquired-ubuntu-package-index', flush=True)
+    return 79
+
+
 def apt_options():
     return ['-o', 'APT::Update::Error-Mode=any', '-o', 'Acquire::Retries=1',
             '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15',
@@ -566,6 +597,46 @@ def retry_evidence(code, text):
     if not failures:
         return False, 'target-fetch-failure-unobserved'
     return True, 'target-pool-native-fetch-failure'
+
+
+def archive_unavailable_evidence(stage, code, text):
+    """Confirm that the configured archive fallback explicitly refused service.
+
+    This is deliberately narrower than retry eligibility. A timeout, an APT
+    contract/security error, or an error from another source remains an
+    ordinary acquisition failure because none proves archive unavailability.
+    """
+    if stage not in ('retry-update', 'download-retry') or code != 100:
+        return False
+    if re.search(
+            r'(?i)(timed out|timeout|NO_PUBKEY|not signed|invalid signature|'
+            r'signatures could not be verified|hash sum mismatch|unexpected size|'
+            r'malformed entry|unmet dependencies|release file.*(?:expired|not valid yet)|'
+            r'does not have a release file|401\s+Unauthorized|403\s+Forbidden|'
+            r'could not get lock|unable to acquire .*lock|dpkg was interrupted)', text):
+        return False
+    failures = []
+    for line in text.splitlines():
+        match = re.match(r'^(?:Err:\d+\s+|E: Failed to fetch\s+)(\S+)', line)
+        if match:
+            failures.append(match.group(1))
+    archive_failure = any(uri.startswith('https://archive.ubuntu.com/ubuntu')
+                          for uri in failures)
+    private_mirror_failure = re.compile(
+        r'^mirror\+file:/tmp/outliner-apt-[a-z0-9_]+/mirrors\.txt/'
+        r'dists/resolute(?:-updates|-backports)?/InRelease$')
+    if (not archive_failure or any(
+            not uri.startswith('https://archive.ubuntu.com/ubuntu')
+            and private_mirror_failure.fullmatch(uri) is None
+            for uri in failures)):
+        return False
+    # Require a definite server-side refusal in native APT output. APT retains
+    # an HTTP proxy's arbitrary reason phrase, so the native "Invalid response
+    # from proxy" grammar is authoritative for its 502/503 status code.
+    # DNS and connectivity errors can be runner-local and remain unknown.
+    return re.search(
+        r'(?i)(?:\b502\s+Bad Gateway\b|\b503\s+Service Unavailable\b|'
+        r'Invalid response from proxy: HTTP/1\.[01] 50[23]\b)', text) is not None
 
 
 def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
@@ -678,6 +749,18 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             return [*apt_options(), *copy_sources(
                 etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
         result = pipeline(run, transaction, initial_options, packages, remaining, retry)
+        if result:
+            for fallback_stage in ('retry-update', 'download-retry'):
+                evidence = stage_logs.get(fallback_stage)
+                if (evidence and evidence['complete']
+                        and archive_unavailable_evidence(
+                            fallback_stage, evidence['code'],
+                            evidence['path'].read_text(errors='replace'))):
+                    print('APT-MIRROR runner-setup archive-unavailable stage=' +
+                          fallback_stage +
+                          ' evidence=primary-transport-and-fallback-service-unavailable',
+                          flush=True)
+                    break
         update_evidence = stage_logs.get('update')
         if (result and microsoft_independence_candidate and update_evidence
                 and update_evidence['complete'] and microsoft_403_only(
@@ -734,9 +817,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', choices=('chromium', 'firefox'), required=True)
     parser.add_argument('--deadline-ms', type=int, required=True, help='Linux CLOCK_MONOTONIC deadline in milliseconds')
+    parser.add_argument('--legacy-preflight', action='store_true')
     args = parser.parse_args()
     try:
-        raise SystemExit(main(args.browser, args.deadline_ms))
+        operation = legacy_archive_preflight if args.legacy_preflight else main
+        raise SystemExit(operation(args.browser, args.deadline_ms))
     except (OSError, ValueError, subprocess.SubprocessError, KeyError):
         print('APT-MIRROR contract/setup failure; no retry', flush=True)
         raise SystemExit(64)

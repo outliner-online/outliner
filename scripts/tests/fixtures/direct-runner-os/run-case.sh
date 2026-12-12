@@ -182,9 +182,15 @@ write_microsoft_catalog() {
   else
     printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   fi
+  cp /tmp/microsoft-packages /tmp/microsoft-repo/main/binary-amd64/Packages
   gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
-  size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
-  digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  xz -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.xz
+  package_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages)
+  package_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages | cut -d ' ' -f 1)
+  gz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
+  gz_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  xz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.xz)
+  xz_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.xz | cut -d ' ' -f 1)
   if [ "$stale_catalog" = 1 ]; then
     release_date='Sat, 01 Jan 2000 00:00:00 +0000'
     valid_until='Sun, 02 Jan 2000 00:00:00 +0000'
@@ -192,8 +198,10 @@ write_microsoft_catalog() {
     release_date=$(date -Ru)
     valid_until=$(date -Ru -d '+1 day')
   fi
-  printf 'Suite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
-    "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
+  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages\n %s %s main/binary-amd64/Packages.gz\n %s %s main/binary-amd64/Packages.xz\n' \
+    "$release_date" "$valid_until" "$package_digest" "$package_size" \
+    "$gz_digest" "$gz_size" "$xz_digest" "$xz_size" \
+    > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   if [ ! -d "$GNUPGHOME" ]; then
     mkdir -m 700 "$GNUPGHOME"
@@ -258,7 +266,58 @@ PY
   printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
 }
 
+assert_no_outage_phase() {
+  local log=$1 pattern
+  for pattern in 'Direct-runner stage: apt-install' 'APT-MIRROR stage=install-no-download' \
+    'Direct-runner stage: playwright-install-deps' 'Direct-runner stage: playwright-browser' \
+    'Direct-runner stage: ready'; do
+    if grep -Fq "$pattern" "$log"; then
+      echo "Forbidden outage outcome observed: $pattern" >&2
+      return 1
+    fi
+  done
+}
+
 case "$1" in
+  microsoft-only-no-ubuntu)
+    warm_observed_control
+    echo MICROSOFT_ONLY_CONTROL_COMPLETE
+    write_microsoft_catalog
+    mkdir -p /tmp/microsoft-repo/dists/resolute
+    cp /tmp/microsoft-repo/Release /tmp/microsoft-repo/Release.gpg /tmp/microsoft-repo/dists/resolute/
+    gpg --batch --yes --output /tmp/microsoft-repo/dists/resolute/InRelease \
+      --clearsign /tmp/microsoft-repo/Release
+    cp -a /tmp/microsoft-repo/main /tmp/microsoft-repo/dists/resolute/
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
+    find /var/lib/apt/lists -type f -delete
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/microsoft-prod.gpg] file:/tmp/microsoft-repo resolute main' \
+      > /etc/apt/sources.list.d/microsoft-prod.list
+    status=0
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-only.log || status=$?
+    test "$status" = 79
+    grep -q 'archive-unavailable stage=legacy-ubuntu-index-preflight' /tmp/microsoft-only.log
+    policy=$(apt-cache policy microsoft-fixture-only)
+    printf '%s\n' "$policy"
+    grep -q 'Candidate: 1' <<< "$policy"
+    assert_no_outage_phase /tmp/microsoft-only.log
+    echo "MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=$status"
+    ;;
+  install-failure)
+    warm_observed_control
+    echo INSTALL_FAILURE_CONTROL_COMPLETE
+    write_observed_layout
+    cat > /etc/apt/apt.conf.d/99fixture-install-failure <<'EOF'
+DPkg::Pre-Install-Pkgs { "echo FIXTURE_UNRELATED_INSTALL_FAILURE >&2; exit 42"; };
+EOF
+    status=0
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/install-failure.log || status=$?
+    test "$status" = 100
+    grep -q 'FIXTURE_UNRELATED_INSTALL_FAILURE' /tmp/install-failure.log
+    grep -q 'APT-MIRROR stage=install-no-download exit=100' /tmp/install-failure.log
+    if grep -q 'runner-setup archive-unavailable' /tmp/install-failure.log; then exit 1; fi
+    if grep -q 'Direct-runner stage: ready' /tmp/install-failure.log; then exit 1; fi
+    echo "UNRELATED_INSTALL_FAILURE_VERIFIED exit=$status"
+    ;;
   microsoft-unrelated-403)
     warm_microsoft_control
     # Reuse this provisioned container for the overlap and stale-catalog
@@ -368,6 +427,28 @@ NODE
     ;;
   observed-total-failure-no-legacy)
     warm_observed_control
+    printf '%s\n' 'Direct-runner stage: ready' > /tmp/outage-forbidden-control.log
+    if assert_no_outage_phase /tmp/outage-forbidden-control.log \
+      > /tmp/outage-forbidden-control.stdout 2> /tmp/outage-forbidden-control.stderr; then
+      exit 1
+    fi
+    test ! -s /tmp/outage-forbidden-control.stdout
+    grep -Fxq 'Forbidden outage outcome observed: Direct-runner stage: ready' \
+      /tmp/outage-forbidden-control.stderr
+    echo OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL
+    printf '%s\n' \
+      'APT-MIRROR stage=install-no-download exit=100' \
+      'APT-MIRROR stage=install-no-download exit=100' \
+      > /tmp/outage-failed-install-control.log
+    if assert_no_outage_phase /tmp/outage-failed-install-control.log \
+      > /tmp/outage-failed-install-control.stdout 2> /tmp/outage-failed-install-control.stderr; then
+      exit 1
+    fi
+    test ! -s /tmp/outage-failed-install-control.stdout
+    grep -Fxq 'Forbidden outage outcome observed: APT-MIRROR stage=install-no-download' \
+      /tmp/outage-failed-install-control.stderr
+    echo OUTAGE_FAILED_INSTALL_NEGATIVE_CONTROL
+    echo OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE
     write_observed_layout
     start_first_mirror 1
     status=0
@@ -375,7 +456,9 @@ NODE
     case "$status" in 100|124) ;; *) exit 64 ;; esac
     grep -q 'APT-MIRROR retry-evidence=' /tmp/total-failure-setup.log
     grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/total-failure-setup.log
-    if grep -Eq 'APT-MIRROR stage=install-no-download exit=0|Direct-runner stage: (playwright-install-deps|ready)|OBSERVED_FAILOVER_FIREFOX_EXECUTED|APT mirror profile unsupported/target absent; using existing setup.' /tmp/total-failure-setup.log; then
+    grep -q 'APT-MIRROR runner-setup archive-unavailable stage=retry-update' /tmp/total-failure-setup.log
+    assert_no_outage_phase /tmp/total-failure-setup.log
+    if grep -Eq 'OBSERVED_FAILOVER_FIREFOX_EXECUTED|APT mirror profile unsupported/target absent; using existing setup.' /tmp/total-failure-setup.log; then
       echo 'total-failure control reached a forbidden installation, legacy, browser, or ready outcome' >&2
       exit 1
     fi
@@ -429,6 +512,12 @@ NODE
   unavailable|slow)
     # Only the disposable container's source configuration changes. No host DNS,
     # network rules, security policy or package database is touched.
+    dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
+    if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+      echo 'Fixture failed to establish the missing-package precondition.' >&2
+      exit 1
+    fi
+    echo 'REQUIRED_PACKAGE_PRECONDITION_MISSING lsof'
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     if [ "$1" = slow ]; then
       python3 -u - <<'PY' &
@@ -490,7 +579,13 @@ PY
 DPkg::Post-Invoke { "dpkg --remove --force-depends lsof >/dev/null 2>&1 || true"; };
 EOF
     echo MISSING_DEPENDENCY_CONTROL
-    bash /fixture/scripts/setup-direct-runner-os.sh
+    status=0
+    bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/missing-dependency-setup.log || status=$?
+    test "$status" = 1
+    grep -q 'Required OS package is not installed: lsof' /tmp/missing-dependency-setup.log
+    ! grep -q 'runner-setup archive-unavailable' /tmp/missing-dependency-setup.log
+    ! grep -q 'Direct-runner stage: ready' /tmp/missing-dependency-setup.log
+    exit "$status"
     ;;
   *) exit 64 ;;
 esac

@@ -24,6 +24,7 @@ if [ "${1:-}" = "--worker" ]; then
     fi
   done
   unset E2E_MIRROR_OFFLINE_READY
+  legacy_archive_preflight=0
   direct_runner_stage mirror-profile-and-acquisition
   mirror_status=0
   direct_runner_root env PATH="$PATH" LC_ALL=C DEBIAN_FRONTEND=noninteractive \
@@ -31,9 +32,20 @@ if [ "${1:-}" = "--worker" ]; then
     --browser "$browser" --deadline-ms "${E2E_OS_WORK_DEADLINE:-}" || mirror_status=$?
   case "$mirror_status" in
     0) export E2E_MIRROR_OFFLINE_READY=1 ;;
-    78) echo "APT mirror profile unsupported/target absent; using existing setup." ;;
+    78)
+      echo "APT mirror profile unsupported/target absent; using existing setup."
+      legacy_archive_preflight=1
+      ;;
     *) exit "$mirror_status" ;;
   esac
+  if [ "$legacy_archive_preflight" = 1 ]; then
+    # A successful third-party update does not prove Ubuntu acquisition.
+    apt_is_available
+    direct_runner_stage legacy-ubuntu-index-preflight
+    direct_runner_root env PATH="$PATH" LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+      /usr/bin/python3 "$ROOT_DIR/scripts/ci/ubuntu_mirror_download.py" \
+      --browser "$browser" --deadline-ms "${E2E_OS_WORK_DEADLINE:-}" --legacy-preflight
+  fi
   install_os_utilities --os-only
   # Always required, even on a browser-cache hit. Never use cache as OS evidence.
   apt_is_available

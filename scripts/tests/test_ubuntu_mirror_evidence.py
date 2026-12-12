@@ -1,5 +1,7 @@
 """Attempt-local budget policy regressions; no real APT/network or host inspection."""
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -41,6 +43,73 @@ class Evidence(unittest.TestCase):
     def test_unidentified_mirror_uri_is_not_attribution(self):
         self.assertFalse(m.retry_evidence(100,'Get:1 mirror+file:/etc/apt/apt-mirrors.txt resolute/main package\n'+FAILED)[0])
     def test_bad_signature_cannot_retry(self):self.assertFalse(m.retry_evidence(100,'NO_PUBKEY\n'+FAILED)[0])
+
+    def test_fallback_service_unavailable_confirms_archive_unavailability(self):
+        evidence = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                    '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+                    'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease '
+                    '503  Service Unavailable\n')
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
+    def test_native_mirror_file_diagnostic_preserves_archive_attribution(self):
+        evidence = (
+            'Err:3 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+            '  Invalid response from proxy: HTTP/1.0 503 alternative deliberately unavailable\n'
+            'E: Failed to fetch mirror+file:/tmp/outliner-apt-o79a32a3/mirrors.txt/'
+            'dists/resolute/InRelease  Invalid response from proxy: HTTP/1.0 503 '
+            'alternative deliberately unavailable\n')
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+        for changed in (
+            evidence.replace('outliner-apt-o79a32a3', 'other-private-directory'),
+            evidence.replace('/dists/resolute/InRelease', '/pool/main/l/lsof.deb'),
+            evidence.replace('Err:3 https://archive.ubuntu.com/ubuntu resolute InRelease\n', ''),
+        ):
+            with self.subTest(changed=changed):
+                self.assertFalse(m.archive_unavailable_evidence('retry-update', 100, changed))
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100,
+            evidence.replace('Invalid response from proxy: HTTP/1.0 503', 'proxy detail 503')))
+
+    def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
+        base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                '  503  Service Unavailable [IP: 127.0.0.1 443]\n')
+        for stage, code, evidence in (
+            ('update', 100, base),
+            ('retry-update', 124, base),
+            ('retry-update', 100, base.replace('503  Service Unavailable', '403  Forbidden')),
+            ('retry-update', 100, base.replace('archive.ubuntu.com', 'security.ubuntu.com')),
+            ('download-retry', 100, base + 'Connection timed out\n'),
+            ('download-retry', 100, base + 'NO_PUBKEY fixture\n'),
+        ):
+            with self.subTest(stage=stage, code=code, evidence=evidence):
+                self.assertFalse(m.archive_unavailable_evidence(stage, code, evidence))
+
+class LegacyPreflight(unittest.TestCase):
+    def run_preflight(self, installed, indexes):
+        deadline = time.monotonic_ns() // 1000000 + 500000
+        with patch.object(m.os, 'geteuid', return_value=0), \
+                patch.object(m, 'required', return_value=['required-package']), \
+                patch.object(m, 'installed_package_providers', return_value=installed), \
+                patch.object(m.subprocess, 'check_output', return_value=indexes) as check:
+            result = m.legacy_archive_preflight('chromium', deadline)
+        return result, check
+
+    def test_missing_package_without_acquired_ubuntu_index_is_archive_unavailable(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result, check = self.run_preflight({}, 'Microsoft|Packages\n')
+        self.assertIn('Required OS package is not installed: required-package', output.getvalue())
+        self.assertEqual(result, 79)
+        self.assertIn('indextargets', check.call_args.args[0])
+
+    def test_acquired_ubuntu_package_index_preserves_legacy_setup(self):
+        result, _ = self.run_preflight({}, 'Microsoft|Packages\nUbuntu|Packages\n')
+        self.assertEqual(result, 0)
+
+    def test_no_acquisition_needed_does_not_require_an_ubuntu_index(self):
+        result, check = self.run_preflight({'required-package': {'provider'}}, '')
+        self.assertEqual(result, 0)
+        check.assert_not_called()
 
 class ActualWiring(unittest.TestCase):
     def main_fixture(self,download,code):
