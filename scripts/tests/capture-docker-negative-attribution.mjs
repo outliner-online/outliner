@@ -80,7 +80,10 @@ try {
     assert.equal(parent.head_sha, sourceA);
     assert.equal(parent.head_branch, branch);
     assert.equal(parent.event, "workflow_dispatch");
-    assert.equal(parent.path.split("@")[0], ".github/workflows/ci.yml");
+    assert.ok([
+        ".github/workflows/ci.yml",
+        ".github/workflows/ci-infrastructure.yml",
+    ].includes(parent.path.split("@")[0]), "Expected an existing production Docker-suite parent workflow");
     evidence.parent = { observedAt: new Date().toISOString(), response: parent };
     const refEndpoint = `${prefix}/git/ref/heads/${branch}`;
     evidence.branchBefore = { observedAt: new Date().toISOString(), response: get(refEndpoint) };

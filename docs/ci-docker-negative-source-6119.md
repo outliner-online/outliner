@@ -21,21 +21,22 @@ source_b=$(git commit-tree "$(git rev-parse "$source_a^{tree}")" -p "$source_a" 
 git diff --exit-code "$source_a" "$source_b"
 git push origin "$source_a:refs/heads/$branch"
 dispatched_after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-gh workflow run ci.yml --repo "$repo" --ref "$branch"
+gh workflow run ci-infrastructure.yml --repo "$repo" --ref "$branch" -f include_docker_suite=true
 ```
 
-Leave the corrected-head handoff inputs empty. This is the existing ordinary
-manual CI route; its infrastructure selector selects the Docker suite. GitHub's
-native parent run captures A as `head_sha`. The manual run's branch concurrency
-key differs from the PR event's `refs/pull/.../merge` key, so updating the PR to B
-does not cancel that manual A run. The ordinary Docker parent job and shipped
-`verify-server-debug-image-negative-gates.mjs` remain unchanged.
+This is the existing standalone infrastructure route with its normal Docker suite
+selected. GitHub's native parent run captures A as `head_sha`. Its manual workflow
+and branch concurrency key differs from ordinary PR CI, so updating the PR to B
+does not cancel that manual A run. The production Docker parent job and shipped
+`verify-server-debug-image-negative-gates.mjs` remain unchanged. This avoids a
+second application matrix competing with B's ordinary PR CI for the same runner
+capacity; all parent observation bounds remain unchanged.
 
 Discover the one new parent, allowing a short bounded discovery poll if needed:
 
 ```bash
 mkdir -p job_logs/native-6119
-gh api --method GET "repos/$repo/actions/workflows/ci.yml/runs" \
+gh api --method GET "repos/$repo/actions/workflows/ci-infrastructure.yml/runs" \
   -f event=workflow_dispatch -f branch="$branch" -f head_sha="$source_a" -f per_page=100 \
   | tee job_logs/native-6119/parent-discovery.json >/dev/null
 parent_run=$(node -e '
@@ -115,7 +116,8 @@ commit-check snapshots and correlate their exact IDs with terminal evidence.
 The ordinary PR CI triggered by B provides the unchanged-head positive control;
 leave B fixed through its complete Docker parent job. Its three native evidence
 rows must all name B as `sourceSha` with the expected failure outcomes. A second
-manual CI invocation on a fixed branch is also supported if no PR run exists.
+standalone infrastructure invocation on a fixed branch is also supported if no
+PR run exists, but it does not replace the implementation PR's ordinary CI.
 
 To demonstrate ordinary Docker failure propagation, use a separate temporary
 branch from the reviewed consumer commit. Add an invalid Docker instruction to
