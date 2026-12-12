@@ -38,9 +38,9 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/firebase-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
           echo "$RUNNER_TEMP/firebase-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          # The reviewed runtime image owns Ubuntu dependencies. This only
-          # acquires the revision locked by this checkout; it never runs apt.
-          client/node_modules/.bin/playwright install chromium
+          # The reviewed runtime image owns Ubuntu dependencies. This entry
+          # point acquires only the revision locked by this checkout.
+          bash scripts/ci/install-schedule-hosting-browser.sh
       - name: Verify browser preparation and failure propagation
         shell: bash
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v

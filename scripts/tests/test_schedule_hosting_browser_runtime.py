@@ -8,65 +8,65 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "scripts/run-schedule-page-hosting-contract.sh"
+SETUP = ROOT / "scripts/ci/install-schedule-hosting-browser.sh"
 
 
 class ScheduleHostingBrowserRuntime(unittest.TestCase):
-    def browser_setup_script(self):
-        workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
-        step = workflow.split("      - name: Install locked dependencies and emulator tools\n", 1)[1]
-        step = step.split("\n      - name:", 1)[0]
-        run = step.split("        run: |\n", 1)[1]
-        return "\n".join(line[10:] if line.startswith("          ") else line
-                         for line in run.splitlines())
-
-    def run_dependency_failure_scenario(self, setup_script, directory):
-        directory = Path(directory)
-        directory.mkdir(parents=True, exist_ok=True)
-        marker = Path(directory) / "contract-ran"
-        resolver = Path(directory) / "apt-get"
-        resolver.write_text("#!/bin/sh\nexit 42\n")
+    def failing_resolver(self, directory):
+        marker = Path(directory) / "resolver-ran"
+        resolver = Path(directory) / "resolve-browser-dependencies"
+        resolver.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 42\n")
         resolver.chmod(0o755)
+        return resolver, marker
 
-        commands = [line.strip() for line in setup_script.splitlines()
-                    if line.strip() and not line.lstrip().startswith("#")]
-        requires_resolution = any(
-            command.startswith(("apt-get ", "apt ")) or "install-deps" in command
-            or "--with-deps" in command
-            for command in commands
-        )
-        boundary = r'''
-set -euo pipefail
-set +e
-"$1"
-dependency_status=$?
-set -e
-if [[ "$2" == required ]]; then
-  exit "$dependency_status"
-fi
-exec bash "$3" sh -c "touch '$4'"
-'''
-        result = subprocess.run([
-            "bash", "-c", boundary, "schedule-browser-setup", str(resolver),
-            "required" if requires_resolution else "independent", str(WRAPPER), str(marker),
-        ], cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
-        return result, marker
+    def assert_workflow_setup_sequence(self, workflow):
+        steps = []
+        for line in workflow.splitlines():
+            if line.startswith("      - uses:"):
+                steps.append(f"uses:{line.split(':', 1)[1].strip()}")
+            elif line.startswith("      - name:"):
+                name = line.split(":", 1)[1].strip()
+                if name == "Verify browser preparation and failure propagation":
+                    break
+                steps.append(f"name:{name}")
+        self.assertEqual(steps, [
+            "uses:actions/checkout@v7",
+            "uses:actions/setup-node@v7",
+            "uses:actions/setup-java@v6",
+            "name:Install locked dependencies and emulator tools",
+        ])
 
     def test_preparation_survives_failed_dependency_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
-            setup_script = self.browser_setup_script()
-            result, marker = self.run_dependency_failure_scenario(setup_script, Path(directory) / "independent")
+            resolver, resolver_marker = self.failing_resolver(directory)
+            setup = subprocess.run(["bash", str(SETUP), str(resolver)], cwd=ROOT,
+                                   env=os.environ.copy(), capture_output=True, text=True)
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            self.assertTrue(resolver_marker.exists())
+            self.assertIn("continuing with the prebuilt runtime", setup.stderr)
+
+            marker = Path(directory) / "contract-ran"
+            result = subprocess.run([
+                "bash", str(WRAPPER), "sh", "-c", f"touch '{marker}'",
+            ], cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(marker.exists())
             self.assertIn("Verified Schedule Hosting Chromium", result.stdout)
 
     def test_mandatory_dependency_resolution_blocks_preparation(self):
         with tempfile.TemporaryDirectory() as directory:
-            setup_script = self.browser_setup_script()
-            mandatory_resolution = f"apt-get update\n{setup_script}"
-            blocked, blocked_marker = self.run_dependency_failure_scenario(
-                mandatory_resolution, directory)
+            resolver, resolver_marker = self.failing_resolver(directory)
+            setup_marker = Path(directory) / "setup-ran"
+            contract_marker = Path(directory) / "contract-ran"
+            blocked = subprocess.run([
+                "bash", "-c", 'set -e; "$1"; touch "$2"; bash "$3"; bash "$4" sh -c "touch \'$5\'"',
+                "mandatory-browser-dependencies", str(resolver), str(setup_marker), str(SETUP),
+                str(WRAPPER), str(contract_marker),
+            ], cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
             self.assertEqual(blocked.returncode, 42)
-            self.assertFalse(blocked_marker.exists())
+            self.assertTrue(resolver_marker.exists())
+            self.assertFalse(setup_marker.exists())
+            self.assertFalse(contract_marker.exists())
 
     def test_missing_runtime_fails_before_contract(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -137,11 +137,16 @@ exec bash "$3" sh -c "touch '$4'"
 
     def test_workflow_never_installs_ubuntu_browser_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
-        setup_script = self.browser_setup_script()
-        self.assertNotIn("apt-get", setup_script)
-        self.assertNotRegex(setup_script, r"(^|\s)apt(\s|$)")
-        self.assertNotIn("--with-deps", workflow)
-        self.assertNotIn("install-deps", workflow)
+        self.assert_workflow_setup_sequence(workflow)
+        inserted_prerequisite = workflow.replace(
+            "      - name: Install locked dependencies and emulator tools\n",
+            "      - name: Mandatory browser OS dependencies\n"
+            "        run: resolve-browser-dependencies\n"
+            "      - name: Install locked dependencies and emulator tools\n",
+        )
+        with self.assertRaises(AssertionError):
+            self.assert_workflow_setup_sequence(inserted_prerequisite)
+        self.assertIn("bash scripts/ci/install-schedule-hosting-browser.sh", workflow)
         self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)
