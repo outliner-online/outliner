@@ -295,7 +295,13 @@ def microsoft_catalog_packages(directory, architectures):
         str(downloaded['Release.gpg']), str(downloaded['Release'])],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     release = downloaded['Release'].read_text()
-    validate_release_current(release)
+    try:
+        validate_release_current(release)
+    except ValueError as error:
+        if str(error) == 'microsoft-catalog-not-current':
+            print('APT-MIRROR proof=microsoft-source-independence phase=catalog-freshness '
+                  'result=rejected reason=not-current', flush=True)
+        raise
     expected = {}
     for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
         if name in indexes:

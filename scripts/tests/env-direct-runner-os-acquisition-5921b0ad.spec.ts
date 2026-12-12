@@ -262,6 +262,9 @@ scenarioTest("microsoft-unrelated-403")(
         );
         expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
+        expect(log).toContain("MICROSOFT_OVERLAP_FORBIDDEN_READY_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_GENERIC_FAILURE_REJECTED");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
         expect(log).toContain("stage=ready exit=0");
     },
