@@ -2,9 +2,11 @@ name: Build daily E2E OS runtime
 
 on:
   schedule:
-    - cron: '17 18 * * *'
+    # Keep the daily build separate from ci-infrastructure's 18:17 UTC start.
+    - cron: '37 18 * * *'
+  workflow_dispatch:
 
-# Only the default-branch scheduled producer can write this dedicated pointer.
+# Scheduled and manual builds share the same last-known-good pointer.
 concurrency:
   group: e2e-runtime-good-v1
   cancel-in-progress: false
@@ -13,7 +15,9 @@ permissions:
 
 jobs:
   build-candidate:
-    if: github.event_name == 'schedule' && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -127,7 +131,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Validate scheduled candidate identity before consumer setup
+      - name: Validate candidate identity before consumer setup
         id: candidate
         shell: bash
         env:
@@ -140,6 +144,8 @@ jobs:
           RESOLUTION: ${{ steps.candidate.outputs.resolution }}
         run: |
           set -euo pipefail
+          # The runner owns the bind mount. Trust only this checkout inside the job container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf 'E2E_RUNTIME_RESOLUTION=%s\n' "$RESOLUTION" >> "$GITHUB_ENV"
           mkdir -p job_logs
@@ -252,7 +258,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Validate scheduled candidate identity before consumer setup
+      - name: Validate candidate identity before consumer setup
         id: candidate
         shell: bash
         env:
@@ -265,6 +271,8 @@ jobs:
           RESOLUTION: ${{ steps.candidate.outputs.resolution }}
         run: |
           set -euo pipefail
+          # The runner owns the bind mount. Trust only this checkout inside the job container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf 'E2E_RUNTIME_RESOLUTION=%s\n' "$RESOLUTION" >> "$GITHUB_ENV"
           mkdir -p job_logs

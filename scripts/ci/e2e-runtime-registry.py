@@ -164,9 +164,10 @@ def resolve(registry, bootstrap):
 
 
 def producer_identity(env):
-    require(env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main'
+    require(env.get('GITHUB_EVENT_NAME') in ('schedule', 'workflow_dispatch')
+            and env.get('GITHUB_REF') == 'refs/heads/main'
             and env.get('GITHUB_REPOSITORY') == REPO and env.get('GITHUB_WORKFLOW_REF') == WORKFLOW,
-            'Only the trusted main scheduled workflow may admit a runtime')
+            'Only scheduled or manual runs of the trusted main workflow may admit a runtime')
     source, run, attempt = (env.get(name, '') for name in ('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'))
     require(bool(re.fullmatch('[a-f0-9]{40}', source))
             and all(re.fullmatch('[1-9][0-9]*', value) for value in (run, attempt)),
@@ -210,8 +211,6 @@ def validate_native_admission(reference, receipts, env):
 
 
 def promotion_payload(registry, reference, proof, env):
-    require(env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main'
-            and env.get('GITHUB_REPOSITORY') == REPO, 'Only trusted main schedule may promote')
     identity = validate_native_admission(reference, proof.get('nativeAdmission'), env)
     require(proof['image'] == IMAGE + '@' + reference and proof['sourceCommit'] == env['GITHUB_SHA']
             and proof['buildRun'] == env['GITHUB_RUN_ID']

@@ -4,9 +4,9 @@ title-ja: 必須E2EのOSパッケージ取得を固定ランタイムに分離�
 description: >-
   All ordinary Chromium and Firefox E2E shards use a trusted published digest,
   checkout npm lockfiles and fail-closed locked browser revision and launch checks.
-  A trusted-main daily OS-only producer promotes a durable verified last-good OCI
-  pointer only after actual two-engine validation and native service readiness with
-  complete Chromium and Firefox shard execution; consumers resolve one immutable
+  Scheduled and manual builds on main update the verified OCI pointer only after
+  actual two-engine validation and native service readiness with complete
+  Chromium and Firefox shard execution. Consumers resolve one immutable
   digest for all shards and fail closed on registry errors. A read-only native
   missing-prerequisite control must prove no test credit or promotion and unchanged
   pointer bytes and ordinary resolution before the sole writer can run.

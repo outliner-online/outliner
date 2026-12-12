@@ -2,7 +2,7 @@
 
 Ordinary `CI` → `Test E2E` and ordinary `ci-test-e2e.yml` dispatch now run all
 30 existing Chromium/Firefox matrix rows in the same resolved immutable runtime.
-A dedicated trusted-main producer builds the OS runtime once daily; failed daily
+A dedicated producer builds the OS runtime on main daily and on demand. Failed
 builds leave the prior verified good digest available to ordinary PR/push CI. This
 prioritizes stability over image pull time. Selection coverage, test commands,
 shards, retries, reports, startup evidence, required completion check names and
@@ -81,13 +81,17 @@ network dependencies. This change separates Ubuntu package acquisition only.
 
 ## Daily producer and durable last-known-good pointer
 
-`.github/workflows/e2e-runtime.yml` runs only on the trusted main schedule at
-18:17 UTC / 03:17 JST, once daily subject to GitHub scheduling delay. There are
-no PR, push or dispatch triggers. A dedicated concurrency group serializes
-writers without cancellation. Main repository/ref/event guards are checked
-again by promotion code, including the exact workflow and run attempt. Only the
-build and promotion jobs grant package write; native admission and app jobs remain
-package read. No settings or new secrets are needed.
+GitHub schedules `.github/workflows/e2e-runtime.yml` daily at 18:37 UTC / 03:37 JST,
+20 minutes after CI infrastructure. GitHub can delay or drop scheduled events.
+To start a fresh build, open **Actions → Build daily E2E OS runtime → Run workflow**,
+select `main`, and click **Run workflow**. From a checkout, use
+`gh workflow run e2e-runtime.yml --ref main`.
+
+Only `schedule` and `workflow_dispatch` on `outliner-online/outliner` at
+`refs/heads/main` can start the build. Both triggers use the same concurrency
+group, native checks and promotion procedure. Promotion rechecks the repository,
+event, ref, exact workflow and run attempt. Only the build and promotion jobs
+can write packages. Native admission and app jobs have read access.
 
 The small context contains only `Dockerfile.e2e-runtime`, the existing bounded
 OS installer and OS verifier. It builds official Playwright/Jammy at main's
@@ -96,7 +100,7 @@ project source, npm installs, app node_modules or `/cache`. The legacy full-imag
 `build-container.yml`, its Dockerfile and separate server images remain unchanged;
 their other consumers must continue receiving fresh app dependency trees.
 
-Each daily attempt publishes a unique `e2e-runtime-candidate-<run>-<attempt>` tag
+Each build attempt publishes a unique `e2e-runtime-candidate-<run>-<attempt>` tag
 in the same GHCR package. Candidate publication is not promotion. The exact OCI
 image digest is pulled and executed with network disabled and a read-only,
 version-pinned verification SDK mounted outside the image. The OS verifier,
@@ -108,7 +112,7 @@ digest as their job container. They run the ordinary `setup-e2e-deps` action,
 checkout server build, bounded service startup and readiness gate, then the full
 `basic` and `firefox-selection-basic` shard commands. There is no reduced test
 configuration or per-PR image build. A candidate-only resolver verifies the
-immutable manifest/config and trusted scheduled producer identity before setup;
+immutable manifest/config and trusted main producer identity before setup;
 ordinary consumers cannot use that admission route.
 
 `record-runtime-admission.py` requires the actual checkout SHA, fresh successful

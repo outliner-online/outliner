@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind native startup and actual Playwright results to one scheduled candidate."""
+"""Bind native startup and actual Playwright results to one runtime candidate."""
 import argparse
 from datetime import datetime
 import hashlib

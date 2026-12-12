@@ -1,7 +1,9 @@
-"""Trusted schedule and both ordinary consumer entrypoints; no network needed."""
+"""Trusted producer triggers and both ordinary consumer entrypoints; no network needed."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 import yaml
 
@@ -16,16 +18,15 @@ def workflow(name):
 
 
 class Producer(unittest.TestCase):
-    def test_schedule_only_main_serialized_and_final_verified_promotion(self):
+    def test_scheduled_and_manual_main_serialized_and_final_verified_promotion(self):
         producer = workflow('e2e-runtime.yml')
         triggers = producer.get('on', producer.get(True))
-        self.assertEqual(triggers, {'schedule': [{'cron': '17 18 * * *'}]})
+        self.assertEqual(triggers, {'schedule': [{'cron': '37 18 * * *'}], 'workflow_dispatch': None})
         self.assertEqual(producer['concurrency'], {'group': 'e2e-runtime-good-v1', 'cancel-in-progress': False})
         job = producer['jobs']['build-candidate']
         self.assertEqual(job['permissions'], {'contents': 'read', 'packages': 'write'})
-        self.assertIn("github.event_name == 'schedule'", job['if'])
-        self.assertIn("github.ref == 'refs/heads/main'", job['if'])
-        self.assertIn("github.repository == 'outliner-online/outliner'", job['if'])
+        self.assertEqual(job['if'], "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+                         "&& github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'")
         steps = job['steps']
         promotion = producer['jobs']['promote-verified-runtime']
         self.assertEqual(promotion['needs'], ['build-candidate', 'native-admission', 'native-negative-admission'])
@@ -66,6 +67,26 @@ class Producer(unittest.TestCase):
         probe_source = (ROOT / 'scripts/ci/probe-e2e-runtime.cjs').read_text()
         self.assertIn('["chromium", "firefox"]', probe_source)
         self.assertIn('await sdk[name].launch', probe_source)
+
+    def test_container_steps_verify_the_checkout_even_when_the_runner_owns_the_mount(self):
+        jobs = workflow('e2e-runtime.yml')['jobs']
+        for job in ('native-admission', 'native-negative-admission'):
+            step = next(s for s in jobs[job]['steps'] if s.get('name') == 'Initialize native consumer evidence')
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as home:
+                root = Path(home) / 'checkout'
+                subprocess.run(['git', 'init', '-q', str(root)], check=True)
+                subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                                'commit', '-qm', 'Runtime fixture', '--allow-empty'], cwd=root, check=True)
+                sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+                env = dict(os.environ, HOME=home, GIT_TEST_ASSUME_DIFFERENT_OWNER='1',
+                           GITHUB_WORKSPACE=str(root), GITHUB_SHA=sha, GITHUB_ENV=str(root / 'env'),
+                           E2E_PROJECT='basic', E2E_EXECUTION_ID='123-1', RESOLUTION='{}')
+                subprocess.run(['bash', '-c', step['run']], cwd=root, env=env, check=True)
+                # The later receipt and negative control also read HEAD in a new process.
+                self.assertEqual(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root,
+                                                         env=env, text=True).strip(), sha)
+                env['GITHUB_SHA'] = '0' * 40
+                self.assertNotEqual(subprocess.run(['bash', '-c', step['run']], cwd=root, env=env).returncode, 0)
 
     def test_negative_native_control_is_required_read_only_and_uses_the_exact_candidate(self):
         producer = workflow('e2e-runtime.yml')

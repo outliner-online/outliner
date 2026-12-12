@@ -60,8 +60,7 @@ class NativeAdmission(RuntimeFixture):
                 r.candidate_resolution(self.registry, self.image_digest, '1.65.2', dict(ENV, **{key: bad}))
         self.assertEqual(self.server.puts, [])
 
-    def test_ordinary_consumer_cannot_substitute_an_unpromoted_candidate(self):
-        result = r.candidate_resolution(self.registry, self.image_digest, '1.65.2', ENV)
+    def test_only_trusted_scheduled_and_manual_producers_can_admit_and_promote(self):
         script = '''
 const assert = require('node:assert/strict');
 const {resolvedManifest}=require('./scripts/ci/verify-e2e-runtime.cjs');
@@ -69,11 +68,33 @@ const contract=require('./.github/container/e2e-runtime.json');
 const env=JSON.parse(process.argv[1]);
 assert.equal(resolvedManifest(contract,env).image,JSON.parse(env.E2E_RUNTIME_RESOLUTION).image);
 for (const [name,value] of Object.entries({GITHUB_EVENT_NAME:'pull_request', GITHUB_REF:'refs/pull/1/merge',
- GITHUB_WORKFLOW_REF:'other', GITHUB_RUN_ATTEMPT:'2'})) {
+ GITHUB_REPOSITORY:'fork/outliner', GITHUB_WORKFLOW_REF:'other', GITHUB_RUN_ATTEMPT:'2'})) {
  assert.throws(()=>resolvedManifest(contract,{...env,[name]:value}));
 }
 '''
-        env = dict(ENV, E2E_RUNTIME_RESOLUTION=json.dumps(result))
-        process = subprocess.run(['node', '-e', script, json.dumps(env)], cwd=ROOT,
-                                 capture_output=True, text=True, timeout=5)
-        self.assertEqual(process.returncode, 0, process.stderr)
+        for event in ('schedule', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                env = dict(ENV, GITHUB_EVENT_NAME=event)
+                result = r.candidate_resolution(self.registry, self.image_digest, '1.65.2', env)
+                env['E2E_RUNTIME_RESOLUTION'] = json.dumps(result)
+                process = subprocess.run(['node', '-e', script, json.dumps(env)], cwd=ROOT,
+                                         capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.server.puts.clear()
+                r.promote(self.registry, self.image_digest, self.proof, env)
+                self.assertEqual(len(self.server.puts), 1)
+                self.assertEqual(r.resolve(self.registry, self.bootstrap)['image'], result['image'])
+
+    def test_manual_dispatch_cannot_bypass_main_identity_or_native_evidence(self):
+        env = dict(ENV, GITHUB_EVENT_NAME='workflow_dispatch')
+        for key, bad in [('GITHUB_REF', 'refs/heads/feature'), ('GITHUB_REF', 'refs/tags/main'),
+                         ('GITHUB_REPOSITORY', 'fork/outliner'), ('GITHUB_WORKFLOW_REF', 'other')]:
+            with self.subTest(key=key, bad=bad):
+                untrusted = dict(env, **{key: bad})
+                with self.assertRaises(r.ProtocolError):
+                    r.candidate_resolution(self.registry, self.image_digest, '1.65.2', untrusted)
+                with self.assertRaises(r.ProtocolError):
+                    r.promote(self.registry, self.image_digest, self.proof, untrusted)
+        with self.assertRaises(r.ProtocolError):
+            r.promote(self.registry, self.image_digest, dict(self.proof, nativeAdmission=[]), env)
+        self.assertEqual(self.server.puts, [])

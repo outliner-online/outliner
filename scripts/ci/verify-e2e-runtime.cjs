@@ -50,7 +50,8 @@ function resolvedManifest(contract, env = process.env) {
         "Invalid runtime provenance");
     if (resolution.admission === true) {
         const producer = "outliner-online/outliner/.github/workflows/e2e-runtime.yml@refs/heads/main";
-        assert(env.GITHUB_EVENT_NAME === "schedule" && env.GITHUB_REF === "refs/heads/main"
+        assert(["schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME)
+            && env.GITHUB_REF === "refs/heads/main"
             && env.GITHUB_REPOSITORY === "outliner-online/outliner" && env.GITHUB_WORKFLOW_REF === producer
             && resolution.producerWorkflow === producer && resolution.sourceCommit === env.GITHUB_SHA
             && resolution.buildRun === env.GITHUB_RUN_ID && resolution.buildRunAttempt === env.GITHUB_RUN_ATTEMPT
