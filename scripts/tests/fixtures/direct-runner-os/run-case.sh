@@ -139,7 +139,7 @@ write_microsoft_catalog() {
     release_date=$(date -Ru)
     valid_until=$(date -Ru -d '+1 day')
   fi
-  printf 'Suite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
+  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
     "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   if [ ! -d "$GNUPGHOME" ]; then
@@ -205,7 +205,52 @@ PY
   printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
 }
 
+assert_no_outage_phase() {
+  local log=$1 pattern
+  for pattern in 'Direct-runner stage: apt-install' 'APT-MIRROR stage=install-no-download exit=0' \
+    'Direct-runner stage: playwright-install-deps' 'Direct-runner stage: playwright-browser' \
+    'Direct-runner stage: ready'; do
+    if grep -Fq "$pattern" "$log"; then
+      echo "Forbidden outage outcome observed: $pattern" >&2
+      return 1
+    fi
+  done
+}
+
 case "$1" in
+  microsoft-only-no-ubuntu)
+    warm_observed_control
+    echo MICROSOFT_ONLY_CONTROL_COMPLETE
+    write_microsoft_catalog
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/microsoft-prod.gpg] file:/tmp/microsoft-repo resolute main' \
+      > /etc/apt/sources.list.d/microsoft-prod.list
+    status=0
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-only.log || status=$?
+    test "$status" = 79
+    grep -q 'archive-unavailable stage=legacy-ubuntu-index-preflight' /tmp/microsoft-only.log
+    policy=$(apt-cache policy microsoft-fixture-only)
+    printf '%s\n' "$policy"
+    grep -q 'Candidate: 1' <<< "$policy"
+    assert_no_outage_phase /tmp/microsoft-only.log
+    echo "MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=$status"
+    ;;
+  install-failure)
+    warm_observed_control
+    echo INSTALL_FAILURE_CONTROL_COMPLETE
+    write_observed_layout
+    cat > /etc/apt/apt.conf.d/99fixture-install-failure <<'EOF'
+DPkg::Pre-Install-Pkgs { "echo FIXTURE_UNRELATED_INSTALL_FAILURE >&2; exit 42"; };
+EOF
+    status=0
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/install-failure.log || status=$?
+    test "$status" = 100
+    grep -q 'FIXTURE_UNRELATED_INSTALL_FAILURE' /tmp/install-failure.log
+    grep -q 'APT-MIRROR stage=install-no-download exit=100' /tmp/install-failure.log
+    if grep -q 'runner-setup archive-unavailable' /tmp/install-failure.log; then exit 1; fi
+    if grep -q 'Direct-runner stage: ready' /tmp/install-failure.log; then exit 1; fi
+    echo "UNRELATED_INSTALL_FAILURE_VERIFIED exit=$status"
+    ;;
   microsoft-unrelated-403)
     warm_observed_control
     # Reuse this provisioned container for the overlap and stale-catalog
@@ -315,6 +360,9 @@ NODE
     ;;
   observed-total-failure-no-legacy)
     warm_observed_control
+    printf '%s\n' 'Direct-runner stage: ready' > /tmp/outage-forbidden-control.log
+    if assert_no_outage_phase /tmp/outage-forbidden-control.log; then exit 1; fi
+    echo OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL
     echo OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE
     write_observed_layout
     start_first_mirror 1
@@ -324,10 +372,7 @@ NODE
     grep -q 'APT-MIRROR retry-evidence=' /tmp/total-failure-setup.log
     grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/total-failure-setup.log
     grep -q 'APT-MIRROR runner-setup archive-unavailable stage=retry-update' /tmp/total-failure-setup.log
-    ! grep -q 'Direct-runner stage: apt-install' /tmp/total-failure-setup.log
-    ! grep -q 'APT-MIRROR stage=install-no-download exit=0' /tmp/total-failure-setup.log
-    ! grep -q 'Direct-runner stage: playwright-install-deps' /tmp/total-failure-setup.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/total-failure-setup.log
+    assert_no_outage_phase /tmp/total-failure-setup.log
     ! grep -q 'OBSERVED_FAILOVER_FIREFOX_EXECUTED' /tmp/total-failure-setup.log
     ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
     grep -q OBSERVED_FIRST_MIRROR_PACKAGE_STALL /tmp/first-mirror.log

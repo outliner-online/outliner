@@ -82,6 +82,30 @@ class Evidence(unittest.TestCase):
             with self.subTest(stage=stage, code=code, evidence=evidence):
                 self.assertFalse(m.archive_unavailable_evidence(stage, code, evidence))
 
+class LegacyPreflight(unittest.TestCase):
+    def run_preflight(self, installed, indexes):
+        deadline = time.monotonic_ns() // 1000000 + 500000
+        with patch.object(m.os, 'geteuid', return_value=0), \
+                patch.object(m, 'required', return_value=['required-package']), \
+                patch.object(m, 'installed_package_providers', return_value=installed), \
+                patch.object(m.subprocess, 'check_output', return_value=indexes) as check:
+            result = m.legacy_archive_preflight('chromium', deadline)
+        return result, check
+
+    def test_missing_package_without_acquired_ubuntu_index_is_archive_unavailable(self):
+        result, check = self.run_preflight({}, 'Microsoft|Packages\n')
+        self.assertEqual(result, 79)
+        self.assertIn('indextargets', check.call_args.args[0])
+
+    def test_acquired_ubuntu_package_index_preserves_legacy_setup(self):
+        result, _ = self.run_preflight({}, 'Microsoft|Packages\nUbuntu|Packages\n')
+        self.assertEqual(result, 0)
+
+    def test_no_acquisition_needed_does_not_require_an_ubuntu_index(self):
+        result, check = self.run_preflight({'required-package': {'provider'}}, '')
+        self.assertEqual(result, 0)
+        check.assert_not_called()
+
 class ActualWiring(unittest.TestCase):
     def main_fixture(self,download,code):
         with tempfile.TemporaryDirectory() as d:

@@ -487,6 +487,35 @@ def required(browser):
     return sorted(packages)
 
 
+def legacy_archive_preflight(browser, deadline_ms):
+    """Fail when required acquisition has no configured, acquired Ubuntu index."""
+    remaining = deadline_ms - (time.monotonic_ns() // 1000000)
+    if os.geteuid() != 0 or not (0 < remaining <= 595000):
+        print('APT-MIRROR legacy-preflight=unknown reason=guard', flush=True)
+        return 64
+    installed = installed_package_providers()
+    missing = [package for package in required(browser) if package not in installed]
+    if not missing:
+        print('APT-MIRROR legacy-preflight=not-required installed=all', flush=True)
+        return 0
+    # The caller has completed strict authenticated apt-get update. IndexTargets
+    # describes enabled acquired indices, unlike source text or stale list files.
+    output = subprocess.check_output([
+        'apt-get', 'indextargets', '--format', '$(ORIGIN)|$(IDENTIFIER)',
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True,
+       timeout=max(1, min(30, remaining / 1000)))
+    if len(output) > 262144:
+        print('APT-MIRROR legacy-preflight=unknown reason=index-evidence-bound', flush=True)
+        return 64
+    rows = [line.split('|') for line in output.splitlines()]
+    if any(row == ['Ubuntu', 'Packages'] for row in rows):
+        print('APT-MIRROR legacy-preflight=usable-ubuntu-index', flush=True)
+        return 0
+    print('APT-MIRROR runner-setup archive-unavailable stage=legacy-ubuntu-index-preflight '
+          'evidence=required-packages-missing-and-no-acquired-ubuntu-package-index', flush=True)
+    return 79
+
+
 def apt_options():
     return ['-o', 'APT::Update::Error-Mode=any', '-o', 'Acquire::Retries=1',
             '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15',
@@ -786,9 +815,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', choices=('chromium', 'firefox'), required=True)
     parser.add_argument('--deadline-ms', type=int, required=True, help='Linux CLOCK_MONOTONIC deadline in milliseconds')
+    parser.add_argument('--legacy-preflight', action='store_true')
     args = parser.parse_args()
     try:
-        raise SystemExit(main(args.browser, args.deadline_ms))
+        operation = legacy_archive_preflight if args.legacy_preflight else main
+        raise SystemExit(operation(args.browser, args.deadline_ms))
     except (OSError, ValueError, subprocess.SubprocessError, KeyError):
         print('APT-MIRROR contract/setup failure; no retry', flush=True)
         raise SystemExit(64)

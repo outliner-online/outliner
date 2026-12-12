@@ -20,6 +20,8 @@ const allScenarios = [
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
     "microsoft-unrelated-403",
+    "microsoft-only-no-ubuntu",
+    "install-failure",
     "unavailable",
     "slow",
     "missing",
@@ -238,9 +240,11 @@ scenarioTest("observed-total-failure-no-legacy")(
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
         expect(log).toContain("runner-setup archive-unavailable stage=retry-update");
         expect(log).toContain("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE");
+        expect(log).toContain("OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL");
         const negativeLog = log.split("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE")[1];
         expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
         expect(negativeLog).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
     },
     660000,
 );
@@ -260,6 +264,40 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
         expect(log).toContain("stage=ready exit=0");
+    },
+    660000,
+);
+
+scenarioTest("microsoft-only-no-ubuntu")(
+    "a usable third-party index cannot trigger repeated installs without an Ubuntu archive",
+    () => {
+        const { result, elapsed, log } = run("microsoft-only-no-ubuntu", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=79");
+        expect(log).toContain("archive-unavailable stage=legacy-ubuntu-index-preflight");
+        expect(log).toContain("microsoft-fixture-only");
+        expect(log).toContain("MICROSOFT_ONLY_CONTROL_COMPLETE");
+        const negativeLog = log.split("MICROSOFT_ONLY_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+scenarioTest("install-failure")(
+    "a native installation failure retains its diagnostic and is not an archive outage",
+    () => {
+        const { result, elapsed, log } = run("install-failure", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("UNRELATED_INSTALL_FAILURE_VERIFIED exit=100");
+        expect(log).toContain("FIXTURE_UNRELATED_INSTALL_FAILURE");
+        expect(log).toContain("APT-MIRROR stage=install-no-download exit=100");
+        expect(log).toContain("INSTALL_FAILURE_CONTROL_COMPLETE");
+        const negativeLog = log.split("INSTALL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("runner-setup archive-unavailable");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
     },
     660000,
 );

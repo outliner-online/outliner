@@ -36,7 +36,9 @@ elif command == 'timeout':
 elif command == 'node':
     print('{"packages":["fixture-package"]}' if args[0] != '-p' else '1.0.0')
 elif command == 'apt-get':
-    if '--simulate' in args:
+    if args and args[0] == 'indextargets':
+        print('Ubuntu|Packages')
+    elif '--simulate' in args:
         print('Inst fixture-package (1 fixture [all])')
     else:
         record('acquisition', args=args)
