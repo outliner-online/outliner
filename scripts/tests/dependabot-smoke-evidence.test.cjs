@@ -128,3 +128,5 @@ test("dispatch-only timeout controls execute every shipped production step uncha
     assert.equal(fs.readFileSync(path.join(root, ".github/workflows/ci-dependabot-docker-selection.yml"), "utf8")
         .includes("NODE_OPTIONS"), false, "Production must never enable the test preload");
 });
+
+require("./dependabot-prior-artifact.cjs");

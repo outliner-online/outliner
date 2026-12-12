@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { parse, stringify } from "yaml";
+import { priorCacheKey, verifyPreservedPriorArtifact } from "./prior-artifact.mjs";
 
 const mode = process.argv[2];
 if (mode === "fail-updater") {
@@ -55,7 +56,12 @@ if (mode === "fail-updater") {
     assert.ok(expected, `Unknown native fixture scenario ${scenario}`);
     for (const [id, outcome] of Object.entries(expected)) assert.equal(outcomes[id]?.outcome, outcome, id);
     if (scenario === "prior-attempt-artifact") {
-        assert.equal(outcomes["fixture-prior-download"]?.outcome, priorArtifactControl ? "success" : "skipped");
+        assert.equal(outcomes["fixture-prior-restore"]?.outcome, priorArtifactControl ? "success" : "skipped");
+        assert.equal(outcomes["fixture-prior-use"]?.outcome, priorArtifactControl ? "success" : "skipped");
+        if (priorArtifactControl) {
+            assert.equal(outcomes["fixture-prior-restore"].outputs["cache-hit"], "true");
+            assert.equal(outcomes["fixture-prior-restore"].outputs["cache-matched-key"], priorCacheKey());
+        }
     }
     assert.equal(rows.filter(row => row.kind === "updater-smoke-start").length, 1, "Updater must execute exactly once");
     for (const row of rows) {
@@ -68,8 +74,10 @@ if (mode === "fail-updater") {
     };
     const prepared = receipt("source");
     const downloaded = receipt("downloaded");
+    const preservedPriorArtifact = priorArtifactControl ? verifyPreservedPriorArtifact() : null;
     if (priorArtifactControl) {
-        // Credit only a complete, real prior artifact with its original bytes.
+        // Credit only restored bytes of the real, archived baseline artifact.
+        assert.deepEqual(downloaded, preservedPriorArtifact.receipt);
         assert.equal(downloaded.schema, "outliner.dependabot-smoke/v1");
         assert.equal(downloaded.runId, process.env.GITHUB_RUN_ID);
         assert.equal(downloaded.runAttempt, "1");
@@ -90,7 +98,8 @@ if (mode === "fail-updater") {
             outcomes: Object.fromEntries(Object.keys(expected).map(id => [id, outcomes[id].outcome])),
             trace: rows,
             selectedArtifactId: outcomes["confirmed-evidence"]?.outputs?.["artifact-id"] ?? null,
-            priorArtifactDownloadOutcome: outcomes["fixture-prior-download"]?.outcome ?? "skipped",
+            priorArtifactRestoreOutcome: outcomes["fixture-prior-restore"]?.outcome ?? "skipped",
+            preservedPriorArtifact,
             prepared,
             downloaded,
             originalJobMustFail: scenario !== "transient"

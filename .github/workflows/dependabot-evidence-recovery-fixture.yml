@@ -1,5 +1,6 @@
 # Dispatch-only native control. Its shipped steps are kept identical by the evidence contract test.
-# For prior-attempt-artifact, retain the first successful run, then rerun all jobs.
+# For prior-attempt-artifact, retain the successful baseline evidence, then rerun all jobs.
+# Exact cache preservation survives platforms that remove old artifacts when rerunning.
 name: Dependabot Evidence Recovery Fixture
 run-name: Dependabot evidence fixture ${{ inputs.scenario }}
 on:
@@ -110,24 +111,45 @@ jobs:
       - name: "Fixture: Clear the current download before checking the prior artifact"
         if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
         run: node scripts/tests/fixtures/dependabot-evidence/control.mjs discard-current-download
-      - name: "Fixture: Download actual attempt-one evidence after the baseline run"
-        id: fixture-prior-download
+      - name: "Fixture: Restore preserved attempt-one artifact bytes"
+        id: fixture-prior-restore
         if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
         timeout-minutes: 3
-        uses: actions/download-artifact@v8
+        uses: actions/cache/restore@v6
         with:
-          name: dependabot-docker-selection-1
-          path: dependabot-smoke-evidence/downloaded/
+          key: dependabot-prior-evidence-${{ github.run_id }}-attempt-1-${{ github.sha }}
+          path: dependabot-prior-evidence/
+          fail-on-cache-miss: true
+      - name: "Fixture: Verify provenance and use the unchanged earlier artifact bytes"
+        id: fixture-prior-use
+        if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
+        env:
+          PRIOR_CACHE_HIT: ${{ steps.fixture-prior-restore.outputs.cache-hit }}
+          PRIOR_CACHE_MATCHED_KEY: ${{ steps.fixture-prior-restore.outputs.cache-matched-key }}
+        run: node scripts/tests/fixtures/dependabot-evidence/prior-artifact.mjs restore
       - name: Verify current-attempt updater evidence bytes
         id: evidence-verify
         if: ${{ !cancelled() }}
         run: node scripts/ci/dependabot-smoke-evidence.mjs verify
       - name: "Fixture: Verify native outcomes and one updater invocation"
+        id: fixture-verify
         if: ${{ !cancelled() }}
         env:
           FIXTURE_SCENARIO: ${{ inputs.scenario }}
           FIXTURE_OUTCOMES: ${{ toJSON(steps) }}
         run: node scripts/tests/fixtures/dependabot-evidence/control.mjs verify
+      - name: "Fixture: Preserve the verified baseline artifact and native proof without edits"
+        id: fixture-prior-preserve
+        if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt == '1' && steps.fixture-verify.outcome == 'success' }}
+        run: node scripts/tests/fixtures/dependabot-evidence/prior-artifact.mjs preserve
+      - name: "Fixture: Retain exact baseline bytes across a rerun"
+        id: fixture-prior-save
+        if: ${{ !cancelled() && steps.fixture-prior-preserve.outcome == 'success' }}
+        timeout-minutes: 3
+        uses: actions/cache/save@v6
+        with:
+          key: dependabot-prior-evidence-${{ github.run_id }}-attempt-1-${{ github.sha }}
+          path: dependabot-prior-evidence/
       - name: "Fixture: Retain native control observations"
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
