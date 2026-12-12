@@ -222,7 +222,8 @@ case "$1" in
     warm_observed_control
     echo MICROSOFT_ONLY_CONTROL_COMPLETE
     write_microsoft_catalog
-    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
+    find /var/lib/apt/lists -type f -delete
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/microsoft-prod.gpg] file:/tmp/microsoft-repo resolute main' \
       > /etc/apt/sources.list.d/microsoft-prod.list
     status=0
@@ -361,7 +362,13 @@ NODE
   observed-total-failure-no-legacy)
     warm_observed_control
     printf '%s\n' 'Direct-runner stage: ready' > /tmp/outage-forbidden-control.log
-    if assert_no_outage_phase /tmp/outage-forbidden-control.log; then exit 1; fi
+    if assert_no_outage_phase /tmp/outage-forbidden-control.log \
+      > /tmp/outage-forbidden-control.stdout 2> /tmp/outage-forbidden-control.stderr; then
+      exit 1
+    fi
+    test ! -s /tmp/outage-forbidden-control.stdout
+    grep -Fxq 'Forbidden outage outcome observed: Direct-runner stage: ready' \
+      /tmp/outage-forbidden-control.stderr
     echo OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL
     echo OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE
     write_observed_layout
