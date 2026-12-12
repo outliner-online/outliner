@@ -34,3 +34,6 @@ ENV NODE_ENV=production
 # Run the app when the container launches. The working directory stays at the app
 # root so cwd-relative data paths (see docker-compose volume) are preserved.
 CMD ["node", "server/dist/server/src/index.js"]
+
+# Native ordinary-failure control for issue 6119; this branch is never merged.
+OUTLINER_NATIVE_ORDINARY_FAILURE_CONTROL 6119
