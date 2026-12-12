@@ -24,14 +24,23 @@ prepare_runtime() {
     echo 'FIXTURE_PROVISIONING_FAILURE prepared inputs missing or invalid' >&2
     exit 80
   fi
-  # Prove the old live warm-up resource is unavailable, then forbid acquisition
-  # while installing only the package bytes authenticated during provisioning.
-  if curl --silent --show-error --proxy http://127.0.0.1:9 --connect-timeout 1 --max-time 2 \
-    https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease >/dev/null 2>&1; then
-    echo 'fixture failed to make the live warm-up resource unavailable' >&2
+  # Observe the old native warm-up fail against deliberately unavailable public
+  # transport, then install only bytes authenticated during provisioning.
+  tee /etc/apt/apt.conf.d/99fixture-warmup-unavailable >/dev/null <<'EOF'
+Acquire::http::Proxy "http://127.0.0.1:9";
+Acquire::https::Proxy "http://127.0.0.1:9";
+EOF
+  local warmup_status=0
+  timeout --signal=TERM --kill-after=2 10 apt-get \
+    -o APT::Update::Error-Mode=any -o Acquire::Retries=0 \
+    -o Acquire::http::Timeout=1 -o Acquire::https::Timeout=1 update \
+    >/tmp/prepared-unavailable-update.log 2>&1 || warmup_status=$?
+  if [ "$warmup_status" != 100 ]; then
+    cat /tmp/prepared-unavailable-update.log >&2
+    echo "FIXTURE_PROVISIONING_FAILURE expected native warm-up refusal; exit=$warmup_status" >&2
     exit 80
   fi
-  echo PREPARED_PUBLIC_WARMUP_UNAVAILABLE
+  echo "PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=$warmup_status"
   cp -a /prepared/lists/. /var/lib/apt/lists/
   cp /prepared/debs/*.deb /var/cache/apt/archives/
   mapfile -t prepared_packages < /prepared/packages.txt
@@ -53,6 +62,7 @@ prepare_runtime() {
     echo 'FIXTURE_PROVISIONING_FAILURE prepared browser launch' >&2
     exit 80
   fi
+  rm -f /etc/apt/apt.conf.d/99fixture-warmup-unavailable
 }
 
 warm_observed_control() {

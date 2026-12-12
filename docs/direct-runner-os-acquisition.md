@@ -154,7 +154,9 @@ caches, so the other acquisition scenarios remain independent.
 The affected controls verify the package/browser bytes and source-contract hashes,
 then install their prerequisites through native `apt-get --no-download` with the
 prepared package lists and cache. The old public warm-up resource is deliberately
-made unavailable. No live index refresh or browser download is needed at that
+made unavailable and native strict `apt-get update` must report exit 100 through
+the closed transport before offline preparation starts. No successful live index
+refresh or browser download is needed at that
 boundary. Each observed-layout control removes `lsof` and all prepared/cached
 `lsof` package bytes before exercising the real source route. Missing or modified
 prepared evidence exits 80 as fixture provisioning failure before any scenario

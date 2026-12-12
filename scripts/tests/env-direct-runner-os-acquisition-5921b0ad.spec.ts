@@ -211,7 +211,7 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
         const { result, elapsed, log } = run("observed-layout-failover", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
@@ -224,7 +224,7 @@ scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded
         const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
@@ -251,7 +251,7 @@ scenarioTest("observed-total-failure-no-legacy")(
         const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
