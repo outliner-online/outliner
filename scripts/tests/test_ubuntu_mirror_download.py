@@ -262,14 +262,16 @@ class Unsupported(unittest.TestCase):
         groups=re.findall(rb"            '([^']+)'",infrastructure)
         groups=[group.decode().split(',') for group in groups
                 if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
-        self.assertEqual(len(groups),2)
+        self.assertEqual(len(groups),3)
         self.assertEqual(sorted(value for group in groups for value in group),sorted([
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
             'microsoft-unrelated-403','unavailable','slow','missing',
+            'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
+            'observed-azure-layout-failover','observed-azure-total-failure','observed-azure-unsafe-rejected','observed-azure-security-unavailable',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',infrastructure)
-        self.assertIn(b'path: job_logs/direct-runner-os-regression*.log',infrastructure)
+        self.assertRegex(infrastructure, rb'path: \|\n\s+job_logs/direct-runner-os-regression\*\.log\n\s+job_logs/runner-public-apt-evidence\.json')
         self.assertIn(b'    timeout-minutes: 30\n',infrastructure)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
         self.assertIn('budget=${E2E_OS_BUDGET_SECONDS:-600}',text)

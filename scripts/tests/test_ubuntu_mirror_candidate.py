@@ -71,6 +71,24 @@ class Plan(unittest.TestCase):
                 self.plan(sources=SOURCES.replace('http://security.ubuntu.com/ubuntu/',uri))
         with self.assertRaises(ValueError):
             self.plan(sources=SOURCES.replace('resolute-security','resolute-proposed'))
+    def test_exact_authoritative_azure_sequence_preserves_source_contract(self):
+        first='http://azure.archive.ubuntu.com/ubuntu/'
+        plan=self.plan(sources=OBSERVED_SOURCES, mirrors=MIRRORS.replace(m.FIRST, first),
+                       failed_uri=first+'pool/main/f/fonts-liberation_1_all.deb')
+        self.assertEqual(plan['first_uri'],first)
+        self.assertEqual(plan['profile'],'azure-resolute-priority1')
+        self.assertEqual(plan['private_mirrorlist'],'https://archive.ubuntu.com/ubuntu/\tpriority:2\n')
+        self.assertEqual(plan['ubuntu_sources'].replace('mirror+file:/tmp/outliner-apt-'+'a'*32+'/mirrors.txt',m.MIRROR_URI),OBSERVED_SOURCES)
+    def test_azure_never_infers_another_primary_or_candidate(self):
+        first='http://azure.archive.ubuntu.com/ubuntu/'
+        mirrors=MIRRORS.replace(m.FIRST,first)
+        for other in (m.FIRST,'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/','https://archive.ubuntu.com/ubuntu/'):
+            with self.subTest(other=other),self.assertRaises(ValueError):
+                self.plan(mirrors=mirrors,failed_uri=other+'pool/main/f/fonts-liberation_1_all.deb')
+        for changed in (mirrors.replace('priority:2','priority:4'),mirrors.replace(first,first.replace('azure','us-west-2.ec2')),
+                        mirrors.replace('https://archive.ubuntu.com/ubuntu/','https://private.invalid/ubuntu/')):
+            with self.subTest(changed=changed),self.assertRaises(ValueError):
+                self.plan(mirrors=changed,failed_uri=first+'pool/main/f/fonts-liberation_1_all.deb')
     def test_wrong_origin_or_pocket(self):
         for uri in (FAILED.replace('us-east-2.ec2.archive.ubuntu.com','packages.microsoft.com'),FAILED.replace('/pool/','/dists/'),FAILED.replace('http://','http://user:secret@')):
             with self.assertRaises(ValueError):self.plan(failed_uri=uri)

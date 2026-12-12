@@ -81,6 +81,7 @@ jobs:
           groups=(
             'success,observed-lookalike-rejected,observed-total-failure-no-legacy,unavailable,missing,missing-unusable-browser,prepared-inputs-missing,prepared-inputs-mismatched,nonroot-playwright-slow'
             'observed-layout-failover,observed-unsafe-rejected,microsoft-unrelated-403,slow,nonroot-success'
+            'observed-azure-layout-failover,observed-azure-total-failure,observed-azure-unsafe-rejected,observed-azure-security-unavailable'
           )
           pids=()
           for index in "${!groups[@]}"; do

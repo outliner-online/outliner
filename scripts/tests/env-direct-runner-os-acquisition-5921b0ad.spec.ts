@@ -16,6 +16,10 @@ const owner = randomUUID().slice(0, 8);
 const allScenarios = [
     "success",
     "observed-layout-failover",
+    "observed-azure-layout-failover",
+    "observed-azure-total-failure",
+    "observed-azure-unsafe-rejected",
+    "observed-azure-security-unavailable",
     "observed-lookalike-rejected",
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
@@ -216,6 +220,62 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
         expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
         expect(log).toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
     }, 660000);
+
+scenarioTest("observed-azure-layout-failover")(
+    "the authoritative Azure layout reacquires Chromium fonts and launches Chromium",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-layout-failover", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("AZURE_REQUIRED_PACKAGES_ABSENT");
+        expect(log).toContain("APT-MIRROR profile=azure-resolute-priority1");
+        expect(log).toContain("OBSERVED_FIRST_MIRROR_PACKAGE_STALL");
+        expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
+        expect(log).toContain("AZURE_FAILOVER_CHROMIUM_EXECUTED");
+        expect(log.match(/APT-MIRROR stage=install-no-download exit=0/g)).toHaveLength(1);
+    },
+    660000,
+);
+scenarioTest("observed-azure-total-failure")(
+    "Azure exhaustion cannot install required fonts or claim Chromium readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-total-failure", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toMatch(/AZURE_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
+        expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
+        const negativeLog = log.split("AZURE_REQUIRED_PACKAGES_ABSENT")[1];
+        expect(negativeLog).not.toContain("stage=install-no-download");
+        expect(negativeLog).not.toContain('status":"launched');
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+scenarioTest("observed-azure-security-unavailable")(
+    "Azure required security index failure cannot enter download or readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-security-unavailable", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toMatch(/AZURE_SECURITY_SOURCE_FAILURE_VERIFIED exit=(100|124)/);
+        expect(log).toContain("OBSERVED_SECURITY_BLOCKED");
+        expect(log).not.toContain("APT-MIRROR stage=download-first");
+        expect(log).not.toContain("APT-MIRROR stage=retry-update");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+scenarioTest("observed-azure-unsafe-rejected")(
+    "Azure source validity overrides are rejected before acquisition",
+    () => {
+        const { result, log } = run("observed-azure-unsafe-rejected", 650000);
+        expect(result.status).toBe(0);
+        expect(log).toContain("AZURE_UNSAFE_SOURCE_REJECTED");
+        expect(log).not.toContain("APT-MIRROR stage=");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
 
 scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded legacy setup without mirror failover",
     () => {

@@ -16,6 +16,16 @@ START='Get:1 '+EC2+' resolute/main amd64 fixture amd64 1.0 [11.5 MB]\n'
 FAILED='E: Failed to fetch '+EC2+'/pool/main/a/a_1_amd64.deb Connection timed out\n'
 
 class Evidence(unittest.TestCase):
+    def test_azure_evidence_is_bound_to_the_verified_first_source(self):
+        first='http://azure.archive.ubuntu.com/ubuntu/'
+        failed=FAILED.replace('us-east-2.ec2.archive.ubuntu.com','azure.archive.ubuntu.com')
+        started=START.replace('us-east-2.ec2.archive.ubuntu.com','azure.archive.ubuntu.com')
+        self.assertTrue(m.retry_evidence(100,failed,first)[0])
+        self.assertTrue(m.retry_evidence(124,started,first)[0])
+        self.assertFalse(m.retry_evidence(100,failed)[0])
+        self.assertFalse(m.retry_evidence(100,FAILED,first)[0])
+        self.assertFalse(m.retry_evidence(100,'NO_PUBKEY\n'+failed,first)[0])
+        self.assertFalse(m.retry_evidence(100,failed,first.replace('azure','us-west-2.ec2'))[0])
     def test_native_target_pool_failure(self):self.assertTrue(m.retry_evidence(100,FAILED)[0])
     def test_unidentified_or_nonpackage_progress_is_not_enough(self):
         for text in ('', 'Get:1 '+EC2+' resolute/main amd64 package [11 MB]\n',FAILED):
