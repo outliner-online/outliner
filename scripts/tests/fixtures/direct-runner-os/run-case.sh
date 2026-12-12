@@ -441,6 +441,12 @@ NODE
   unavailable|slow)
     # Only the disposable container's source configuration changes. No host DNS,
     # network rules, security policy or package database is touched.
+    dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
+    if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+      echo 'Fixture failed to establish the missing-package precondition.' >&2
+      exit 1
+    fi
+    echo 'REQUIRED_PACKAGE_PRECONDITION_MISSING lsof'
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
     if [ "$1" = slow ]; then
       python3 -u - <<'PY' &

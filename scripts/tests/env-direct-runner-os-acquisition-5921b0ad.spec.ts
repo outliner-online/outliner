@@ -308,15 +308,23 @@ for (const scenario of ["unavailable", "slow"]) {
         expect(result.status).not.toBeNull();
         expect(result.status).not.toBe(0);
         expect(elapsed).toBeLessThan(18000); // 15s aggregate + container scheduling overhead
-        expect(log).toContain("stage=apt-update exit=");
+        expect(log).toContain("REQUIRED_PACKAGE_PRECONDITION_MISSING lsof");
         expect(log).toContain("127.0.0.1");
-        expect(log).toContain("Required OS package is not installed:");
-        expect(log).not.toContain("stage=ready");
+        expect(log).not.toContain("runner-setup archive-unavailable");
+        expect(log).not.toContain("Direct-runner stage: apt-install");
+        expect(log).not.toContain("Direct-runner stage: playwright-install-deps");
+        expect(log).not.toContain("Direct-runner stage: playwright-browser");
+        expect(log).not.toContain("Direct-runner stage: ready");
+        expect(log).not.toContain("INDEPENDENT_BROWSER_EXECUTED");
+        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
         if (scenario === "slow") {
             expect(elapsed).toBeGreaterThanOrEqual(9500);
             expect([124, 137]).toContain(result.status);
+            expect(log).toMatch(/stage=apt-update exit=(124|137)/);
             expect(log).toContain("SLOW_SOURCE_REQUEST");
         } else {
+            expect(result.status).toBe(100);
+            expect(log).toContain("stage=apt-update exit=100");
             expect(log).toMatch(/Failed to fetch|Could not connect|Connection refused/);
         }
     }, 40000);
