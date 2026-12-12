@@ -10,11 +10,11 @@
     "devDependencies": {
         "@dprint/dockerfile": "0.11.0",
         "@dprint/json": "0.28.3",
-        "@dprint/markdown": "0.30.3",
+        "@dprint/markdown": "0.31.0",
         "@dprint/toml": "0.11.3",
         "@dprint/typescript": "0.104.1",
         "dprint": "0.66.2",
-        "dprint-plugin-malva": "0.16.1",
+        "dprint-plugin-malva": "0.16.2",
         "dprint-plugin-markup": "0.28.0",
         "dprint-plugin-yaml": "0.6.0",
         "patch-package": "^8.0.1",

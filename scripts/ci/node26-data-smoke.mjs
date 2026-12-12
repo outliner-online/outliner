@@ -6,9 +6,7 @@ import { pathToFileURL } from "node:url";
 assert.equal(process.versions.node, "26.13.0");
 const serverRequire = createRequire(path.resolve("server/package.json"));
 const extensionRequire = createRequire(serverRequire.resolve("@hocuspocus/extension-sqlite"));
-const directPath = serverRequire.resolve("better-sqlite3");
-const extensionPath = extensionRequire.resolve("better-sqlite3");
-assert.notEqual(directPath, extensionPath, "exercise both installed SQLite copies");
+// npm may share or split SQLite installations. Exercise each consumer independently in either case.
 for (const [name, requireFrom] of [["server", serverRequire], ["hocuspocus", extensionRequire]]) {
     const Database = requireFrom("better-sqlite3");
     const db = new Database(":memory:");

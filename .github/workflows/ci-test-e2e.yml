@@ -124,9 +124,6 @@ jobs:
       E2E_BROWSER: ${{ startsWith(matrix.project, 'firefox-') && 'firefox' || 'chromium' }}
       E2E_PROJECT: ${{ (startsWith(matrix.project, 'new-2-') && 'new-2') || (startsWith(matrix.project, 'new-4-') && 'new-4') || matrix.project }}
       E2E_EXECUTION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      E2E_EXECUTION_REPORT: ${{ github.workspace }}/job_logs/e2e-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}.execution.json
-      E2E_EXPECTED_COLLECTION: ${{ github.workspace }}/job_logs/expected-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}.json
-      E2E_BROWSER_RUNTIME_REPORT: ${{ github.workspace }}/job_logs/browser-runtime-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}.json
 
     strategy:
       fail-fast: false
@@ -146,6 +143,18 @@ jobs:
           mkdir -p job_logs
           node <<'NODE'
           const fs = require('node:fs');
+          const path = require('node:path');
+          // Resolve inside the executing container, not the runner host expression.
+          const shard = '${{ matrix.project }}';
+          const execution = process.env.E2E_EXECUTION_ID;
+          const reports = {
+            E2E_EXECUTION_REPORT: `e2e-${shard}-${execution}.execution.json`,
+            E2E_EXPECTED_COLLECTION: `expected-${shard}-${execution}.json`,
+            E2E_BROWSER_RUNTIME_REPORT: `browser-runtime-${shard}-${execution}.json`,
+          };
+          for (const [name, file] of Object.entries(reports)) {
+            fs.appendFileSync(process.env.GITHUB_ENV, `${name}=${path.resolve('job_logs', file)}\n`);
+          }
           fs.writeFileSync('job_logs/execution-context.json', JSON.stringify({
             browserEngine: process.env.E2E_BROWSER,
             browserVersion: null,
