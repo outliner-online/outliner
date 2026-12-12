@@ -9,6 +9,10 @@ run-name: ${{ inputs.verification-token && format('Docker Build gate {0}', input
 on:
   workflow_call:
     inputs:
+      source-revision:
+        type: string
+        required: false
+        default: ""
       debug-verification-scenario:
         type: string
         required: false
@@ -184,6 +188,26 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source-revision || github.sha }}
+
+      - name: Verify immutable source revision ${{ inputs.source-revision }}
+        if: inputs.source-revision != ''
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.source-revision }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Expected a full immutable source commit' >&2
+            exit 1
+          fi
+          actual_sha=$(git rev-parse HEAD)
+          if [ "$actual_sha" != "$EXPECTED_SOURCE_SHA" ]; then
+            echo 'Checked out source does not match the parent-selected revision' >&2
+            exit 1
+          fi
+          printf 'Verified parent-selected source %s\n' "$actual_sha"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

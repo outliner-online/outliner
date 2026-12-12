@@ -11,17 +11,20 @@ description: >-
   steps never reach a terminal state and no step failed, so no verdict exists (run 38041845041, e2e core-3).
   Jobs with a failed step keep their failure and are never re-queued as infrastructure loss.
   The exact attempt-scoped jobs read retries HTTP 502, 503 and 504 up to three reads with 2- and 4-second
-  delays. Each read has a 30-second timeout and a 5-second kill grace, within the existing five-minute
-  workflow budget. Authentication, permissions, throttling and rerun writes do not receive new retries.
-  Before classification, the response must contain one valid JSON job-list page for the requested run
-  and attempt, with the fields needed for eligibility, including explicit step status and conclusion.
+  delays. Each read has a 30-second timeout; all pages and alternate reads share a 240-second
+  and 32-request ceiling within the existing five-minute workflow budget. A failed large read
+  can restart the same exact attempt collection with ten jobs per page. Authentication, permissions, throttling and rerun writes do not receive new retries.
+  Before classification, all pages must be complete with consistent totals, unique job IDs and matching
+  run and attempt identity. Eligibility fields include explicit step status and conclusion.
   Unavailable or invalid evidence exits unsuccessfully without classification or a rerun request.
-  The existing first-page scope and failed-jobs rerun route with its full-run fallback are preserved.
+  The failed-jobs rerun route with its full-run fallback is preserved.
 category: environment
 status: implemented
 components:
 - .github/workflows/ci-rerun-starved-runs.yml
 - scripts/ci/rerun-starved-run.sh
+- scripts/ci/read-attempt-jobs.mjs
 tests:
 - scripts/tests/env-rerun-starved-runs-2d9f4b17.spec.ts
 - scripts/tests/env-rerun-job-evidence-2d9f4b17.spec.ts
+- scripts/tests/env-rerun-small-pages-2d9f4b17.spec.ts

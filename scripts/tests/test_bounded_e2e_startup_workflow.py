@@ -46,6 +46,7 @@ class StartupWorkflowTest(unittest.TestCase):
                 # Hold the real completion-file validation across the original
                 # deadline without changing the production supervisor command.
                 (root / 'sitecustomize.py').write_text('''
+import json
 import pathlib
 import sys
 import time
@@ -58,7 +59,23 @@ def delayed_completion_read(path, *args, **kwargs):
     if (sys.argv[0].endswith('run-bounded-e2e.py')
             and str(path).endswith('-startup-completed.json')
             and __import__('os').environ['CONTROL_MODE'] == 'late_completion'):
-        time.sleep(.8)
+        # Read the original native supervisor deadline from its live frame;
+        # this test-local hook changes neither its clock nor its policy.
+        frame = sys._getframe(1)
+        while frame and not (frame.f_code.co_name == 'main'
+                             and frame.f_code.co_filename.endswith('run-bounded-e2e.py')):
+            frame = frame.f_back
+        if frame is None:
+            raise RuntimeError('Native supervisor frame is unavailable')
+        deadline = frame.f_locals['deadline']
+        began = time.monotonic()
+        if not 0 < deadline - began <= 2:
+            raise RuntimeError('Completion validation did not begin before its deadline')
+        time.sleep(deadline - began + .05)
+        finished = time.monotonic()
+        pathlib.Path('validation-crossing.json').write_text(json.dumps({
+            'started': began, 'deadline': deadline, 'finished': finished,
+        }))
     if (sys.argv[0].endswith('run-bounded-e2e.py') and path.name == 'progress.json'
             and path.exists() and not progress_delayed
             and __import__('os').environ['CONTROL_MODE'] == 'batched_recover'):
@@ -111,6 +128,13 @@ pathlib.Path.read_text = delayed_completion_read
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
                 self.assertIsNone(unrelated.poll(), 'cleanup touched an unrelated process')
                 self.assertEqual(record['exit_code'], expected)
+                if mode == 'late_completion':
+                    crossing = json.loads((root / 'validation-crossing.json').read_text())
+                    self.assertLess(crossing['started'], crossing['deadline'])
+                    self.assertGreater(crossing['finished'], crossing['deadline'])
+                    self.assertFalse(record.get('startup_completed', False))
+                    self.assertEqual(record['status'], 'timed_out')
+                    self.assertIn('cleanup_finished_seconds', record)
                 self.assertEqual(record['shard'], project)
                 self.assertEqual(record['execution_id'], 'fixture-1')
                 self.assertGreaterEqual(elapsed + .1, record['elapsed_seconds'])

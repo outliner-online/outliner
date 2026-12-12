@@ -28,6 +28,11 @@ on:
           - build-failure
           - native-smoke-failure
           - offline-smoke-failure
+      debug-source-sha:
+        description: Immutable source commit selected by the server debug-image parent.
+        type: string
+        required: false
+        default: ''
       verification-token:
         description: Unique correlation token for a server debug-image gate run.
         type: string
@@ -451,6 +456,7 @@ jobs:
     uses: ./.github/workflows/ci-docker-build.yml
     with:
       debug-verification-scenario: ${{ inputs.debug-verification-scenario }}
+      source-revision: ${{ inputs.debug-source-sha }}
       verification-token: ${{ inputs.verification-token }}
     permissions:
       actions: write

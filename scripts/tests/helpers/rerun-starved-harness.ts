@@ -11,6 +11,7 @@ export const wholeRunEndpoint = "repos/owner/repo/actions/runs/123/rerun";
 export interface ApiResponse {
     status: number;
     body?: unknown;
+    delayMs?: number;
 }
 
 interface ApiCall {

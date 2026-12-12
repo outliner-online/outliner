@@ -111,3 +111,18 @@ control discovery and reports. Tests use isolated GitHub/HTTP boundaries and
 small real Mocha fixtures to check selection, failure exit and setup parity.
 They never change live issues. Reports/logs are retained by the existing Actions
 artifact step for 14 days; logs contain metadata identifiers, not signed log URLs.
+
+## Complete attempt reads during gateway failures
+
+The required job collector retries a failed GET up to three times. If a complete
+100-job-page collection remains unavailable because of a gateway or interrupted
+read, it restarts the same repository/run/attempt collection with 25 jobs per
+page under the original shared read deadline. It discards the incomplete first
+representation. Authentication, permission, rate-limit and schema failures do not
+activate this recovery path.
+
+Every page must agree on its total; all jobs must have unique IDs and belong to
+the requested attempt. Partial or contradictory collections cannot reach report
+publication or issue reconciliation. Focused loopback tests compare recovered
+qualification to a complete-read control, including a candidate on the final
+page, and verify that missing pages and wrong identities produce no writes.

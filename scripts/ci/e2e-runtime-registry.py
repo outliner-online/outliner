@@ -163,11 +163,60 @@ def resolve(registry, bootstrap):
                 buildRun=expected[PREFIX + 'run'], bootstrap=False, pointerDigest=pointer_digest)
 
 
+def producer_identity(env):
+    require(env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main'
+            and env.get('GITHUB_REPOSITORY') == REPO and env.get('GITHUB_WORKFLOW_REF') == WORKFLOW,
+            'Only the trusted main scheduled workflow may admit a runtime')
+    source, run, attempt = (env.get(name, '') for name in ('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'))
+    require(bool(re.fullmatch('[a-f0-9]{40}', source))
+            and all(re.fullmatch('[1-9][0-9]*', value) for value in (run, attempt)),
+            'Invalid native admission identity')
+    return dict(repository=REPO, workflow=WORKFLOW, sourceCommit=source, sourceRef='refs/heads/main',
+                runId=run, runAttempt=attempt)
+
+
+def candidate_resolution(registry, reference, version, env):
+    identity = producer_identity(env)
+    labels = labels_for(identity['sourceCommit'], identity['runId'], version)
+    candidate(registry, reference, labels)
+    return dict(image=IMAGE + '@' + reference, sourceCommit=identity['sourceCommit'],
+                buildRun=identity['runId'], buildRunAttempt=identity['runAttempt'],
+                producerWorkflow=WORKFLOW, bootstrap=False, admission=True)
+
+
+def validate_native_admission(reference, receipts, env):
+    identity = producer_identity(env)
+    require(isinstance(receipts, list) and len(receipts) == 2, 'Missing native consumer admission evidence')
+    expected = {'basic': 'chromium', 'firefox-selection-basic': 'firefox'}
+    seen = set()
+    for receipt in receipts:
+        require(isinstance(receipt, dict) and receipt.get('schema') == 1, 'Partial native admission receipt')
+        project = receipt.get('project')
+        require(project in expected and project not in seen and receipt.get('browser') == expected[project],
+                'Wrong or duplicate native consumer shard')
+        seen.add(project)
+        require(receipt.get('image') == IMAGE + '@' + reference and receipt.get('producer') == identity
+                and receipt.get('consumer') == identity, 'Native consumer proof identity mismatch')
+        startup, tests = receipt.get('startup', {}), receipt.get('tests', {})
+        require(startup.get('status') == 'passed' and startup.get('phase') == 'completion'
+                and startup.get('executionId') == identity['runId'] + '-' + identity['runAttempt']
+                and isinstance(startup.get('nonce'), str) and re.fullmatch('[a-f0-9]{32}', startup['nonce'])
+                and startup.get('prerequisite') == 'ready', 'Native service readiness was not verified')
+        require(tests.get('status') == 'passed' and type(tests.get('cases')) is int and tests['cases'] > 0
+                and tests.get('executed') == tests['cases'] and type(tests.get('executed')) is int
+                and isinstance(tests.get('reportSha256'), str)
+                and re.fullmatch('[a-f0-9]{64}', tests['reportSha256']), 'Native test execution was not verified')
+    return identity
+
+
 def promotion_payload(registry, reference, proof, env):
     require(env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main'
             and env.get('GITHUB_REPOSITORY') == REPO, 'Only trusted main schedule may promote')
+    identity = validate_native_admission(reference, proof.get('nativeAdmission'), env)
     require(proof['image'] == IMAGE + '@' + reference and proof['sourceCommit'] == env['GITHUB_SHA']
-            and proof['buildRun'] == env['GITHUB_RUN_ID'], 'Verification proof identity mismatch')
+            and proof['buildRun'] == env['GITHUB_RUN_ID']
+            and proof.get('buildRunAttempt') == identity['runAttempt']
+            and proof.get('producerWorkflow') == WORKFLOW, 'Verification proof identity mismatch')
     labels = labels_for(env['GITHUB_SHA'], env['GITHUB_RUN_ID'], proof['playwrightVersion'])
     engines = proof['engines']
     require([e['name'] for e in engines] == ['chromium', 'firefox'] and all(
@@ -183,19 +232,25 @@ def promotion_payload(registry, reference, proof, env):
 def main():
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['resolve', 'promote'])
+    parser.add_argument('mode', choices=['resolve', 'candidate', 'promote'])
     parser.add_argument('--digest')
     parser.add_argument('--proof')
+    parser.add_argument('--native-proof', action='append', default=[])
     args = parser.parse_args()
     registry = Registry(os.environ['GITHUB_ACTOR'], os.environ['GH_TOKEN'], write=args.mode == 'promote')
-    if args.mode == 'resolve':
-        bootstrap = json.loads(Path('.github/container/e2e-runtime.json').read_text())
-        result = resolve(registry, bootstrap)
+    if args.mode in ('resolve', 'candidate'):
+        if args.mode == 'candidate':
+            version = json.loads(Path('client/package-lock.json').read_text())['packages']['node_modules/playwright']['version']
+            result = candidate_resolution(registry, args.digest, version, os.environ)
+        else:
+            bootstrap = json.loads(Path('.github/container/e2e-runtime.json').read_text())
+            result = resolve(registry, bootstrap)
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             output.write('image=' + result['image'] + '\nresolution=' + encode(result).decode() + '\n')
-        print('Resolved verified runtime: ' + result['image'] + (' (explicit first bootstrap)' if result['bootstrap'] else ''))
+        print(('Resolved admission candidate: ' if args.mode == 'candidate' else 'Resolved verified runtime: ') + result['image'] + (' (explicit first bootstrap)' if result['bootstrap'] else ''))
     else:
         proof = json.loads(Path(args.proof).read_text())
+        proof['nativeAdmission'] = [json.loads(Path(file).read_text()) for file in args.native_proof]
         payload = promotion_payload(registry, args.digest, proof, os.environ)
         # Sole pointer write, after every validation. OCI PUT atomically replaces
         # one tag. Build/upload/probe failures never reach this operation.
