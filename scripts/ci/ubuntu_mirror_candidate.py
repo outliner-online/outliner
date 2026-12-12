@@ -26,11 +26,20 @@ def reject_unsafe_source_metadata(text):
     and whitespace after the colon is optional. Empty/folded security values
     are refused conservatively instead of entering legacy acquisition.
     """
+    seen_signed_by = False
     for line in text.splitlines():
+        if not line.strip():
+            seen_signed_by = False
+            continue
         match = re.fullmatch(r'([A-Za-z-]+):[ \t]*(.*)', line)
         if not match:
             continue
         key, value = match[1].lower(), match[2].strip().lower()
+        if key == 'signed-by':
+            # Native APT accepts duplicates and uses the last field's keyring.
+            if seen_signed_by:
+                raise ValueError('unsupported-source-security-override')
+            seen_signed_by = True
         if key == 'trusted' and value not in ('no', 'false', '0'):
             raise ValueError('weakened-source-trust')
         if key in ('check-date', 'check-valid-until') and value not in ('yes', 'true', '1'):

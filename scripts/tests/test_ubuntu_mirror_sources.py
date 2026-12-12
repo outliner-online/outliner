@@ -38,6 +38,16 @@ class SourceCopies(unittest.TestCase):
                 (etc/'apt-mirrors.txt').write_text(MIRRORS)
                 self.assertEqual(m.main('firefox',int(time.time()*1000)+500000,etc),64)
                 pipeline.assert_not_called()
+    def test_duplicate_security_field_never_runs_apt_or_legacy(self):
+        canonical='Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'
+        alternate='signed-by:/tmp/other-absolute.gpg'
+        for fields in (canonical+'\n'+alternate, alternate+'\n'+canonical):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as d, patch.object(m,'pipeline') as pipeline:
+                etc=Path(d);(etc/'sources.list.d').mkdir()
+                (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES.replace(canonical,fields,1))
+                (etc/'apt-mirrors.txt').write_text(MIRRORS)
+                self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,etc),64)
+                pipeline.assert_not_called()
     def test_unsafe_source_wins_over_unsupported_mirror_or_duplicate_source(self):
         for layout in ('unsupported-mirror', 'missing-mirror', 'duplicate-source'):
             with self.subTest(layout=layout), tempfile.TemporaryDirectory() as d, patch.object(m,'pipeline') as pipeline:

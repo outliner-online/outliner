@@ -117,6 +117,14 @@ class Plan(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, '^'+reason+'$'):
                 # Keep the override in a valid source paragraph, not a new one.
                 self.plan(sources=SOURCES.rstrip()+'\n'+line+'\n')
+    def test_duplicate_signed_by_never_selects_a_different_native_keyring(self):
+        canonical='Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'
+        for alternate in ('signed-by: /tmp/other-absolute.gpg',
+                          'SiGnEd-By:/tmp/other-absolute.gpg',
+                          'Signed-By: /tmp/other-absolute.gpg'):
+            for fields in (canonical+'\n'+alternate, alternate+'\n'+canonical):
+                with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, '^unsupported-source-security-override$'):
+                    self.plan(sources=SOURCES.replace(canonical,fields,1))
     def test_explicit_safe_security_values_keep_existing_layout(self):
         for line in ('Trusted: no','Trusted: false','Trusted: 0',
                      'Check-Valid-Until: yes','Check-Date: true'):
