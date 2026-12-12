@@ -68,9 +68,10 @@ class GitHub:
         route = urlsplit(path).path
         query = parse_qs(urlsplit(path).query)
         page = int(query.get("page", ["1"])[0])
+        page_size = int(query.get("per_page", ["100"])[0])
 
         def paged(items: list[dict[str, object]]) -> list[dict[str, object]]:
-            return copy.deepcopy(items[(page - 1) * 100 : page * 100])
+            return copy.deepcopy(items[(page - 1) * page_size : page * page_size])
 
         if method == "GET":
             if route == "":
@@ -387,7 +388,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(len(self.github.issues), 1)
 
     def test_read_retries_are_bounded_and_do_not_retry_auth_rate_or_schema_errors(self) -> None:
-        for failure, attempts in ((Result(502, None), 3), (Result(401, None), 1), (Result(403, None), 1), (Result(429, None), 1), (RuntimeError("malformed JSON"), 1)):
+        for failure, attempts in ((Result(502, None), 6), (Result(401, None), 1), (Result(403, None), 1), (Result(429, None), 1), (RuntimeError("malformed JSON"), 1)):
             with self.subTest(failure=failure):
                 self.github = GitHub()
                 original = self.github.request

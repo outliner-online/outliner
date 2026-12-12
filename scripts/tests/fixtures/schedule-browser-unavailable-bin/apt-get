@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER:?missing dependency probe marker}"
+printf '%s\n' "$*" >> "$SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"
+echo "Controlled Ubuntu dependency resolution failure" >&2
+exit 42

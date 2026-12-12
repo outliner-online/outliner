@@ -139,3 +139,31 @@ container. The replay serves only those verified bytes and the natively resolved
 `lsof` package. Live public index access is disabled during the timed phases.
 Both refusal outcomes and the unrelated-source Firefox launch remain mandatory;
 a timeout or missing specific refusal evidence cannot satisfy a control.
+
+### Prepared fixture inputs and timed controls
+
+The fixture image has a separate provisioning stage for the three observed-layout
+controls and the warm Chromium missing-package control. That stage uses native,
+authenticated APT acquisition to record the exact package contract, acquired
+indices, and package bytes, and installs the lockfile-matching Playwright browsers.
+Both browser engines must execute a real headless page assertion before the
+prepared input manifest is written. The final harness retains its original clean
+package state; the prepared inputs live outside its ordinary APT and browser
+caches, so the other acquisition scenarios remain independent.
+
+The affected controls verify the package/browser bytes and source-contract hashes,
+then install their prerequisites through native `apt-get --no-download` with the
+prepared package lists and cache. The old public warm-up resource is deliberately
+made unavailable. No live index refresh or browser download is needed at that
+boundary. Each observed-layout control removes `lsof` and all prepared/cached
+`lsof` package bytes before exercising the real source route. Missing or modified
+prepared evidence exits 80 as fixture provisioning failure before any scenario
+verdict. The independent failed-image-build control still runs.
+
+The Chromium missing-package control launches its matching prepared executable
+and completes a page operation before removing `lsof` or emitting
+`MISSING_DEPENDENCY_CONTROL`. It then retains the real APT installation and
+post-transaction dpkg removal, and must exit 1 at `verify-required-packages`.
+A separate native control leaves the browser cache directory present but makes
+that exact Chromium executable unusable. It must fail preparation, without a
+replacement download, before the missing-package marker.

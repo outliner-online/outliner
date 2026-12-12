@@ -18,8 +18,14 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Verify smoke install recovery controls
+        run: python3 -m unittest scripts.tests.test_dependabot_smoke_install -v
+
       - name: Install smoke harness dependencies
-        run: npm ci --prefix scripts/tests --ignore-scripts --no-audit --no-fund
+        run: bash scripts/ci/install-dependabot-smoke-harness.sh
+
+      - name: Verify evidence publication controls
+        run: node --test scripts/tests/dependabot-smoke-evidence.test.cjs
 
       - name: Install the pinned Dependabot CLI
         env:
@@ -33,17 +39,65 @@ jobs:
           tar -xzf /tmp/dependabot-cli.tar.gz -C "$RUNNER_TEMP/dependabot-cli"
 
       - name: Run the official updater selection smoke test
+        id: updater-smoke
         env:
           DEPENDABOT_CLI: ${{ runner.temp }}/dependabot-cli/dependabot
         run: |
           set -o pipefail
           node scripts/tests/dependabot-docker-selection-smoke.mjs 2>&1 | tee dependabot-docker-selection.log
 
-      - name: Retain updater identities and proposal intents
+      - name: Prepare updater evidence identity
+        id: evidence-identity
         if: ${{ !cancelled() }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs prepare
+
+      - name: Retain updater identities and proposal intents
+        id: evidence-upload
+        if: ${{ !cancelled() && steps.evidence-identity.outcome == 'success' }}
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: dependabot-docker-selection-${{ github.run_attempt }}
-          path: dependabot-docker-selection.log
+          path: dependabot-smoke-evidence/source/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Recover updater evidence publication once
+        id: evidence-retry
+        if: ${{ !cancelled() && steps.evidence-upload.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependabot-docker-selection-${{ github.run_attempt }}
+          path: dependabot-smoke-evidence/source/
+          if-no-files-found: error
+          retention-days: 14
+          # Explicitly replace this attempt's uncertain publication. Never
+          # accept a name collision or another attempt's artifact as evidence.
+          overwrite: true
+
+      - name: Select confirmed updater evidence
+        id: confirmed-evidence
+        if: ${{ !cancelled() }}
+        env:
+          INITIAL_UPLOAD_OUTCOME: ${{ steps.evidence-upload.outcome }}
+          INITIAL_ARTIFACT_ID: ${{ steps.evidence-upload.outputs.artifact-id }}
+          RECOVERY_UPLOAD_OUTCOME: ${{ steps.evidence-retry.outcome }}
+          RECOVERY_ARTIFACT_ID: ${{ steps.evidence-retry.outputs.artifact-id }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs select
+
+      - name: Download confirmed updater evidence
+        id: evidence-download
+        if: ${{ !cancelled() && steps.confirmed-evidence.outcome == 'success' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          path: dependabot-smoke-evidence/downloaded/
+          merge-multiple: true
+
+      - name: Verify current-attempt updater evidence bytes
+        id: evidence-verify
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs verify

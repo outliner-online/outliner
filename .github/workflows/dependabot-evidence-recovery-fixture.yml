@@ -1,0 +1,140 @@
+# Dispatch-only native control. Its shipped steps are kept identical by the evidence contract test.
+# For prior-attempt-artifact, retain the first successful run, then rerun all jobs.
+name: Dependabot Evidence Recovery Fixture
+run-name: Dependabot evidence fixture ${{ inputs.scenario }}
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Native evidence control (negative scenarios intentionally fail)
+        type: choice
+        required: true
+        default: transient
+        options:
+          - transient
+          - persistent
+          - missing-log
+          - failed-updater
+          - prior-attempt-artifact
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Verify smoke install recovery controls
+        run: python3 -m unittest scripts.tests.test_dependabot_smoke_install -v
+      - name: Install smoke harness dependencies
+        run: bash scripts/ci/install-dependabot-smoke-harness.sh
+      - name: Verify evidence publication controls
+        run: node --test scripts/tests/dependabot-smoke-evidence.test.cjs
+      - name: Install the pinned Dependabot CLI
+        env:
+          DEPENDABOT_CLI_SHA256: e8a383018fa44b1cbbbd543c9add601a187f962983e4c9fe3f55cd518f93cfa9
+        run: |
+          curl --fail --location --retry 3 \
+            --output /tmp/dependabot-cli.tar.gz \
+            https://github.com/dependabot/cli/releases/download/v1.97.0/dependabot-v1.97.0-linux-amd64.tar.gz
+          echo "$DEPENDABOT_CLI_SHA256  /tmp/dependabot-cli.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/dependabot-cli"
+          tar -xzf /tmp/dependabot-cli.tar.gz -C "$RUNNER_TEMP/dependabot-cli"
+      - name: "Fixture: Make the unchanged updater assertions reject their input"
+        if: ${{ !cancelled() && inputs.scenario == 'failed-updater' }}
+        run: node scripts/tests/fixtures/dependabot-evidence/control.mjs fail-updater
+      - name: Run the official updater selection smoke test
+        id: updater-smoke
+        env:
+          DEPENDABOT_CLI: ${{ runner.temp }}/dependabot-cli/dependabot
+          NODE_OPTIONS: --require=${{ github.workspace }}/scripts/tests/fixtures/dependabot-evidence/preload.cjs
+        run: |
+          set -o pipefail
+          node scripts/tests/dependabot-docker-selection-smoke.mjs 2>&1 | tee dependabot-docker-selection.log
+      - name: "Fixture: Remove the current log after the actual updater ran"
+        if: ${{ !cancelled() && inputs.scenario == 'missing-log' }}
+        run: node scripts/tests/fixtures/dependabot-evidence/control.mjs missing-log
+      - name: Prepare updater evidence identity
+        id: evidence-identity
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs prepare
+      - name: Retain updater identities and proposal intents
+        id: evidence-upload
+        if: ${{ !cancelled() && steps.evidence-identity.outcome == 'success' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependabot-docker-selection-${{ github.run_attempt }}
+          path: dependabot-smoke-evidence/source/
+          if-no-files-found: error
+          retention-days: 14
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/scripts/tests/fixtures/dependabot-evidence/preload.cjs
+          DEPENDABOT_FIXTURE_CREATE_TIMEOUT: ${{ inputs.scenario == 'transient' || inputs.scenario == 'persistent' }}
+      - name: Recover updater evidence publication once
+        id: evidence-retry
+        if: ${{ !cancelled() && steps.evidence-upload.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependabot-docker-selection-${{ github.run_attempt }}
+          path: dependabot-smoke-evidence/source/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/scripts/tests/fixtures/dependabot-evidence/preload.cjs
+          DEPENDABOT_FIXTURE_CREATE_TIMEOUT: ${{ inputs.scenario == 'persistent' }}
+      - name: Select confirmed updater evidence
+        id: confirmed-evidence
+        if: ${{ !cancelled() }}
+        env:
+          INITIAL_UPLOAD_OUTCOME: ${{ steps.evidence-upload.outcome }}
+          INITIAL_ARTIFACT_ID: ${{ steps.evidence-upload.outputs.artifact-id }}
+          RECOVERY_UPLOAD_OUTCOME: ${{ steps.evidence-retry.outcome }}
+          RECOVERY_ARTIFACT_ID: ${{ steps.evidence-retry.outputs.artifact-id }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs select
+      - name: Download confirmed updater evidence
+        id: evidence-download
+        if: ${{ !cancelled() && steps.confirmed-evidence.outcome == 'success' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          path: dependabot-smoke-evidence/downloaded/
+          merge-multiple: true
+      - name: "Fixture: Clear the current download before checking the prior artifact"
+        if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
+        run: node scripts/tests/fixtures/dependabot-evidence/control.mjs discard-current-download
+      - name: "Fixture: Download actual attempt-one evidence after the baseline run"
+        id: fixture-prior-download
+        if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          name: dependabot-docker-selection-1
+          path: dependabot-smoke-evidence/downloaded/
+      - name: Verify current-attempt updater evidence bytes
+        id: evidence-verify
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/dependabot-smoke-evidence.mjs verify
+      - name: "Fixture: Verify native outcomes and one updater invocation"
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_SCENARIO: ${{ inputs.scenario }}
+          FIXTURE_OUTCOMES: ${{ toJSON(steps) }}
+        run: node scripts/tests/fixtures/dependabot-evidence/control.mjs verify
+      - name: "Fixture: Retain native control observations"
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependabot-evidence-fixture-${{ inputs.scenario }}-${{ github.run_attempt }}
+          path: dependabot-evidence-fixture.json
+          if-no-files-found: error
+          retention-days: 14
+    env:
+      DEPENDABOT_EVIDENCE_FIXTURE_TRACE: dependabot-evidence-fixture-trace.jsonl

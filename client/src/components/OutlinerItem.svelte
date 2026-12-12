@@ -846,11 +846,6 @@ function startEditing(event?: EditingPoint, initialCursorPosition?: number) {
     textareaEl.focus();
     logger.debug(undefined, "OutlinerItem startEditing: Focus set to global textarea, activeElement: " + (document.activeElement === textareaEl));
 
-    // Synchronize text content
-    textareaEl.value = textString;
-    textareaEl.focus();
-    logger.debug(undefined, "OutlinerItem startEditing: focus called, activeElement:" + document.activeElement?.tagName + " " + document.activeElement?.className);
-
     let cursorPosition = initialCursorPosition;
 
     if (event) {
@@ -860,11 +855,6 @@ function startEditing(event?: EditingPoint, initialCursorPosition?: number) {
     else if (initialCursorPosition === undefined) {
         // Place cursor at the end by default (only if not specified externally)
         cursorPosition = textString.length;
-    }
-
-    if (cursorPosition !== undefined) {
-        // Set cursor position to textarea
-        editorOverlayStore.applyTextareaSelectionRange(textareaEl, cursorPosition, cursorPosition);
     }
 
     // Show mobile toolbar when editing starts (if on mobile)
@@ -898,6 +888,13 @@ function startEditing(event?: EditingPoint, initialCursorPosition?: number) {
         itemId: model.id,
         offset: cursorPosition !== undefined ? cursorPosition : 0,
     });
+
+    // Cursor/selection teardown may clear an unowned mirror. Fill it only after
+    // the clicked item owns the caret, so native selection readback uses its text.
+    textareaEl.value = textString;
+    if (cursorPosition !== undefined) {
+        editorOverlayStore.applyTextareaSelectionRange(textareaEl, cursorPosition, cursorPosition);
+    }
 
     // Start cursor blinking
     editorOverlayStore.startCursorBlink();

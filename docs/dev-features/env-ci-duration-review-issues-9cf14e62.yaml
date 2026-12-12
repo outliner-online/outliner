@@ -18,5 +18,7 @@ tests:
 - scripts/tests/test_ci_duration_monitor.py
 - scripts/tests/test_ci_duration_monitor_config.py
 - scripts/tests/test_ci_duration_monitor_http.py
+- scripts/tests/test_ci_duration_monitor_http_body.py
+- scripts/tests/test_ci_duration_monitor_small_pages.py
 - scripts/tests/test_ci_duration_monitor_policy.py
 - scripts/tests/test_server_test_boundary.py

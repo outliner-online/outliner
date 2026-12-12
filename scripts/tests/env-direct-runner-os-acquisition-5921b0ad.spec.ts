@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,9 @@ const allScenarios = [
     "unavailable",
     "slow",
     "missing",
+    "missing-unusable-browser",
+    "prepared-inputs-missing",
+    "prepared-inputs-mismatched",
     "nonroot-success",
     "nonroot-playwright-slow",
 ];
@@ -112,6 +115,10 @@ beforeAll(() => {
         copyFileSync(join(root, "client/package-lock.json"), join(buildContext, "client/package-lock.json"));
         copyFileSync(join(root, "scripts/tests/fixtures/direct-runner-os/Dockerfile"),
             join(buildContext, "Dockerfile"));
+        cpSync(join(root, "scripts"), join(buildContext, "scripts"), {
+            recursive: true,
+            filter: source => !source.split("/").includes("node_modules"),
+        });
         // Honor a managed environment's trusted CA without disabling TLS checks.
         const ca = process.env.NODE_EXTRA_CA_CERTS;
         const trust = ca ? ["--secret", `id=environment-ca,src=${ca}`] : [];
@@ -201,6 +208,10 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
     () => {
         const { result, elapsed, log } = run("observed-layout-failover", 650000);
         expect(result.status).toBe(0);
+        expect(log).toContain("PREPARED_INPUTS_VERIFIED");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
         expect(log).toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
@@ -210,6 +221,10 @@ scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded
     () => {
         const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
         expect(result.status).toBe(0);
+        expect(log).toContain("PREPARED_INPUTS_VERIFIED");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("profile=unsupported reason=unsupported-suite-source-layout");
         expect(log).toContain("OBSERVED_LOOKALIKE_LEGACY_ONLY");
@@ -232,10 +247,20 @@ scenarioTest("observed-total-failure-no-legacy")(
     () => {
         const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
         expect(result.status).toBe(0);
+        expect(log).toContain("PREPARED_INPUTS_VERIFIED");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
-        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+        const negativeLog = log.split("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT")[1];
+        expect(negativeLog).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
+        expect(negativeLog).not.toContain("PREPARED_BROWSER_EXECUTED");
+        expect(negativeLog).not.toContain("APT-MIRROR stage=install-no-download exit=0");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+        expect(negativeLog).not.toContain("Direct-runner stage: playwright-install-deps");
+        expect(negativeLog).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
     },
     660000,
 );
@@ -299,6 +324,10 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     const { result, elapsed, log } = run("missing", 650000);
     expect(result.status).toBe(1);
     expect(elapsed).toBeLessThan(610000);
+    expect(log).toContain("PREPARED_INPUTS_VERIFIED");
+    expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"chromium"');
+    expect(log.indexOf("PREPARED_BROWSER_EXECUTED")).toBeLessThan(log.indexOf("MISSING_DEPENDENCY_CONTROL"));
+    expect(log).not.toContain("Downloading Chromium");
     const negativeLog = log.split("MISSING_DEPENDENCY_CONTROL")[1];
     expect(negativeLog).toContain("Direct-runner stage: apt-install");
     expect(negativeLog).toContain("Setting up lsof");
@@ -327,3 +356,31 @@ scenarioTest("nonroot-playwright-slow")(
     },
     860000,
 );
+
+scenarioTest("missing-unusable-browser")(
+    "a present but unusable Chromium cache fails before the missing-package control",
+    () => {
+        const { result, elapsed, log } = run("missing-unusable-browser", 650000);
+        expect(result.status).toBe(80);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("PREPARED_BROWSER_MADE_UNUSABLE cache-present=true");
+        expect(log).toContain("FIXTURE_PROVISIONING_FAILURE prepared browser launch");
+        expect(log).not.toContain("MISSING_DEPENDENCY_CONTROL");
+        expect(log).not.toContain("PREPARED_BROWSER_EXECUTED");
+        expect(log).not.toContain("Downloading Chromium");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+for (const scenario of ["prepared-inputs-missing", "prepared-inputs-mismatched"]) {
+    scenarioTest(scenario)(`${scenario} fails at provisioning before any observed-layout outcome`, () => {
+        const { result, elapsed, log } = run(scenario, 30000);
+        expect(result.status).toBe(80);
+        expect(elapsed).toBeLessThan(30000);
+        expect(log).toContain("FIXTURE_PROVISIONING_FAILURE prepared inputs missing or invalid");
+        expect(log).not.toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).not.toContain("PREPARED_BROWSER_EXECUTED");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    }, 40000);
+}

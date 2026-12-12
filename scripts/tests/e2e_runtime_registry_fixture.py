@@ -47,12 +47,14 @@ def serve(directory):
             if self.path != '/v2/outliner-online/outliner/manifests/e2e-runtime-good-v1':
                 return self.reply(400, b'{}')
             body = self.rfile.read(int(self.headers['Content-Length']))
+            self.server.puts.append(body)
             pending = directory / 'pending'
             pending.write_bytes(body)
             os.replace(pending, directory / 'e2e-runtime-good-v1')
             self.reply(201, body, digest=True)
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    server.puts = []
     server.fault = None
     server.bad_digest = False
     threading.Thread(target=server.serve_forever, daemon=True).start()

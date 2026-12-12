@@ -44,6 +44,8 @@ async function main() {
             image: process.env.E2E_CANDIDATE_IMAGE,
             sourceCommit: process.env.GITHUB_SHA,
             buildRun: process.env.GITHUB_RUN_ID,
+            buildRunAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            producerWorkflow: process.env.GITHUB_WORKFLOW_REF,
             playwrightVersion: version,
             engines,
         }));

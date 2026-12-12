@@ -175,21 +175,26 @@ def _request(client: Client, method: str, path: str, payload: dict[str, object] 
     raise AssertionError("Request retry loop has no terminal outcome")
 
 
+class RetryableGitHubReadError(RuntimeError):
+    """A completed read exhausted gateway retries, not evidence validation."""
+
+
 def _call(client: Client, method: str, path: str, payload: dict[str, object] | None = None, expected: int = 200) -> object:
     response = _request(client, method, path, payload)
     if response.status != expected:
         # Do not include request credentials or an arbitrary response body.
-        raise RuntimeError(f"GitHub {method} {path.split('?')[0]} returned {response.status}; expected {expected}")
+        error_type = RetryableGitHubReadError if method == "GET" and response.status in {502, 503, 504} else RuntimeError
+        raise error_type(f"GitHub {method} {path.split('?')[0]} returned {response.status}; expected {expected}")
     return response.data
 
 
-def _pages(client: Client, path: str, field: str | None = None, *, run_search: bool = False) -> list[dict[str, object]]:
+def _pages(client: Client, path: str, field: str | None = None, *, run_search: bool = False, page_size: int = 100) -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     page = 1
     total: int | None = None
     while True:
         separator = "&" if "?" in path else "?"
-        value = _call(client, "GET", f"{path}{separator}per_page=100&page={page}")
+        value = _call(client, "GET", f"{path}{separator}per_page={page_size}&page={page}")
         if field is not None:
             container = _object(value)
             count = container.get("total_count")
@@ -203,8 +208,10 @@ def _pages(client: Client, path: str, field: str | None = None, *, run_search: b
             batch = _objects(container.get(field))
         else:
             batch = _objects(value)
+        if len(batch) > page_size:
+            raise ValueError("GitHub response exceeds the requested page size")
         result.extend(batch)
-        if len(batch) < 100 or (total is not None and len(result) >= total):
+        if len(batch) < page_size or (total is not None and len(result) >= total):
             if total is not None and len(result) != total:
                 raise RuntimeError("GitHub pagination ended before the declared collection was complete")
             return result
@@ -271,7 +278,14 @@ def collect(client: Client, workflows: tuple[Workflow, ...], cutoff: datetime, s
         # discovery order to retain deterministic duplicate and policy logic.
         def fetch_jobs(item):
             run_id, attempt, _ = item
-            return _pages(client, f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+            path = f"actions/runs/{run_id}/attempts/{attempt}/jobs"
+            try:
+                return _pages(client, path, "jobs")
+            except (RetryableGitHubReadError, OSError, IncompleteRead):
+                # Restart the exact attempt collection; never combine representations.
+                # ScanClient keeps the original shared deadline for every page/retry.
+                logger.warning("GitHub jobs read unavailable for run {} attempt {}; retrying complete collection with smaller pages", run_id, attempt)
+                return _pages(client, path, "jobs", page_size=25)
 
         with ThreadPoolExecutor(max_workers=required_read_workers) as executor:
             job_sets = executor.map(fetch_jobs, attempts)
