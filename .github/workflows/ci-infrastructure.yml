@@ -473,7 +473,7 @@ jobs:
         run: node --test scripts/tests/server-debug-source-revision.test.cjs
       - name: Verify immutable Docker dispatch evidence
         working-directory: scripts/tests
-        run: npx --no-install vitest run env-server-debug-negative-gate-evidence-6f53a10c.spec.ts env-server-debug-source-binding-6119c0de.spec.ts
+        run: npx --no-install vitest run env-server-debug-negative-gate-evidence-6f53a10c.spec.ts env-server-debug-source-binding-6119c0de.spec.ts env-server-debug-negative-queue-6143b17c.spec.ts
 
   dependabot-docker-selection:
     name: Dependabot Docker Selection

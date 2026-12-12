@@ -24,7 +24,7 @@ export const observationBudget = {
     parentTimeoutMilliseconds: 15 * 60_000,
     scenarioCount: scenarios.length,
     runDiscovery: { attempts: 15, intervalMilliseconds: 2_000 },
-    runCompletion: { attempts: 90, intervalMilliseconds: 2_000 },
+    runCompletion: { intervalMilliseconds: 2_000, nativeJobIntervalMilliseconds: 10_000 },
     jobEvidence: { attempts: 10, intervalMilliseconds: 2_000 },
     // Time left for final diagnostics, evidence recording/upload, deletion,
     // and cleanup after the enforced observation deadline is exhausted.
@@ -398,28 +398,83 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
     throw new Error(`Timed out locating dispatched run ${match.verificationToken}`);
 }
 
+function observedCompletionStage(scenario, run, response, previous) {
+    validateJobListing(scenario, run, response);
+    const expectedName = "Build server debug image (" + scenario + ")";
+    const matching = response.jobs.filter((job) =>
+        job.name === expectedName || job.name.endsWith(" / " + expectedName)
+    );
+    if (matching.length > 1) throw new Error(scenario + ": ambiguous native debug job while observing completion");
+    if (!matching.length) return previous;
+    const job = matching[0];
+    if (["queued", "waiting", "pending", "requested"].includes(job.status)) {
+        return "queued (native debug job " + job.id + " is " + job.status + ")";
+    }
+    if (job.status === "completed" && job.conclusion && job.conclusion !== "failure") {
+        throw new Error(scenario + ": native debug job concluded " + job.conclusion + ", expected failure");
+    }
+    // Queued native jobs can already carry started_at. Only native job status
+    // or executed steps establish progress; workflow status and timestamps do not.
+    const started = job.status === "in_progress"
+        || job.steps?.some((step) =>
+            ["in_progress", "completed"].includes(step.status) && step.conclusion !== "skipped"
+        );
+    return started
+        ? "started-without-terminal (native debug job " + job.id + " started; workflow result is unresolved)"
+        : previous;
+}
+
 async function waitForCompletion(github, repository, selected, scenario, { deadlineAt, wait, now }) {
     const { id, run_attempt, head_sha } = selected;
     validateRun(scenario, { ...selected, status: "completed" });
-    for (let attempt = 0; attempt < observationBudget.runCompletion.attempts; attempt++) {
-        const run = await github(`/repos/${repository}/actions/runs/${id}/attempts/${run_attempt}`);
-        if (!run || run.id !== id || run.run_attempt !== run_attempt || run.head_sha !== head_sha) {
-            throw new Error(`${scenario}: completed run does not match selected run/attempt/head`);
+    let stage = "evidence-unavailable (matching native debug job has not been observed)";
+    let nextJobObservationAt = now();
+    let lastRunStatus = selected.status;
+    const detail = () =>
+        "terminal workflow-run evidence is unresolved: dispatched run " + id + " attempt " + run_attempt
+        + "; last proven stage=" + stage;
+    // This ceiling spans the entire existing shared window and also bounds a
+    // nonadvancing clock. It cannot impose the former early queue cutoff.
+    const maxPolls = Math.ceil(
+        (observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds)
+            / observationBudget.runCompletion.intervalMilliseconds,
+    );
+    for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
+        try {
+            const run = await github("/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt);
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+            if (!run || run.id !== id || run.run_attempt !== run_attempt || run.head_sha !== head_sha) {
+                throw new Error(scenario + ": completed run does not match selected run/attempt/head");
+            }
+            if (run.status === "completed") return run;
+            if (
+                now() >= nextJobObservationAt || run.status !== lastRunStatus
+                || deadlineAt - now() <= observationBudget.runCompletion.intervalMilliseconds
+            ) {
+                const response = await github(
+                    "/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt
+                        + "/jobs?per_page=100",
+                );
+                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+                stage = observedCompletionStage(scenario, run, response, stage);
+                nextJobObservationAt = now() + observationBudget.runCompletion.nativeJobIntervalMilliseconds;
+            }
+            lastRunStatus = run.status;
+        } catch (error) {
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+            throw error;
         }
-        if (run.status === "completed") return run;
         await waitWithinDeadline(
             wait,
-            observationBudget.runCompletion.intervalMilliseconds,
+            Math.min(observationBudget.runCompletion.intervalMilliseconds, deadlineAt - now()),
             deadlineAt,
             now,
             scenario,
-            `dispatched run ${id} attempt ${run_attempt} is not completed`,
+            detail(),
         );
     }
-    throw new Error(
-        `${scenario}: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
-            + `terminal workflow-run evidence is unresolved: dispatched run ${id} attempt ${run_attempt} is not completed`,
-    );
+    if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+    throw new Error(scenario + ": completion request bound exhausted after " + maxPolls + " polls: " + detail());
 }
 
 function required(name) {

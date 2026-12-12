@@ -413,8 +413,8 @@ describe("unmasked server debug-image gate evidence", () => {
         expect(deleted).toEqual(["build-failure", "native-smoke-failure"]);
     });
 
-    test("completion poll cap names the unresolved third run and retains earlier verified evidence", async () => {
-        const directory = mkdtempSync(join(tmpdir(), "negative-gate-completion-cap-"));
+    test("shared deadline names the queued third run and retains earlier verified evidence", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "negative-gate-completion-deadline-"));
         const filename = join(directory, "evidence.json");
         const fixtures = ["build-failure", "native-smoke-failure", "offline-smoke-failure"].map((scenario, index) => {
             const fixture = evidence(scenario);
@@ -457,7 +457,12 @@ describe("unmasked server debug-image gate evidence", () => {
             if (path === `/repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`) {
                 return selected.scenario === "offline-smoke-failure" ? { ...run, status: "in_progress" } : run;
             }
-            if (path.endsWith("/jobs?per_page=100")) return listing(jobs);
+            if (path.endsWith("/jobs?per_page=100")) {
+                if (selected.scenario === "offline-smoke-failure") {
+                    return listing(jobs.map((job) => ({ ...job, status: "queued", conclusion: "", steps: [] })));
+                }
+                return listing(jobs);
+            }
             if (init?.method === "DELETE") {
                 expect(path).toBe(`/repos/owner/repo/actions/runs/${run.id}`);
                 retained = readFileSync(filename, "utf8");
@@ -482,33 +487,36 @@ describe("unmasked server debug-image gate evidence", () => {
                     clock += milliseconds;
                 },
             })).rejects.toEqual(new Error(
-                `offline-smoke-failure: completion poll attempt cap exhausted after ${observationBudget.runCompletion.attempts} polls: `
-                    + "terminal workflow-run evidence is unresolved: dispatched run 125 attempt 3 is not completed",
+                "offline-smoke-failure: observation deadline exhausted: "
+                    + "terminal workflow-run evidence is unresolved: dispatched run 125 attempt 3; "
+                    + "last proven stage=queued (native debug job 456 is queued)",
             ));
-            expect(clock).toBe(
-                observationBudget.runCompletion.attempts * observationBudget.runCompletion.intervalMilliseconds,
-            );
-            expect(clock).toBeLessThan(deadlineAt);
+            expect(clock).toBe(deadlineAt);
             expect(JSON.parse(readFileSync(filename, "utf8"))).toEqual(expected);
             expect(readFileSync(filename, "utf8")).toBe(retained);
             expect(readdirSync(directory)).toEqual(["evidence.json"]);
             const dispatch = "POST /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/dispatches";
             const discovery = "GET /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs"
                 + "?event=workflow_dispatch&branch=main&per_page=20";
-            expect(events).toEqual([
-                ...fixtures.slice(0, 2).flatMap(({ run }) => [
-                    dispatch,
-                    discovery,
-                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}`,
-                    `GET /repos/owner/repo/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
-                    `DELETE /repos/owner/repo/actions/runs/${run.id}`,
-                ]),
+            const earlierEvents = fixtures.slice(0, 2).flatMap(({ run }) => [
                 dispatch,
                 discovery,
-                ...Array(observationBudget.runCompletion.attempts).fill(
-                    "GET /repos/owner/repo/actions/runs/125/attempts/3",
-                ),
+                "GET /repos/owner/repo/actions/runs/" + run.id + "/attempts/" + run.run_attempt,
+                "GET /repos/owner/repo/actions/runs/" + run.id + "/attempts/" + run.run_attempt + "/jobs?per_page=100",
+                "DELETE /repos/owner/repo/actions/runs/" + run.id,
             ]);
+            expect(events.slice(0, earlierEvents.length)).toEqual(earlierEvents);
+            const pendingEvents = events.slice(earlierEvents.length);
+            expect(pendingEvents.slice(0, 2)).toEqual([dispatch, discovery]);
+            const runPath = "GET /repos/owner/repo/actions/runs/125/attempts/3";
+            const jobsPath = runPath + "/jobs?per_page=100";
+            expect(pendingEvents.slice(2).every((event) => event === runPath || event === jobsPath)).toBe(true);
+            expect(pendingEvents.filter((event) => event === runPath)).toHaveLength(
+                deadlineAt / observationBudget.runCompletion.intervalMilliseconds,
+            );
+            expect(pendingEvents.filter((event) => event === jobsPath).length).toBeLessThanOrEqual(
+                Math.ceil(deadlineAt / observationBudget.runCompletion.nativeJobIntervalMilliseconds) + 1,
+            );
         } finally {
             rmSync(directory, { recursive: true, force: true });
         }
@@ -675,15 +683,9 @@ describe("unmasked server debug-image gate evidence", () => {
         const script = readFileSync(new URL("../ci/verify-server-debug-image-negative-gates.mjs", import.meta.url),
             "utf8");
         expect(script).toContain("const record = createEvidenceRecorder();");
-        const pollingPerScenario = observationBudget.runDiscovery.attempts
-                * observationBudget.runDiscovery.intervalMilliseconds
-            + observationBudget.runCompletion.attempts
-                * observationBudget.runCompletion.intervalMilliseconds
-            + observationBudget.jobEvidence.attempts
-                * observationBudget.jobEvidence.intervalMilliseconds;
+        expect(observationBudget.parentTimeoutMilliseconds).toBe(15 * 60_000);
         expect(
-            pollingPerScenario * observationBudget.scenarioCount
-                + observationBudget.requiredReserveMilliseconds,
-        ).toBeLessThanOrEqual(observationBudget.parentTimeoutMilliseconds);
+            observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds,
+        ).toBe(12 * 60_000);
     });
 });

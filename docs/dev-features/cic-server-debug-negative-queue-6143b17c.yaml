@@ -1,0 +1,17 @@
+id: ENV-6143b17c
+title: Docker negative controls share the observation deadline while queued
+title-ja: Docker負例制御の待機に共有観測期限を適用
+status: implemented
+category: continuous-integration
+description: >-
+  Allows an already-dispatched diagnostic child to wait for runner assignment
+  and produce exact terminal evidence inside the existing twelve-minute shared
+  observation deadline, with the fifteen-minute parent job bound unchanged.
+changes:
+  - Completion polling uses the original absolute deadline and a request ceiling derived from its full interval.
+  - Exact-attempt native job observations use a bounded cadence and distinguish queueing, proven execution, and unavailable evidence.
+  - Queued jobs with non-null start timestamps do not establish runner execution.
+  - Delayed wrong-attempt, unexpectedly successful, expired, and incomplete controls cannot publish verified evidence or delete their child.
+tests:
+  - scripts/tests/env-server-debug-negative-queue-6143b17c.spec.ts
+
