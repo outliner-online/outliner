@@ -1,5 +1,7 @@
 /** @feature FTR-b589b9f9 */
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { readGridProjectState } from "../utils/crossProjectGridHelpers";
+import { selectAndFocusCell } from "../utils/gridKeyboardFixture";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
 registerCoverageHooks();
@@ -45,25 +47,91 @@ test.describe("Grid selection-aware Delete/Backspace clears cells (FTR-b589b9f9)
         const grid = await createBlankTableGrid(page);
         await addRowWithTitle(page, grid, "Alpha");
         await addRowWithTitle(page, grid, "Beta");
-        const firstRow = grid.locator("tbody tr").nth(0);
-        const secondRow = grid.locator("tbody tr").nth(1);
+        const rows = grid.locator("tbody tr");
+        const checkedId = await rows.first().getAttribute("data-record-id");
+        expect(checkedId).toBeTruthy();
+        const done = grid.getByLabel(`done for ${checkedId}`, { exact: true });
+        await done.check();
+        await expect(done).toBeChecked();
+        // Native checkbox state can change before its guarded write completes.
+        await expect.poll(
+            async () => (await readGridProjectState(page)).tables[0].data[checkedId!]?.done,
+            { timeout: 10000 },
+        ).toBe(true);
 
-        await firstRow.locator("td[data-col='title']").locator("button").click();
-        await page.keyboard.press("Escape");
-        await expect(firstRow.locator("td[data-col='title']")).toHaveClass(/grid-active/);
+        // The blank preset has no ORDER BY. Capture the actual order after the
+        // checkbox edit, then compare records by durable identity, not position.
+        const ids = await rows.evaluateAll(elements => elements.map(el => el.getAttribute("data-record-id")!));
+        expect(ids).toHaveLength(2);
+        expect(ids.every(Boolean)).toBe(true);
+        expect(new Set(ids).size).toBe(2);
+        const [before] = (await readGridProjectState(page)).tables;
+        expect(Object.keys(before.data).sort()).toEqual([...ids].sort());
+        expect(ids.map(id => before.data[id].id)).toEqual(ids);
+        expect(ids.map(id => before.data[id].title).sort()).toEqual(["Alpha", "Beta"]);
+        expect(before.data[checkedId!].done).toBe(true);
+
+        // grid-active can render before requestAnimationFrame restores native
+        // focus after Escape. A key sent in that gap goes to the document body.
+        const firstCell = rows.first().locator("td[data-col='title']");
+        await expect(firstCell).toHaveAttribute("data-record-id", ids[0]);
+        await selectAndFocusCell(firstCell);
+        const keys = await grid.getByRole("grid").evaluateHandle(table => {
+            const events: { key: string; focused: boolean; tag: string; id?: string; column?: string; }[] = [];
+            const observe = (event: Event) => {
+                if (!(event instanceof KeyboardEvent) || !event.isTrusted || !event.shiftKey) return;
+                if (!(event.target instanceof HTMLElement)) return;
+                const cell = event.target.closest("td");
+                events.push({
+                    key: event.key,
+                    focused: event.target === document.activeElement,
+                    tag: event.target.tagName,
+                    id: cell?.dataset.recordId,
+                    column: cell?.dataset.col,
+                });
+            };
+            table.addEventListener("keydown", observe);
+            return { events, stop: () => table.removeEventListener("keydown", observe) };
+        });
 
         await page.keyboard.down("Shift");
         await page.keyboard.press("ArrowDown");
         await page.keyboard.up("Shift");
-        // Ensure Playwright waits until the selection renders before pressing Delete
-        await expect(grid.locator("td.grid-selected")).toHaveCount(2, { timeout: 10000 });
+        const received = await keys.evaluate(trace => {
+            trace.stop();
+            return trace.events;
+        });
+        await keys.dispose();
+        console.log("Grid keydown after Escape:", JSON.stringify(received));
+        await expect.poll(
+            () =>
+                grid.locator("td.grid-selected").evaluateAll(cells =>
+                    cells.map(cell => [cell.getAttribute("data-record-id"), cell.getAttribute("data-col")])
+                ),
+            { timeout: 10000, message: "Select exactly the two original title cells before Delete" },
+        )
+            .toEqual(ids.map(id => [id, "title"]));
+        expect(received).toEqual(["Shift", "ArrowDown"].map(key => ({
+            key,
+            focused: true,
+            tag: "BUTTON",
+            id: ids[0],
+            column: "title",
+        })));
 
         await page.keyboard.press("Delete");
 
-        await expect(firstRow.locator("td[data-col='title']").locator("button")).toHaveText("", { timeout: 15000 });
-        await expect(secondRow.locator("td[data-col='title']").locator("button")).toHaveText("", { timeout: 15000 });
-        // No record was removed -- only its content was cleared.
-        await expect(grid.locator("tbody tr")).toHaveCount(2);
+        await expect(rows).toHaveCount(2);
+        await expect(rows.locator("td[data-col='title'] button")).toHaveText(["", ""], { timeout: 15000 });
+        const table = (await readGridProjectState(page)).tables.find(t => t.id === before.id)!;
+        expect(Object.keys(table.data).sort(), "Delete must preserve both original record IDs").toEqual(
+            [...ids].sort(),
+        );
+        for (const id of ids) {
+            expect(table.data[id].id).toBe(id);
+            expect(table.data[id].title, "A required title clears to an empty string").toBe("");
+            expect(table.data[id].done, "Delete must leave unselected checkboxes unchanged").toBe(before.data[id].done);
+        }
     });
 
     test("Backspace clears an entire selected column, leaving other columns untouched", async ({ page }) => {

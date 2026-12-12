@@ -8,7 +8,8 @@ acceptance:
 - A bulk command validates every target's value against its column type first and writes nothing at all if any one target is incompatible
 - A select-all (whole-result) selection never implicitly becomes a destructive whole-result record removal
 - Committing a checkbox or select value while several writable cells are selected applies that value to every one of them as one action
-- Delete/Backspace clears every writable selected cell's content to NULL for a cell/range, column, or select-all selection
+- For cell ranges, columns, or select-all, Delete/Backspace resets nullable writable cells to NULL and required writable text to an empty string, leaving cells without a schema-valid empty value unchanged
+- After Escape restores focus to the first title button, Shift+ArrowDown selects exactly the two original titles; Delete clears both while preserving unselected checkbox values and durable record IDs
 - Delete/Backspace removes the selected records instead when the selection kind is rows, honoring the per-Grid "Confirm before deleting rows" option from keyboard-triggered actions too
 - Read-only/computed cells and rows without a durable write identity are never mutation targets, even while selected
 - Source-aware multi-target commands capture logical result occurrences, prevalidate every physical target, await provider writes, and distinguish refusal from partial provider failure
