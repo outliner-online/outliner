@@ -91,6 +91,25 @@ jobs:
         id: evidence-download
         if: ${{ !cancelled() && steps.confirmed-evidence.outcome == 'success' }}
         timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          path: dependabot-smoke-evidence/downloaded/
+          merge-multiple: true
+
+      - name: Allow confirmed updater evidence to propagate once
+        id: evidence-download-wait
+        if: ${{ !cancelled() && steps.evidence-download.outcome == 'failure' }}
+        timeout-minutes: 1
+        run: |
+          sleep 30
+          rm -rf -- dependabot-smoke-evidence/downloaded/
+
+      - name: Recover confirmed updater evidence download once
+        id: evidence-download-retry
+        if: ${{ !cancelled() && steps.evidence-download.outcome == 'failure' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}

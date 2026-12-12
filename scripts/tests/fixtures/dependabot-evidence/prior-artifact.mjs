@@ -21,11 +21,16 @@ export function verifyPreservedPriorArtifact() {
     assert.equal(baseline.originalJobMustFail, false);
     assert.match(baseline.selectedArtifactId ?? "", /^[1-9]\d*$/);
     for (
-        const id of ["updater-smoke", "evidence-identity", "evidence-upload", "confirmed-evidence", "evidence-download",
-            "evidence-verify"]
+        const id of ["updater-smoke", "evidence-identity", "evidence-upload", "confirmed-evidence", "evidence-verify"]
     ) {
         assert.equal(baseline.outcomes[id], "success", `Incomplete baseline ${id}`);
     }
+    const downloadIds = ["evidence-download", "evidence-download-wait", "evidence-download-retry"];
+    const expectedDownload = baseline.outcomes["evidence-download"] === "success"
+        ? ["success", "skipped", "skipped"]
+        : ["failure", "success", "success"];
+    assert.deepEqual(downloadIds.map(id => baseline.outcomes[id]), expectedDownload,
+        "The baseline must have one successful official download path");
     assert.equal(baseline.outcomes["evidence-retry"], "skipped");
     assert.equal(baseline.trace.filter(row => row.kind === "updater-smoke-start").length, 1);
     for (const row of baseline.trace) {

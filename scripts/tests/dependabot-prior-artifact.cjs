@@ -31,6 +31,8 @@ function fixture(callback) {
             "evidence-verify"].map(id => [id, "success"]),
     );
     outcomes["evidence-retry"] = "skipped";
+    outcomes["evidence-download-wait"] = "skipped";
+    outcomes["evidence-download-retry"] = "skipped";
     const baseline = {
         scenario: "prior-attempt-artifact",
         phase: "retain-prior-artifact-baseline",
@@ -113,3 +115,27 @@ test("the dispatch fixture preserves only an exact run-attempt cache without cha
     assert.match(step("fixture-prior-preserve").if, /fixture-verify.outcome == 'success'/);
     assert.deepEqual(workflow.permissions, { contents: "read" });
 });
+
+test("a recovered official baseline preserves unchanged bytes but incomplete recovery is inconclusive", () =>
+    fixture(({ file, run, restoreEnv }) => {
+        const proofPath = file("dependabot-evidence-fixture.json");
+        const proof = JSON.parse(fs.readFileSync(proofPath));
+        proof.outcomes["evidence-download"] = "failure";
+        proof.outcomes["evidence-download-wait"] = "success";
+        proof.outcomes["evidence-download-retry"] = "success";
+        fs.writeFileSync(proofPath, JSON.stringify(proof));
+        assert.equal(run(preserve, "preserve").status, 0);
+        const baselinePath = file("dependabot-prior-evidence/baseline.json");
+        const original = fs.readFileSync(baselinePath);
+        for (const outcome of ["failure", "skipped"]) {
+            const invalid = JSON.parse(original);
+            invalid.outcomes["evidence-download-retry"] = outcome;
+            fs.writeFileSync(baselinePath, JSON.stringify(invalid));
+            fs.rmSync(file("dependabot-smoke-evidence/downloaded"), { recursive: true, force: true });
+            assert.equal(run(preserve, "restore", restoreEnv).status, 1);
+        }
+        fs.writeFileSync(baselinePath, original);
+        assert.equal(run(preserve, "restore", restoreEnv).status, 0);
+        assert.deepEqual(fs.readFileSync(baselinePath), original);
+        assert.equal(run(source, "verify", { GITHUB_RUN_ATTEMPT: "2" }).status, 1);
+    }));

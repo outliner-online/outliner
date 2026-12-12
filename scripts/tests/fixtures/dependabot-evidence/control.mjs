@@ -23,13 +23,25 @@ if (mode === "fail-updater") {
     const priorArtifactControl = scenario === "prior-attempt-artifact" && process.env.GITHUB_RUN_ATTEMPT !== "1";
     const rows = fs.readFileSync(process.env.DEPENDABOT_EVIDENCE_FIXTURE_TRACE, "utf8")
         .trim().split("\n").map(row => JSON.parse(row));
+    const downloadIds = ["evidence-download", "evidence-download-wait", "evidence-download-retry"];
+    const blockedDownload = ["persistent", "missing-log"].includes(scenario);
+    const visibilityControl = ["transient-visibility", "persistent-visibility"].includes(scenario);
+    const recoveredDownload = outcomes["evidence-download"]?.outcome === "failure";
+    const downloadOutcomes = blockedDownload
+        ? ["skipped", "skipped", "skipped"]
+        : scenario === "persistent-visibility"
+        ? ["failure", "success", "failure"]
+        : scenario === "transient-visibility" || recoveredDownload
+        ? ["failure", "success", "success"]
+        : ["success", "skipped", "skipped"];
+    for (const [index, id] of downloadIds.entries()) assert.equal(outcomes[id]?.outcome, downloadOutcomes[index], id);
     const common = {
         "updater-smoke": "success",
         "evidence-identity": "success",
         "evidence-upload": "success",
         "evidence-retry": "skipped",
         "confirmed-evidence": "success",
-        "evidence-download": "success",
+        ...Object.fromEntries(downloadIds.map((id, index) => [id, downloadOutcomes[index]])),
         "evidence-verify": "success",
     };
     const expected = {
@@ -51,6 +63,8 @@ if (mode === "fail-updater") {
             "evidence-verify": "failure",
         },
         "failed-updater": { ...common, "updater-smoke": "failure" },
+        "transient-visibility": { ...common },
+        "persistent-visibility": { ...common, "evidence-verify": "failure" },
         "prior-attempt-artifact": { ...common, "evidence-verify": priorArtifactControl ? "failure" : "success" },
     }[scenario];
     assert.ok(expected, `Unknown native fixture scenario ${scenario}`);
@@ -68,12 +82,60 @@ if (mode === "fail-updater") {
         assert.equal(row.runId, process.env.GITHUB_RUN_ID);
         assert.equal(row.runAttempt, process.env.GITHUB_RUN_ATTEMPT);
     }
+    const selectedId = outcomes["confirmed-evidence"]?.outputs?.["artifact-id"];
+    const uploads = rows.filter(row => row.kind === "artifact-upload-start");
+    const uploadStages = scenario === "missing-log"
+        ? []
+        : ["transient", "persistent"].includes(scenario)
+        ? ["initial", "recovery"]
+        : ["initial"];
+    assert.deepEqual(uploads.map(row => row.stage), uploadStages, "Official uploader invocation count");
+    assert.equal(new Set(uploads.map(row => row.pid)).size, uploadStages.length);
+    const downloads = rows.filter(row => row.kind === "artifact-download-start");
+    const downloadStages = blockedDownload ? [] : recoveredDownload ? ["initial", "recovery"] : ["initial"];
+    assert.deepEqual(downloads.map(row => row.stage), downloadStages, "Official downloader invocation count");
+    assert.equal(new Set(downloads.map(row => row.pid)).size, downloadStages.length);
+    for (const row of downloads) {
+        assert.equal(row.selectedArtifactId, selectedId, "Same confirmed immutable artifact ID");
+    }
+    const hidden = rows.filter(row => row.kind === "artifact-list-selected-id-hidden");
+    const hiddenStages = scenario === "transient-visibility"
+        ? ["initial"]
+        : scenario === "persistent-visibility"
+        ? ["initial", "recovery"]
+        : [];
+    assert.deepEqual(hidden.map(row => row.stage), hiddenStages, "Actual selected-ID interception count");
+    for (const row of hidden) {
+        assert.equal(row.selectedArtifactId, selectedId);
+        assert.equal(row.path, "/twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts");
+        assert.equal(row.statusCode, 200);
+        assert.equal(row.removedCount, 1);
+        assert.ok(Number.isSafeInteger(row.originalCount) && row.originalCount >= 1);
+        assert.equal(row.returnedCount, row.originalCount - 1);
+        assert.match(row.originalResponseSha256, /^[a-f0-9]{64}$/);
+        assert.match(row.controlledResponseSha256, /^[a-f0-9]{64}$/);
+        assert.notEqual(row.originalResponseSha256, row.controlledResponseSha256);
+        assert.equal(row.pid, downloads.find(download => download.stage === row.stage)?.pid);
+    }
+    if (visibilityControl) {
+        assert.equal(rows.filter(row => row.kind === "artifact-list-inconclusive").length, 0);
+    }
     const receipt = directory => {
         const filename = `dependabot-smoke-evidence/${directory}/identity.json`;
         return fs.existsSync(filename) ? JSON.parse(fs.readFileSync(filename, "utf8")) : null;
     };
     const prepared = receipt("source");
     const downloaded = receipt("downloaded");
+    if (scenario === "transient-visibility") {
+        assert.deepEqual(downloaded, prepared);
+        assert.equal(createHash("sha256").update(fs.readFileSync(
+            "dependabot-smoke-evidence/downloaded/dependabot-docker-selection.log",
+        )).digest("hex"), prepared.sha256);
+    }
+    if (scenario === "persistent-visibility") {
+        assert.equal(downloaded, null, "Failed official downloads cannot supply verified evidence");
+        assert.equal(fs.existsSync("dependabot-smoke-evidence/downloaded/dependabot-docker-selection.log"), false);
+    }
     const preservedPriorArtifact = priorArtifactControl ? verifyPreservedPriorArtifact() : null;
     if (priorArtifactControl) {
         // Credit only restored bytes of the real, archived baseline artifact.
@@ -102,7 +164,7 @@ if (mode === "fail-updater") {
             preservedPriorArtifact,
             prepared,
             downloaded,
-            originalJobMustFail: scenario !== "transient"
+            originalJobMustFail: !["transient", "transient-visibility"].includes(scenario)
                 && !(scenario === "prior-attempt-artifact" && !priorArtifactControl),
         }, null, 2)
     }\n`);

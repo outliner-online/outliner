@@ -1,7 +1,7 @@
 id: ENV-b8751e2c
 title: Dependabot covers GitHub Actions and maintained Dockerfiles
 title-ja: Dependabot が GitHub Actions と保守対象 Dockerfile を網羅する
-description: Dependabot checks workflow action references from the repository root and Docker base images in every directory containing a maintained Dockerfile. Docker coverage remains explicitly directory-scoped, including suffix-named on-premises, devcontainer, debug, and runtime Dockerfiles. The Playwright image alone is excluded from independent Docker proposals because the npm Playwright update and its CI correction own the synchronized image change; all unrelated Docker and npm coverage remains enabled. Current-attempt updater logs are frozen, published with one bounded recovery, downloaded by confirmed artifact ID, and verified against their native run identity. A dispatch-only native fixture exercises creation timeouts and independent failure controls without rerunning the updater.
+description: Dependabot checks workflow action references from the repository root and Docker base images in every directory containing a maintained Dockerfile. Docker coverage remains explicitly directory-scoped, including suffix-named on-premises, devcontainer, debug, and runtime Dockerfiles. The Playwright image alone is excluded from independent Docker proposals because the npm Playwright update and its CI correction own the synchronized image change; all unrelated Docker and npm coverage remains enabled. Current-attempt updater logs are frozen, published with one bounded recovery, downloaded by confirmed artifact ID with one bounded recovery after a 30-second propagation wait, and verified against their native run identity. Both official download attempts use the same immutable ID; the final attempt remains fatal. A dispatch-only native fixture exercises creation timeouts, selected-ID visibility delays at the real artifact-service response boundary, and independent failure controls without rerunning the updater.
 category: environment
 status: implemented
 components:
@@ -14,4 +14,7 @@ tests:
 - scripts/tests/dependabot-docker-selection-smoke.mjs
 - scripts/tests/test_dependabot_smoke_install.py
 - scripts/tests/dependabot-smoke-evidence.test.cjs
+- scripts/tests/dependabot-download-recovery.cjs
+- scripts/tests/dependabot-visibility-boundary.cjs
+- scripts/tests/dependabot-visibility-oracle.cjs
 - .github/workflows/dependabot-evidence-recovery-fixture.yml

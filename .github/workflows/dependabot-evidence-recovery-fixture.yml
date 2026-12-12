@@ -17,6 +17,8 @@ on:
           - missing-log
           - failed-updater
           - prior-attempt-artifact
+          - transient-visibility
+          - persistent-visibility
 permissions:
   contents: read
 jobs:
@@ -99,15 +101,48 @@ jobs:
           RECOVERY_UPLOAD_OUTCOME: ${{ steps.evidence-retry.outcome }}
           RECOVERY_ARTIFACT_ID: ${{ steps.evidence-retry.outputs.artifact-id }}
         run: node scripts/ci/dependabot-smoke-evidence.mjs select
+      - name: "Fixture: Allow real artifact discovery before hiding only its selected ID"
+        if: ${{ !cancelled() && steps.confirmed-evidence.outcome == 'success' && (inputs.scenario == 'transient-visibility' || inputs.scenario == 'persistent-visibility') }}
+        timeout-minutes: 1
+        run: sleep 30
       - name: Download confirmed updater evidence
         id: evidence-download
         if: ${{ !cancelled() && steps.confirmed-evidence.outcome == 'success' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          path: dependabot-smoke-evidence/downloaded/
+          merge-multiple: true
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/scripts/tests/fixtures/dependabot-evidence/preload.cjs
+          DEPENDABOT_FIXTURE_SELECTED_ARTIFACT_ID: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          DEPENDABOT_FIXTURE_DOWNLOAD_STAGE: initial
+          DEPENDABOT_FIXTURE_HIDE_ARTIFACT: ${{ inputs.scenario == 'transient-visibility' || inputs.scenario == 'persistent-visibility' }}
+
+      - name: Allow confirmed updater evidence to propagate once
+        id: evidence-download-wait
+        if: ${{ !cancelled() && steps.evidence-download.outcome == 'failure' }}
+        timeout-minutes: 1
+        run: |
+          sleep 30
+          rm -rf -- dependabot-smoke-evidence/downloaded/
+
+      - name: Recover confirmed updater evidence download once
+        id: evidence-download-retry
+        if: ${{ !cancelled() && steps.evidence-download.outcome == 'failure' }}
         timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ steps.confirmed-evidence.outputs.artifact-id }}
           path: dependabot-smoke-evidence/downloaded/
           merge-multiple: true
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/scripts/tests/fixtures/dependabot-evidence/preload.cjs
+          DEPENDABOT_FIXTURE_SELECTED_ARTIFACT_ID: ${{ steps.confirmed-evidence.outputs.artifact-id }}
+          DEPENDABOT_FIXTURE_DOWNLOAD_STAGE: recovery
+          DEPENDABOT_FIXTURE_HIDE_ARTIFACT: ${{ inputs.scenario == 'persistent-visibility' }}
       - name: "Fixture: Clear the current download before checking the prior artifact"
         if: ${{ !cancelled() && inputs.scenario == 'prior-attempt-artifact' && github.run_attempt != '1' }}
         run: node scripts/tests/fixtures/dependabot-evidence/control.mjs discard-current-download
