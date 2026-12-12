@@ -1,11 +1,12 @@
 id: ENV-6c87a4d2
 title: Fail-closed test-container APT acquisition
 title-ja: テストコンテナAPT取得のフェイルクローズ化
-description: The test-container package layer enforces a 180-second aggregate acquisition budget across bounded primary and Ubuntu archive fallback attempts, retains apt diagnostics and signature verification, and verifies every required package after installation.
-notes: The recorded failure establishes that azure.archive.ubuntu.com was unreachable from the affected build, but does not distinguish a mirror outage from runner or network reachability. A successful fallback or later retry does not establish the underlying cause.
+description: The test-container package layer enforces a 180-second aggregate acquisition budget across bounded primary and Ubuntu archive fallback attempts, retains apt diagnostics and signature verification, and verifies every required package after installation. Partial index refreshes fail before installation; fallback changes only an active configured archive URI and preserves separately configured security sources.
+notes: The original failures do not distinguish a mirror outage from runner or network reachability. The isolated signed Jammy fixture reproduces the default partial-refresh exit zero and verifies strict rejection, bounded exhaustion, unchanged-source refusal and genuine package installation. See docs/test-container-apt-acquisition.md for the scope and native controls.
 category: environment
 status: implemented
 tests:
 - scripts/tests/env-test-container-apt-fallback-6c87a4d2.spec.ts
 - scripts/tests/env-test-container-negative-oracle-3f85b2a1.spec.ts
 - scripts/tests/test-container-os-packages.integration.sh
+- scripts/tests/fixtures/test-container-apt/signed-refresh.cjs
