@@ -23,6 +23,7 @@ const allScenarios = [
     "observed-lookalike-rejected",
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
+    "observed-partial-fallback",
     "microsoft-unrelated-403",
     "microsoft-only-no-ubuntu",
     "install-failure",
@@ -330,6 +331,24 @@ scenarioTest("observed-total-failure-no-legacy")(
         expect(negativeLog).not.toContain("Direct-runner stage: ready");
         expect(negativeLog).not.toContain("Direct-runner stage: playwright-install-deps");
         expect(negativeLog).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
+    },
+    660000,
+);
+
+scenarioTest("observed-partial-fallback")(
+    "an optional backports refusal remains a partial native failure",
+    () => {
+        const { result, elapsed, log } = run("observed-partial-fallback", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
+        expect(log).toContain("PARTIAL_ALTERNATIVE_BACKPORTS_503");
+        expect(log).toContain("stage=retry-update exit=100");
+        expect(log).toContain("resolute-backports/InRelease");
+        const outcome = log.split("OBSERVED_PARTIAL_FALLBACK_CONTROL_COMPLETE")[1];
+        expect(outcome).not.toContain("runner-setup archive-unavailable");
+        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+        expect(outcome).not.toContain("Direct-runner stage: ready");
     },
     660000,
 );

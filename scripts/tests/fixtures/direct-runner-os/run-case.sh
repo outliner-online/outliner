@@ -204,6 +204,23 @@ start_first_mirror() {
   grep -q OBSERVED_FIRST_MIRROR_LISTENING /tmp/first-mirror.log
 }
 
+start_partial_alternative() {
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj /CN=archive.ubuntu.com -addext 'subjectAltName=DNS:archive.ubuntu.com' \
+    -keyout /tmp/archive-fixture.key -out /usr/local/share/ca-certificates/archive-fixture.crt \
+    >/dev/null 2>&1
+  cp /usr/local/share/ca-certificates/archive-fixture.crt /tmp/archive-fixture.crt
+  update-ca-certificates >/dev/null
+  echo '127.0.0.1 archive.ubuntu.com' >> /etc/hosts
+  echo 'Acquire::https::Proxy::archive.ubuntu.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  python3 -u /fixture/scripts/tests/fixtures/direct-runner-os/partial-alternative.py \
+    > /tmp/partial-alternative.log 2>&1 &
+  partial_pid=$!
+  trap 'cat /tmp/first-mirror.log /tmp/partial-alternative.log; kill "$proxy_pid" "$partial_pid" 2>/dev/null || true' EXIT
+  for _ in {1..100}; do grep -q PARTIAL_ALTERNATIVE_LISTENING /tmp/partial-alternative.log && break; sleep .05; done
+  grep -q PARTIAL_ALTERNATIVE_LISTENING /tmp/partial-alternative.log
+}
+
 write_microsoft_catalog() {
   local supplies_required=${1:-0}
   local stale_catalog=${2:-0}
@@ -756,6 +773,23 @@ NODE
     grep -q OBSERVED_FIRST_MIRROR_PACKAGE_STALL /tmp/first-mirror.log
     grep -q OBSERVED_ALTERNATIVE_BLOCKED /tmp/first-mirror.log
     echo "OBSERVED_TOTAL_FAILURE_VERIFIED exit=$status"
+    ;;
+  observed-partial-fallback)
+    warm_observed_control
+    echo OBSERVED_PARTIAL_FALLBACK_CONTROL_COMPLETE
+    write_observed_layout
+    start_first_mirror
+    start_partial_alternative
+    status=0
+    E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh \
+      2>&1 | tee /tmp/partial-fallback-setup.log || status=$?
+    test "$status" = 100
+    grep -q 'PARTIAL_ALTERNATIVE_BACKPORTS_503' /tmp/partial-alternative.log
+    grep -q 'stage=retry-update exit=100' /tmp/partial-fallback-setup.log
+    grep -q 'resolute-backports/InRelease' /tmp/partial-fallback-setup.log
+    if grep -q 'runner-setup archive-unavailable' /tmp/partial-fallback-setup.log; then exit 1; fi
+    assert_no_outage_phase /tmp/partial-fallback-setup.log
+    echo OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE
     ;;
   nonroot-success)
     runuser -u runner -- env E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
