@@ -38,9 +38,13 @@ mkdir -p job_logs/native-6119
 gh api --method GET "repos/$repo/actions/workflows/ci.yml/runs" \
   -f event=workflow_dispatch -f branch="$branch" -f head_sha="$source_a" -f per_page=100 \
   | tee job_logs/native-6119/parent-discovery.json >/dev/null
-parent_run=$(jq -er --arg since "$dispatched_after" \
-  '[.workflow_runs[] | select(.created_at >= $since)] | if length == 1 then .[0].id else error("ambiguous or missing parent") end' \
-  job_logs/native-6119/parent-discovery.json)
+parent_run=$(node -e '
+  const fs = require("node:fs");
+  const rows = JSON.parse(fs.readFileSync("job_logs/native-6119/parent-discovery.json", "utf8"))
+    .workflow_runs.filter(run => run.created_at >= process.argv[1]);
+  if (rows.length !== 1) throw new Error("ambiguous or missing parent");
+  process.stdout.write(String(rows[0].id));
+' "$dispatched_after")
 ```
 
 Start this bounded, read-only observer in a separate process. It requires an
@@ -81,13 +85,13 @@ Both its dispatch/observe step and evidence upload must succeed. Preserve its
 exact-attempt Jobs API response and download the actual evidence artifact:
 
 ```bash
-gh api --paginate --slurp \
+gh api --paginate --jq '@json' \
   "repos/$repo/actions/runs/$parent_run/attempts/1/jobs?per_page=100" \
-  | tee job_logs/native-6119/parent-jobs.json >/dev/null
+  | node -e 'const fs=require("node:fs"); console.log(JSON.stringify(fs.readFileSync(0,"utf8").trim().split(/\r?\n/).map(JSON.parse),null,2));' | tee job_logs/native-6119/parent-jobs.json >/dev/null
 gh run download "$parent_run" --repo "$repo" \
   --name server-debug-image-negative-gates --dir job_logs/native-6119/parent-evidence
-gh api --paginate --slurp "repos/$repo/commits/$source_b/check-runs?filter=all&per_page=100" \
-  | tee job_logs/native-6119/newer-checks-after.json >/dev/null
+gh api --paginate --jq '@json' "repos/$repo/commits/$source_b/check-runs?filter=all&per_page=100" \
+  | node -e 'const fs=require("node:fs"); console.log(JSON.stringify(fs.readFileSync(0,"utf8").trim().split(/\r?\n/).map(JSON.parse),null,2));' | tee job_logs/native-6119/newer-checks-after.json >/dev/null
 ```
 
 The parent artifact must contain exactly `build-failure`, `native-smoke-failure`

@@ -24,14 +24,13 @@ function save() {
     fs.renameSync(`${output}.tmp`, output);
 }
 
-function get(endpoint, paginated = false) {
+function get(endpoint) {
     assert.ok(Date.now() < deadline && requests < 600, "Native observation budget exhausted");
     requests++;
     const result = spawnSync("gh", [
         "api",
         "--method",
         "GET",
-        ...(paginated ? ["--paginate", "--slurp"] : []),
         endpoint,
     ], {
         encoding: "utf8",
@@ -46,15 +45,28 @@ async function checks(sha) {
     // New jobs can appear during pagination. Retry a whole read, never credit a
     // partial collection as proof that the newer commit has no diagnostic check.
     for (let attempt = 0; attempt < 3; attempt++) {
-        const pages = get(`${prefix}/commits/${sha}/check-runs?filter=all&per_page=100`, true);
-        assert.ok(Array.isArray(pages) && pages.length > 0);
-        const all = pages.flatMap(page => page.check_runs ?? []);
-        const total = pages[0].total_count;
-        if (pages.every(page => page.total_count === total) && all.length === total) {
-            assert.ok(Number.isSafeInteger(total) && total >= 0);
-            assert.equal(new Set(all.map(check => check.id)).size, total);
-            for (const check of all) assert.equal(check.head_sha, sha);
-            return { observedAt: new Date().toISOString(), pages };
+        const pages = [];
+        const ids = new Set();
+        let total;
+        for (let page = 1; page <= 100; page++) {
+            // Explicit pages also work with gh versions that predate --slurp.
+            // Every page consumes the same request and wall-clock budgets.
+            const response = get(`${prefix}/commits/${sha}/check-runs?filter=all&per_page=100&page=${page}`);
+            assert.ok(Array.isArray(response.check_runs));
+            assert.ok(Number.isSafeInteger(response.total_count) && response.total_count >= 0);
+            pages.push(response);
+            total ??= response.total_count;
+            if (response.total_count !== total) break;
+            let duplicate = false;
+            for (const check of response.check_runs) {
+                assert.ok(Number.isSafeInteger(check.id) && check.id > 0);
+                assert.equal(check.head_sha, sha);
+                if (ids.has(check.id)) duplicate = true;
+                ids.add(check.id);
+            }
+            if (duplicate || ids.size > total) break;
+            if (ids.size === total) return { observedAt: new Date().toISOString(), pages };
+            if (response.check_runs.length === 0) break;
         }
         await delay();
     }
