@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.request
 from urllib.parse import urlsplit
-from ubuntu_mirror_candidate import COMPONENTS, FIRST, OBSERVED_FIRSTS, fallback_plan, parse_mirrors, source_fields
+from ubuntu_mirror_candidate import COMPONENTS, FIRST, OBSERVED_FIRSTS, fallback_plan, parse_mirrors, source_fields, reject_unsafe_source_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 FIRST_SECONDS = 150
@@ -139,6 +139,8 @@ def source_shape_summary(sources):
 
 def profile(etc):
     sources = read_public(etc / 'sources.list.d/ubuntu.sources', 16384)
+    # Unsafe source options must win over every unsupported-profile exit.
+    reject_unsafe_source_metadata(sources)
     mirrors = read_public(etc / 'apt-mirrors.txt', 4096)
     print('APT-MIRROR source-shape=' + json.dumps(source_shape_summary(sources), sort_keys=True), flush=True)
     # A diagnostic only: never log raw URI credentials, config or exception text.
