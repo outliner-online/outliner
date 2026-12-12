@@ -1,4 +1,4 @@
-FROM ubuntu:26.04
+FROM ubuntu:26.04 AS base
 # Provision only the independent harness prerequisites. Required application
 # libraries are acquired by the real setup implementation in each fresh run.
 RUN --mount=type=secret,id=environment-ca \
@@ -20,3 +20,12 @@ RUN version=$(node -p "require('/fixture/client/package-lock.json').packages['no
     && typescript_version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/typescript'].version") \
     && npm install --prefix /runtime --no-save "@playwright/test@$version" "typescript@$typescript_version" \
     && ln -s /runtime/node_modules /fixture/client/node_modules
+
+# Timed warm-cache controls consume authenticated bytes prepared under the
+# independent provisioning budget. Other scenarios retain the clean base.
+FROM base AS prepared
+COPY scripts /fixture/scripts
+RUN bash /fixture/scripts/tests/fixtures/direct-runner-os/prepare-inputs.sh
+
+FROM base
+COPY --from=prepared /prepared /prepared
