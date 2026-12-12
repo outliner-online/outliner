@@ -262,13 +262,14 @@ class Unsupported(unittest.TestCase):
         groups=re.findall(rb"            '([^']+)'",infrastructure)
         groups=[group.decode().split(',') for group in groups
                 if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group]
-        self.assertEqual(len(groups),2)
+        self.assertEqual(len(groups),3)
         self.assertEqual(sorted(value for group in groups for value in group),sorted([
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
             'microsoft-unrelated-403','microsoft-only-no-ubuntu','install-failure',
             'unavailable','slow','missing',
             'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
+            'observed-azure-layout-failover','observed-azure-total-failure','observed-azure-unsafe-rejected','observed-azure-security-unavailable',
             'nonroot-success','nonroot-playwright-slow']))
         self.assertIn(b'wait "$pid" || status=$?',infrastructure)
         self.assertRegex(infrastructure, rb'path: \|\n\s+job_logs/direct-runner-os-regression\*\.log\n\s+job_logs/runner-public-apt-evidence\.json')

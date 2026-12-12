@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict-runner only: confirmed EC2 priority1 download failover, not dpkg retry.
+"""Strict-runner only: confirmed observed priority1 download failover, not dpkg retry.
 No host source/config mutation. Unsupported profiles return78 for legacy setup.
 """
 import argparse
@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.request
 from urllib.parse import urlsplit
-from ubuntu_mirror_candidate import COMPONENTS, fallback_plan, source_fields
+from ubuntu_mirror_candidate import COMPONENTS, FIRST, OBSERVED_FIRSTS, fallback_plan, parse_mirrors, source_fields
 
 ROOT = Path(__file__).resolve().parents[2]
 FIRST_SECONDS = 150
@@ -159,7 +159,8 @@ def profile(etc):
             if value.username or value.password or value.query or value.fragment:
                 raise ValueError('nonpublic-source')
     nonce = 'a' * 32  # Validation placeholder only; real temporary path below is separate.
-    plan = fallback_plan(sources, mirrors, 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu/pool/probe',
+    first = parse_mirrors(mirrors)[0]
+    plan = fallback_plan(sources, mirrors, first + 'pool/probe',
                          100, 595000, nonce, 'transport-error')
     return sources, mirrors, plan
 
@@ -562,11 +563,14 @@ def transaction(options, packages):
     return [line for line in output.splitlines() if line.startswith(('Inst ', 'Conf ', 'Remv '))]
 
 
-def retry_evidence(code, text):
+def retry_evidence(code, text, first_uri=FIRST):
     """Attempt-local evidence for a narrowly scoped budget policy.
     Get proves a package transfer began, NOT the current outstanding origin.
     Call only after signed update and resolver success and owned-child cleanup.
     """
+    if first_uri not in OBSERVED_FIRSTS:
+        return False, 'unrecognized-first-source'
+    first_host = urlsplit(first_uri).hostname
     if code not in (100, 124):
         return False, 'unsupported-native-exit'
     if re.search(r'(?i)(NO_PUBKEY|not signed|invalid signature|signatures could not be verified|hash sum mismatch|unexpected size|malformed entry|unmet dependencies|release file.*expired|not valid yet|does not have a release file)', text):
@@ -576,7 +580,7 @@ def retry_evidence(code, text):
     failures = re.findall(r'Failed to fetch (\S+)', text)
     for uri in failures:
         value = urlsplit(uri)
-        if (value.scheme != 'http' or value.hostname != 'us-east-2.ec2.archive.ubuntu.com'
+        if (value.scheme != 'http' or value.hostname != first_host
                 or value.port is not None or value.username or value.password or value.query or value.fragment
                 or not value.path.startswith('/ubuntu/pool/') or '..' in value.path.split('/')):
             return False, 'other-or-unknown-failed-origin'
@@ -585,7 +589,7 @@ def retry_evidence(code, text):
         if uri == 'file:/etc/apt/apt-mirrors.txt' and re.fullmatch(r'Mirrorlist \[\d+ B\]', detail):
             continue
         value = urlsplit(uri)
-        if (value.scheme != 'http' or value.hostname != 'us-east-2.ec2.archive.ubuntu.com'
+        if (value.scheme != 'http' or value.hostname != first_host
                 or value.path != '/ubuntu' or value.port is not None or value.username
                 or value.password or value.query or value.fragment):
             return False, 'mixed-or-unidentified-acquisition-origin'
@@ -686,7 +690,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
     try:
         sources, mirrors, plan = profile(etc)
     except (OSError, ValueError) as error:
-        supported_reasons = {'unsupported-ranked-mirror-metadata', 'not-observed-ec2-pool-with-existing-next-candidate', 'unsupported-deb822-or-folding', 'unsupported-ubuntu-source-contract', 'unsupported-suite-source-layout', 'incomplete-source-layout', 'weakened-source-trust', 'weakened-source-validity', 'duplicate-or-unknown-ubuntu-source'}
+        supported_reasons = {'unsupported-ranked-mirror-metadata', 'not-observed-ranked-pool-with-existing-next-candidate', 'unsupported-deb822-or-folding', 'unsupported-ubuntu-source-contract', 'unsupported-suite-source-layout', 'incomplete-source-layout', 'weakened-source-trust', 'weakened-source-validity', 'duplicate-or-unknown-ubuntu-source'}
         if isinstance(error, ValueError) and str(error) in {'weakened-source-trust', 'weakened-source-validity', 'unsupported-source-security-override', 'nonpublic-source'}:
             print('APT-MIRROR unsafe source; refusing acquisition', flush=True)
             return 64
@@ -704,7 +708,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
     if not effective_sources_supported():
         print('APT-MIRROR effective source layout unsupported; preserving existing setup', flush=True)
         return UNSUPPORTED
-    print('APT-MIRROR profile=ec2-resolute-priority1 first-max=150s retry-max=270s reserve=120s aggregate=600s', flush=True)
+    print('APT-MIRROR profile=' + plan['profile'] + ' first-max=150s retry-max=270s reserve=120s aggregate=600s', flush=True)
     packages = required(browser)
     def remaining():
         return max(0, (deadline_ms - time.monotonic_ns() / 1000000) / 1000 - 1.7)
@@ -746,7 +750,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
                 print('APT-MIRROR fallback-refused reason=incomplete-download-first-evidence', flush=True)
                 return None
             text = evidence['path'].read_text(errors='replace')
-            eligible, reason = retry_evidence(code, text)
+            eligible, reason = retry_evidence(code, text, plan['first_uri'])
             print('APT-MIRROR retry-evidence=' + reason, flush=True)
             if not eligible:
                 return None

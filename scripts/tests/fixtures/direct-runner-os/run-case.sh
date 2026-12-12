@@ -66,7 +66,7 @@ EOF
 }
 
 warm_observed_control() {
-  prepare_runtime firefox
+  prepare_runtime "${1:-firefox}"
   dpkg --remove --force-depends lsof
   if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
     echo 'FIXTURE_PROVISIONING_FAILURE probe package remains installed' >&2
@@ -131,8 +131,32 @@ PY
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
+warm_azure_control() {
+  warm_observed_control chromium
+  mapfile -t azure_fonts < <(grep '^fonts-' /prepared/packages.txt)
+  if [ "${#azure_fonts[@]}" -lt 1 ]; then
+    echo 'FIXTURE_PROVISIONING_FAILURE Chromium font contract is absent' >&2
+    exit 80
+  fi
+  printf '%s\n' "${azure_fonts[@]}" > /tmp/azure-font-packages
+  dpkg --remove --force-depends "${azure_fonts[@]}"
+  rm -f /var/cache/apt/archives/*.deb /prepared/debs/fonts-*.deb
+  for package in lsof "${azure_fonts[@]}"; do
+    if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
+      echo 'FIXTURE_PROVISIONING_FAILURE Azure probe package remains installed' >&2
+      exit 80
+    fi
+  done
+  if find /var/cache/apt/archives /prepared/debs -name 'fonts-*.deb' -print -quit | grep -q .; then
+    echo 'FIXTURE_PROVISIONING_FAILURE Azure font bytes remain cached' >&2
+    exit 80
+  fi
+  echo "AZURE_REQUIRED_PACKAGES_ABSENT lsof ${azure_fonts[*]}"
+}
+
 write_observed_layout() {
   local security_suites=${1:-resolute-security}
+  local first_host=${2:-us-east-2.ec2.archive.ubuntu.com}
   cat > /etc/apt/sources.list.d/ubuntu.sources <<EOF
 # Redacted runner image source guidance; comments are preserved.
 
@@ -151,7 +175,7 @@ Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
   printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' \
-    http://us-east-2.ec2.archive.ubuntu.com/ubuntu/ \
+    "http://$first_host/ubuntu/" \
     https://archive.ubuntu.com/ubuntu/ \
     https://security.ubuntu.com/ubuntu/ > /etc/apt/apt-mirrors.txt
   cat > /etc/apt/apt.conf.d/99observed-layout-paths <<'EOF'
@@ -166,8 +190,9 @@ EOF
 
 start_first_mirror() {
   local block_alternative=${1:-0}
-  echo '127.0.0.1 us-east-2.ec2.archive.ubuntu.com' >> /etc/hosts
-  echo 'Acquire::http::Proxy::us-east-2.ec2.archive.ubuntu.com "DIRECT";' >> /etc/apt/apt.conf.d/80fixture-proxy
+  local first_host=${2:-us-east-2.ec2.archive.ubuntu.com}
+  echo "127.0.0.1 $first_host" >> /etc/hosts
+  printf 'Acquire::http::Proxy::%s "DIRECT";\n' "$first_host" >> /etc/apt/apt.conf.d/80fixture-proxy
   if [ "$block_alternative" = 1 ]; then
     echo 'Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18083";' >> /etc/apt/apt.conf.d/80fixture-proxy
   fi
@@ -545,6 +570,88 @@ EOF
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
     grep -q 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/' /tmp/ubuntu-snapshot.log
     echo MICROSOFT_UNRELATED_403_READY
+    ;;
+  observed-azure-layout-failover|observed-azure-total-failure)
+    warm_azure_control
+    write_observed_layout resolute-security azure.archive.ubuntu.com
+    blocked=0
+    if [ "$1" = observed-azure-total-failure ]; then blocked=1; fi
+    start_first_mirror "$blocked" azure.archive.ubuntu.com
+    status=0
+    E2E_BROWSER=chromium bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/azure-setup.log || status=$?
+    grep -q 'APT-MIRROR profile=azure-resolute-priority1' /tmp/azure-setup.log
+    grep -q 'APT-MIRROR retry-evidence=' /tmp/azure-setup.log
+    grep -q OBSERVED_FIRST_MIRROR_PACKAGE_STALL /tmp/first-mirror.log
+    if [ "$blocked" = 1 ]; then
+      case "$status" in 100|124) ;; *) exit 64 ;; esac
+      grep -q OBSERVED_ALTERNATIVE_BLOCKED /tmp/first-mirror.log
+      grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/azure-setup.log
+      if grep -Eq 'APT-MIRROR stage=install-no-download|Direct-runner stage: (playwright-install-deps|ready)|"status":"launched"|APT mirror profile unsupported/target absent; using existing setup.' /tmp/azure-setup.log; then
+        echo 'Azure exhausted transport reached a forbidden installation or readiness outcome' >&2
+        exit 1
+      fi
+      for package in lsof "${azure_fonts[@]}"; do
+        if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
+          echo 'Azure exhausted transport installed a required probe package' >&2
+          exit 1
+        fi
+      done
+      echo "AZURE_TOTAL_FAILURE_VERIFIED exit=$status"
+    else
+      test "$status" = 0
+      grep -q 'APT-MIRROR stage=download-retry exit=0' /tmp/azure-setup.log
+      test "$(grep -c 'APT-MIRROR stage=install-no-download exit=0' /tmp/azure-setup.log)" = 1
+      for package in lsof "${azure_fonts[@]}"; do
+        grep -E -q "https://archive.ubuntu.com/ubuntu.*$package|$package.*https://archive.ubuntu.com/ubuntu" /tmp/azure-setup.log
+        test "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed'
+      done
+      cd /fixture/client
+      node - <<'NODE'
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({headless: true});
+  const page = await browser.newPage();
+  await page.setContent('<title>Azure ranked acquisition</title>');
+  if (await page.title() !== 'Azure ranked acquisition') throw new Error('browser assertion failed');
+  await browser.close();
+  console.log('AZURE_FAILOVER_CHROMIUM_EXECUTED');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+NODE
+    fi
+    ;;
+  observed-azure-security-unavailable)
+    write_observed_layout resolute-security azure.archive.ubuntu.com
+    export BLOCK_SECURITY=1
+    start_first_mirror 1 azure.archive.ubuntu.com
+    echo 'Acquire::https::Proxy::security.ubuntu.com "http://127.0.0.1:18083";' >> /etc/apt/apt.conf.d/80fixture-proxy
+    status=0
+    E2E_BROWSER=chromium bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/azure-security.log || status=$?
+    case "$status" in 100|124) ;; *) exit 64 ;; esac
+    grep -q 'APT-MIRROR profile=azure-resolute-priority1' /tmp/azure-security.log
+    grep -q OBSERVED_SECURITY_BLOCKED /tmp/first-mirror.log
+    grep -q 'APT-MIRROR stage=update exit=' /tmp/azure-security.log
+    if grep -Eq 'APT-MIRROR stage=(download-first|retry-update|download-retry|install-no-download)|Direct-runner stage: (playwright-install-deps|ready)|"status":"launched"' /tmp/azure-security.log; then
+      echo 'Azure required security source failure entered package acquisition or readiness' >&2
+      exit 1
+    fi
+    if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+      echo 'Azure required security source failure installed a missing package' >&2
+      exit 1
+    fi
+    echo "AZURE_SECURITY_SOURCE_FAILURE_VERIFIED exit=$status"
+    ;;
+  observed-azure-unsafe-rejected)
+    write_observed_layout resolute-security azure.archive.ubuntu.com
+    echo 'Check-Valid-Until: no' >> /etc/apt/sources.list.d/ubuntu.sources
+    status=0
+    E2E_BROWSER=chromium bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/azure-unsafe.log || status=$?
+    test "$status" = 64
+    grep -q 'APT-MIRROR unsafe source; refusing acquisition' /tmp/azure-unsafe.log
+    if grep -Eq 'APT-MIRROR stage=|Direct-runner stage: (apt-update|playwright-install-deps|ready)|"status":"launched"' /tmp/azure-unsafe.log; then
+      echo 'Azure unsafe source entered forbidden acquisition or readiness' >&2
+      exit 1
+    fi
+    echo AZURE_UNSAFE_SOURCE_REJECTED
     ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control
