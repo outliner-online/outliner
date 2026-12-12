@@ -460,6 +460,8 @@ jobs:
       - name: Verify runner recovery evidence
         working-directory: scripts/tests
         run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts env-ci-infrastructure-selection-d8ac2714.spec.ts
+      - name: Verify immutable Docker control source
+        run: node --test scripts/tests/server-debug-source-revision.test.cjs
 
   dependabot-docker-selection:
     name: Dependabot Docker Selection
