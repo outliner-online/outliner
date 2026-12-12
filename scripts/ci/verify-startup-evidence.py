@@ -17,7 +17,7 @@ FIELDS = {'status', 'command_started', 'child_exit_code', 'console_dropped_bytes
           'updated_at', 'exit_code', 'reason', 'pid', 'budget_seconds',
           'startup_completed', 'retained_service_processes', 'remaining_processes',
           'process_snapshot', 'cleanup_error', 'error'}
-FIELDS.update({'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds'})
+FIELDS.update({'attempt_intervals', 'cleanup_started_seconds', 'cleanup_finished_seconds', 'prerequisite'})
 
 
 def valid_record(value):
@@ -79,6 +79,10 @@ def valid_record(value):
     if 'error' in value and value['error'] != 'startup_supervision_error':
         return False
     if 'cleanup_error' in value and value['cleanup_error'] != 'owned_process_signal_failed':
+        return False
+    if 'prerequisite' in value and value['prerequisite'] not in {
+            'node', 'pm2', 'java', 'curl', 'nc', 'lsof', 'configuration',
+            'environment_files', 'server_build', 'port_cleanup', 'service_readiness', 'ready'}:
         return False
     if 'startup_completed' in value and value['startup_completed'] is not True:
         return False

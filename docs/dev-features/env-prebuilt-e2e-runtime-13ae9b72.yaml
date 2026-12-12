@@ -13,6 +13,7 @@ tests:
   - scripts/tests/test_e2e_runtime_producer.py
   - scripts/tests/test_e2e_runtime_firefox_home.py
   - scripts/tests/test_e2e_runtime_listeners.py
+  - scripts/tests/test_e2e_runtime_paths.py
 category: environment
 status: implemented
 components:

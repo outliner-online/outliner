@@ -18,6 +18,15 @@ startup_phase() {
   printf '{"phase":"%s","attempt":%s,"wall_seconds":%s}\n' \
     "$1" "$attempt" "$EPOCHREALTIME" >> "$STARTUP_PROGRESS"
 }
+startup_prerequisite() {
+  # Fixed tokens only: no command text, service output, paths or environment.
+  case "$1" in
+    node|pm2|java|curl|nc|lsof|configuration|environment_files|server_build|port_cleanup|service_readiness|ready) ;;
+    *) return 64 ;;
+  esac
+  printf '{"event":"prerequisite","prerequisite":"%s","attempt":%s,"wall_seconds":%s}\n' \
+    "$1" "$attempt" "$EPOCHREALTIME" >> "$STARTUP_PROGRESS"
+}
 startup_attempt_end() {
   # Record command completion separately from the next retry start. This keeps
   # supervisor descheduling or retry setup time out of the attempt interval.
@@ -50,7 +59,7 @@ Path(os.environ['STARTUP_PREFIX'] + '-completed.json').write_text(json.dumps({
 }) + '\n')
 PY
 }
-export -f startup_phase startup_attempt_end run_startup_attempts
+export -f startup_phase startup_prerequisite startup_attempt_end run_startup_attempts
 python3 scripts/ci/run-bounded-e2e.py \
   --context=job_logs/execution-context.json \
   --status="${STARTUP_PREFIX}-status.json" \

@@ -351,3 +351,22 @@ Next-session prompt: Proceed sequentially: review these local compatibility fixe
 run external loopback fixtures and publish only through root's authorized review
 flow, require exact native success before merge, then verify scheduled promotion
 and prior-good retention. No publication, settings, privileges or scopes changed.
+
+## Container checkout paths and startup prerequisites
+
+The job container must derive executable and evidence paths from its own checkout
+working directory. The Actions `github.workspace` expression can resolve to the
+runner host path while the container checkout is mounted at `/__w/...`; that host
+path does not identify the container's npm executables. The dependency action now
+adds `pwd -P` plus `node_modules/.bin` to `GITHUB_PATH`, and execution initialization
+writes absolute report paths resolved by Node inside the container.
+
+The December 12 startup incident in #6139 exposed this distinction: job
+150598552891 mounted the checkout at `/__w/outliner/outliner`, but added
+`/home/runner/work/outliner/outliner/node_modules/.bin` to PATH. The OS-only daily
+runtime contains no global `pm2`, unlike the former bootstrap image. Startup now
+checks required executables before effects and retains a fixed prerequisite token
+through the bounded supervisor. Raw commands, process names and service output
+remain excluded from startup artifacts. This correction establishes diagnostic and
+path behavior; admission of future images still requires separate native service
+and two-browser verification.
