@@ -125,13 +125,18 @@ write_microsoft_catalog() {
     printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   elif [ "$supplies_required" = 3 ]; then
     provider=$(cat /tmp/microsoft-provider-name)
-    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
+    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: controlled fixture package\n\n' \
+      "$provider" > /tmp/microsoft-packages
   else
-    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
+    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: controlled fixture package\n\n' \
+      > /tmp/microsoft-packages
   fi
   gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
-  size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
-  digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  xz -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.xz
+  gz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.gz)
+  gz_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.gz | cut -d ' ' -f 1)
+  xz_size=$(stat -c %s /tmp/microsoft-repo/main/binary-amd64/Packages.xz)
+  xz_digest=$(sha256sum /tmp/microsoft-repo/main/binary-amd64/Packages.xz | cut -d ' ' -f 1)
   if [ "$stale_catalog" = 1 ]; then
     release_date='Sat, 01 Jan 2000 00:00:00 +0000'
     valid_until='Sun, 02 Jan 2000 00:00:00 +0000'
@@ -139,8 +144,9 @@ write_microsoft_catalog() {
     release_date=$(date -Ru)
     valid_until=$(date -Ru -d '+1 day')
   fi
-  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n' \
-    "$release_date" "$valid_until" "$digest" "$size" > /tmp/microsoft-repo/Release
+  printf 'Origin: Microsoft\nLabel: Microsoft fixture\nSuite: resolute\nCodename: resolute\nArchitectures: amd64\nComponents: main\nDate: %s\nValid-Until: %s\nSHA256:\n %s %s main/binary-amd64/Packages.gz\n %s %s main/binary-amd64/Packages.xz\n' \
+    "$release_date" "$valid_until" "$gz_digest" "$gz_size" "$xz_digest" "$xz_size" \
+    > /tmp/microsoft-repo/Release
   GNUPGHOME=/tmp/microsoft-gpg; export GNUPGHOME
   if [ ! -d "$GNUPGHOME" ]; then
     mkdir -m 700 "$GNUPGHOME"
