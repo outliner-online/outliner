@@ -73,6 +73,7 @@ The existing `test_bounded_e2e_playwright.py` tables-2 controls execute the actu
 Playwright CLI with the shard arguments extracted from the production workflow.
 The successful, assertion-failure, deadline and premature-worker-exit controls
 verify exit/status, retained attachments and exclusion of the other shard. These
+four controls passed with the real Playwright CLI on December 12, 2026. The
 controls are suitable for checking repository behavior on a live runner; they
 cannot reproduce a dead or descheduled runner or recover absent historical logs.
 
