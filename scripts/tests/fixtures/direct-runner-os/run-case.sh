@@ -245,8 +245,101 @@ prepare_microsoft_phase() {
   echo "MICROSOFT_PHASE_PREREQUISITES phase=$phase package=lsof-missing source=observed catalog=prepared"
 }
 
+validate_overlap_rejection() {
+  local setup_log=$1
+  local source_log=$2
+  local status=$3
+  if [ "$status" -eq 0 ]; then
+    echo 'overlap: setup unexpectedly succeeded' >&2; return 1
+  fi
+  grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' "$source_log" || {
+    echo 'overlap: phase-local Microsoft InRelease 403 is missing' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' "$setup_log" || {
+    echo 'overlap: required-package overlap rejection is missing' >&2; return 1;
+  }
+  if grep -q 'Direct-runner stage: ready' "$setup_log"; then
+    echo 'overlap: setup reached forbidden ready stage' >&2; return 1
+  fi
+  echo MICROSOFT_UNPROVEN_403_REJECTED
+}
+
+validate_stale_rejection() {
+  local setup_log=$1
+  local source_log=$2
+  local status=$3
+  if [ "$status" -eq 0 ]; then
+    echo 'stale-catalog: setup unexpectedly succeeded' >&2; return 1
+  fi
+  grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' "$source_log" || {
+    echo 'stale-catalog: phase-local Microsoft InRelease 403 is missing' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' "$setup_log" || {
+    echo 'stale-catalog: independence proof did not start' >&2; return 1;
+  }
+  grep -q 'proof=microsoft-source-independence phase=catalog-freshness result=rejected reason=not-current' \
+    "$setup_log" || {
+      echo 'stale-catalog: phase-local freshness rejection is missing' >&2; return 1;
+    }
+  if grep -q 'proof=microsoft-source-independence status=established' "$setup_log"; then
+    echo 'stale-catalog: independence was unexpectedly established' >&2; return 1
+  fi
+  if grep -q 'Direct-runner stage: ready' "$setup_log"; then
+    echo 'stale-catalog: setup reached forbidden ready stage' >&2; return 1
+  fi
+  echo MICROSOFT_STALE_403_REJECTED
+}
+
+run_microsoft_phase_oracle_controls() {
+  local directory=/tmp/microsoft-phase-oracle-controls
+  local setup_log=$directory/setup.log
+  local source_log=$directory/source.log
+  local output=$directory/output.log
+  mkdir -p "$directory"
+  printf '%s\n' 'MICROSOFT_SOURCE_RESPONSE 403 /ubuntu/26.04/prod/dists/resolute/InRelease' > "$source_log"
+
+  printf '%s\n' \
+    'APT-MIRROR proof=microsoft-source-independence status=failed reason=required-package-overlap' \
+    'Direct-runner stage: ready' > "$setup_log"
+  if validate_overlap_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+    echo 'overlap oracle accepted a forbidden ready marker' >&2; exit 1
+  fi
+  if grep -q MICROSOFT_UNPROVEN_403_REJECTED "$output"; then
+    echo 'overlap oracle emitted its rejection marker after failure' >&2; exit 1
+  fi
+  echo MICROSOFT_OVERLAP_FORBIDDEN_READY_REJECTED
+
+  for forbidden in \
+    'APT-MIRROR proof=microsoft-source-independence status=established' \
+    'Direct-runner stage: ready'; do
+    printf '%s\n' \
+      'APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403' \
+      'APT-MIRROR proof=microsoft-source-independence phase=catalog-freshness result=rejected reason=not-current' \
+      "$forbidden" > "$setup_log"
+    if validate_stale_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+      echo "stale-catalog oracle accepted forbidden evidence: $forbidden" >&2; exit 1
+    fi
+    if grep -q MICROSOFT_STALE_403_REJECTED "$output"; then
+      echo 'stale-catalog oracle emitted its rejection marker after forbidden evidence' >&2; exit 1
+    fi
+  done
+  echo MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED
+
+  printf '%s\n' \
+    'APT-MIRROR proof=microsoft-source-independence status=started trigger=observed-403' \
+    'APT-MIRROR contract/setup failure; no retry' > "$setup_log"
+  if validate_stale_rejection "$setup_log" "$source_log" 64 > "$output" 2>&1; then
+    echo 'stale-catalog oracle accepted a generic post-start failure' >&2; exit 1
+  fi
+  if grep -q MICROSOFT_STALE_403_REJECTED "$output"; then
+    echo 'stale-catalog oracle emitted its rejection marker after generic failure' >&2; exit 1
+  fi
+  echo MICROSOFT_STALE_GENERIC_FAILURE_REJECTED
+}
+
 case "$1" in
   microsoft-unrelated-403)
+    run_microsoft_phase_oracle_controls
     warm_observed_control
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
@@ -270,21 +363,12 @@ case "$1" in
     : > /tmp/microsoft-source.log
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-unproven.log || status=$?
-    test "$status" -ne 0
-    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
-    grep -q 'proof=microsoft-source-independence status=failed reason=required-package-overlap' /tmp/microsoft-unproven.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-unproven.log
-    echo MICROSOFT_UNPROVEN_403_REJECTED
+    validate_overlap_rejection /tmp/microsoft-unproven.log /tmp/microsoft-source.log "$status"
 
     prepare_microsoft_phase stale-catalog 0 1
     status=0
     E2E_BROWSER=firefox E2E_OS_BUDGET_SECONDS=30 bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-stale.log || status=$?
-    test "$status" -ne 0
-    grep -q 'MICROSOFT_SOURCE_RESPONSE 403 .*/InRelease' /tmp/microsoft-source.log
-    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-stale.log
-    ! grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-stale.log
-    ! grep -q 'Direct-runner stage: ready' /tmp/microsoft-stale.log
-    echo MICROSOFT_STALE_403_REJECTED
+    validate_stale_rejection /tmp/microsoft-stale.log /tmp/microsoft-source.log "$status"
 
     prepare_microsoft_phase unrelated-source 0 0
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
