@@ -382,6 +382,8 @@ case "$1" in
     fi
     grep -q 'MICROSOFT_SOURCE_REQUEST .*/Release.gpg' /tmp/microsoft-source.log
     test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
+    grep -q '"browserEngine":"firefox".*"status":"launched"' /tmp/microsoft-setup.log
+    echo MICROSOFT_UNRELATED_FIREFOX_LAUNCHED
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
     echo MICROSOFT_UNRELATED_403_READY
     ;;
