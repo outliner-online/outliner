@@ -119,8 +119,36 @@ consumer repository/workflow/source/ref/run/attempt identities. Failed startup
 retains only the existing sanitized diagnostic snapshot and cannot receive test
 credit. Browser-only success cannot create an admission receipt.
 
-The final success-only job requires both native jobs and their exact-attempt
-artifacts. Its writer independently rejects missing receipts, partial receipts,
+A further read-only native control job requires those genuine successful
+receipts and uses the same immutable candidate in a fresh container. It first
+accepts the unmodified proofs through `promote --validate-only`, which executes
+the ordinary writer's complete payload validation and candidate reads with pull
+scope and omits the sole PUT. This option is valid only for `promote`; default
+promotion still performs its one atomic write.
+
+The control prepares ordinary dependencies and the server, then exposes the real
+PATH through temporary links that omit only `pm2`. It executes the existing
+startup entry point and requires exactly two bounded attempts ending with
+`pm2`, `pre_readiness`, exit1 and completed cleanup. No application tests run.
+The actual failed startup must produce no completion marker, app report or
+admission receipt; the real receipt CLI and read-only promotion validator must
+refuse that missing receipt with the exact sanitized refusal category. An exit1
+from authentication, network access or another fault is inconclusive and fails
+the control. Original proof bytes and the deliberate missing path are checked
+before and after each validation. Separately labelled partial/stale/mismatched copies
+of the genuine positive receipts must also be rejected. Original native
+identities, timestamps and evidence are retained unchanged.
+
+Before and after these controls, authenticated reads preserve the actual prior
+pointer bytes and their digest/hash plus the ordinary resolver's original
+output. Every value must remain identical. An authenticated initial absence can
+remain absent through the existing bootstrap resolver; no control restores or
+rewrites a pointer. The bounded artifact records original safe startup evidence,
+proofs, deliberate negative mutations, command outcomes and both selection
+snapshots. A failed control blocks promotion.
+
+The final success-only job requires both native admission jobs, the negative
+control job and their exact-attempt artifacts. Its writer independently rejects missing receipts, partial receipts,
 wrong or duplicate shards, unsuccessful readiness, absent execution, and any
 stale or mismatched identity before any pointer write. It checks the original
 browser proof, fetches the immutable image and config by digest, and validates

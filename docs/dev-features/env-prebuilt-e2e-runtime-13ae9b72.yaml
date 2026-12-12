@@ -7,7 +7,9 @@ description: >-
   A trusted-main daily OS-only producer promotes a durable verified last-good OCI
   pointer only after actual two-engine validation and native service readiness with
   complete Chromium and Firefox shard execution; consumers resolve one immutable
-  digest for all shards and fail closed on registry errors.
+  digest for all shards and fail closed on registry errors. A read-only native
+  missing-prerequisite control must prove no test credit or promotion and unchanged
+  pointer bytes and ordinary resolution before the sole writer can run.
 tests:
   - scripts/tests/test_prebuilt_e2e_runtime.py
   - scripts/tests/test_daily_e2e_runtime.py
@@ -17,6 +19,8 @@ tests:
   - scripts/tests/test_e2e_runtime_paths.py
   - scripts/tests/test_e2e_runtime_admission.py
   - scripts/tests/test_e2e_runtime_receipt.py
+  - scripts/tests/test_e2e_runtime_validate_only.py
+  - scripts/tests/test_e2e_runtime_negative_diagnostics.py
 category: environment
 status: implemented
 components:
@@ -27,6 +31,7 @@ components:
   - .github/container/Dockerfile.e2e-runtime
   - scripts/ci/e2e-runtime-registry.py
   - scripts/ci/record-runtime-admission.py
+  - scripts/ci/verify-runtime-negative-admission.py
   - scripts/ci/firefox-browser-home.cjs
   - scripts/ci/assert-no-tinylicious.sh
   - scripts/ci/assert-no-legacy-listeners.py

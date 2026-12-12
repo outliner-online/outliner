@@ -223,8 +223,116 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  promote-verified-runtime:
+  native-negative-admission:
     needs: [build-candidate, native-admission]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/outliner-online/outliner@${{ needs.build-candidate.outputs.digest }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      NODE_PATH: ''
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      E2E_RUNTIME_IMAGE: ghcr.io/outliner-online/outliner@${{ needs.build-candidate.outputs.digest }}
+      E2E_BROWSER: chromium
+      E2E_PROJECT: basic
+      E2E_EXECUTION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      CI: true
+      NODE_ENV: test
+      TEST_ENV: localhost
+      DISPLAY: :99
+      DISABLE_POSTHOG: true
+      VITE_DISABLE_FLUID_TELEMETRY: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate scheduled candidate identity before consumer setup
+        id: candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ needs.build-candidate.outputs.digest }}
+        run: python3 scripts/ci/e2e-runtime-registry.py candidate --digest "$CANDIDATE_DIGEST"
+      - name: Initialize native consumer evidence
+        shell: bash
+        env:
+          RESOLUTION: ${{ steps.candidate.outputs.resolution }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'E2E_RUNTIME_RESOLUTION=%s\n' "$RESOLUTION" >> "$GITHUB_ENV"
+          mkdir -p job_logs
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const project = process.env.E2E_PROJECT;
+          const execution = process.env.E2E_EXECUTION_ID;
+          for (const [name, file] of Object.entries({
+            E2E_EXECUTION_REPORT: `e2e-${project}-${execution}.execution.json`,
+            E2E_EXPECTED_COLLECTION: `expected-${project}-${execution}.json`,
+            E2E_BROWSER_RUNTIME_REPORT: `browser-runtime-${project}-${execution}.json`,
+          })) fs.appendFileSync(process.env.GITHUB_ENV, `${name}=${path.resolve('job_logs', file)}\n`);
+          fs.writeFileSync('job_logs/execution-context.json', JSON.stringify({
+            browserEngine: process.env.E2E_BROWSER, project, ciShard: project,
+            executionId: execution, runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT, commit: process.env.GITHUB_SHA,
+            startedAt: new Date().toISOString(), status: 'setup',
+          }) + '\n');
+          NODE
+      - name: Prepare image-owned Python supervision
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/e2e-python"
+          echo "$RUNNER_TEMP/e2e-python/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/e2e-python/bin/python3" -m pip install --disable-pip-version-check --timeout 15 --retries 1 loguru==0.7.3 PyYAML==6.0.3
+      - name: Setup ordinary consumer dependencies and locked browser
+        uses: ./.github/actions/setup-e2e-deps
+        with:
+          runtime: prebuilt
+          browser: ${{ env.E2E_BROWSER }}
+      - name: Build ordinary consumer server
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd server && npm run build && test -s dist/server/src/index.js)
+      - uses: actions/download-artifact@v8
+        with:
+          name: e2e-runtime-browser-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-proof
+      - uses: actions/download-artifact@v8
+        with:
+          name: e2e-runtime-native-basic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-proof
+      - uses: actions/download-artifact@v8
+        with:
+          name: e2e-runtime-native-firefox-selection-basic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-proof
+      - name: Prove native failed readiness cannot receive credit or change selection
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ needs.build-candidate.outputs.digest }}
+        run: python3 scripts/ci/verify-runtime-negative-admission.py --digest "$CANDIDATE_DIGEST"
+      - name: Retain original native negative admission evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-runtime-negative-${{ github.run_id }}-${{ github.run_attempt }}
+          path: job_logs/runtime-negative-control/
+          if-no-files-found: error
+          retention-days: 7
+
+  promote-verified-runtime:
+    needs: [build-candidate, native-admission, native-negative-admission]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

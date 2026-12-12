@@ -90,6 +90,10 @@ def main():
         output.write_text(json.dumps(value, sort_keys=True) + '\n')
         logger.info('Native runtime admission verified for {}', value['project'])
         return 0
+    except registry.ProtocolError as error:
+        # ProtocolError messages are fixed validation categories, never report bytes.
+        logger.error('Native runtime admission refused: {}', str(error))
+        return 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # No untrusted service bytes, report titles, paths or environment in diagnostics.
         logger.error('Native runtime admission evidence is missing, failed, stale or mismatched')
