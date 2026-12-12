@@ -125,3 +125,17 @@ comparison shows a related change or cannot establish that the change is
 unrelated. Corrected-head dispatches use the validated PR context. The standalone
 infrastructure workflow runs daily and can also be dispatched manually. No
 scenario, deadline, readiness check, or negative control is removed.
+
+### Microsoft controls and public index latency
+
+The Microsoft 403 control keeps its separate native warm-up, installed-provider
+and transaction proof. After that fresh authenticated warm-up it snapshots the
+original signed Ubuntu InRelease files and their exact compressed/decompressed
+Packages bytes, verifying the native keyring signatures and signed SHA256 entries. The
+three timed phases use local HTTP/HTTPS replay with no upstream connection; their
+source names, suites, keyring and native APT signature/resolution checks remain
+unchanged. HTTPS uses a fixture certificate trusted only inside the disposable
+container. The replay serves only those verified bytes and the natively resolved
+`lsof` package. Live public index access is disabled during the timed phases.
+Both refusal outcomes and the unrelated-source Firefox launch remain mandatory;
+a timeout or missing specific refusal evidence cannot satisfy a control.
