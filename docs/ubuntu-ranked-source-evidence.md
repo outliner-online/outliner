@@ -89,3 +89,50 @@ files without updating APT, writing sources or changing eligibility. Its output
 is current configuration provenance, not a signature-verification result, a
 successful package acquisition, or a retrospective reconstruction of either
 incident.
+
+## Incident image source and history check for #6091
+
+The retained west-region job identifies AWS `us-west-2`, Ubuntu 26.04.1, and
+runner image `20261122.9.1`. Its own image link names the official
+[`ubuntu26/20261122.9` release](https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9).
+The separately reported Hosted Compute Agent is version `20261111.635`, commit
+`b8a594ea514ff44cadb5342986c68b1eac6e22ed`; an image-build script alone does not
+establish that agent's eventual source-file configuration.
+
+The [APT configuration script at that exact image tag](https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/scripts/build/configure-apt-sources.sh)
+recognizes only the Azure and `us-east-2` first mirrors. It appends HTTPS archive
+and security entries at priorities 2 and 3 and rewrites the recognized source
+URIs to the mirror file. It contains no west-region first-mirror branch or
+west-region source rewrite.
+
+The reviewed [public history of that file](https://github.com/actions/runner-images/commits/main/images/ubuntu/scripts/build/configure-apt-sources.sh)
+contained nine changes. Its latest change,
+[`f2f91839f985dcbde42542557c72de8d0c2970a6`](https://github.com/actions/runner-images/commit/f2f91839f985dcbde42542557c72de8d0c2970a6)
+on November 17, 2026, introduced AWS image support with the explicit `us-east-2`
+branch. The preceding [cloud-init ordering change](https://github.com/actions/runner-images/commit/9b75b60f5c2a8a890a1c0bf4c169ff50bf96b4be)
+waits for initialization and accommodates mirror URLs without a trailing slash;
+it does not establish a west-region profile.
+
+The exact-tag [Ubuntu 26.04 build template](https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/templates/build.ubuntu-26_04.pkr.hcl)
+invokes that APT script. Its [AWS source template](https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/templates/source.ubuntu.pkr.hcl)
+accepts a region variable, but supplies no APT-list transformation. The reviewed
+[environment setup](https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/scripts/build/configure-environment.sh)
+and [cleanup script](https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/scripts/build/cleanup.sh)
+also do not establish the missing transformation; the latter removes the APT
+snapshot setting without documenting a regional mirror-list rewrite.
+
+These sources establish how the recognized image-build profiles are constructed.
+They do not establish how the incident runner acquired its west-region primary,
+whether the same alternatives survived that transition, or which ordered next
+candidate was authorized and usable under its retained trust/suite/component
+constraints. The later [upstream west-region stall report](https://github.com/actions/runner-images/issues/15494)
+uses a different image version and supplies no maintainer-confirmed ordered
+source configuration that closes this gap.
+
+**#6091 remains unresolved.** Neither the 152-byte list length, the three-record
+shape, the region/hostname, nor the known tails of a different generated profile
+is used to infer a candidate. The required missing evidence is a trusted record
+of the actual west runner's signed source declarations and complete ordered
+mirror list, followed by authenticated native acquisition from its already
+configured next candidate. This read-only investigation adds no eligible profile
+and claims no restored west-region acquisition.
