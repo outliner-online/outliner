@@ -125,11 +125,9 @@ write_microsoft_catalog() {
     printf 'Package: libc6\nVersion: 99\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   elif [ "$supplies_required" = 3 ]; then
     provider=$(cat /tmp/microsoft-provider-name)
-    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: controlled fixture package\n\n' \
-      "$provider" > /tmp/microsoft-packages
+    printf 'Package: %s\nVersion: 99\nArchitecture: amd64\n\n' "$provider" > /tmp/microsoft-packages
   else
-    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\nDescription: controlled fixture package\n\n' \
-      > /tmp/microsoft-packages
+    printf 'Package: microsoft-fixture-only\nVersion: 1\nArchitecture: amd64\n\n' > /tmp/microsoft-packages
   fi
   cp /tmp/microsoft-packages /tmp/microsoft-repo/main/binary-amd64/Packages
   gzip -c /tmp/microsoft-packages > /tmp/microsoft-repo/main/binary-amd64/Packages.gz
