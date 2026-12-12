@@ -191,12 +191,14 @@ EOF
 start_first_mirror() {
   local block_alternative=${1:-0}
   local first_host=${2:-us-east-2.ec2.archive.ubuntu.com}
+  local stall_packages=${3:-1}
+  case "$stall_packages" in 0|1) ;; *) exit 64 ;; esac
   echo "127.0.0.1 $first_host" >> /etc/hosts
   printf 'Acquire::http::Proxy::%s "DIRECT";\n' "$first_host" >> /etc/apt/apt.conf.d/80fixture-proxy
   if [ "$block_alternative" = 1 ]; then
     echo 'Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18083";' >> /etc/apt/apt.conf.d/80fixture-proxy
   fi
-  BLOCK_ALTERNATIVE="$block_alternative" \
+  BLOCK_ALTERNATIVE="$block_alternative" STALL_PACKAGES="$stall_packages" \
     python3 -u /fixture/scripts/tests/fixtures/direct-runner-os/first-mirror-stall.py > /tmp/first-mirror.log 2>&1 &
   proxy_pid=$!
   trap 'cat /tmp/first-mirror.log; kill "$proxy_pid" 2>/dev/null || true' EXIT
@@ -531,7 +533,12 @@ run_microsoft_phase_oracle_controls() {
   echo MICROSOFT_STALE_GENERIC_FAILURE_REJECTED
 }
 
+source /fixture/scripts/tests/fixtures/direct-runner-os/west-runner-controls.sh
+
 case "$1" in
+  observed-west-*)
+    run_west_control "$1"
+    ;;
   microsoft-only-no-ubuntu)
     warm_observed_control
     echo MICROSOFT_ONLY_CONTROL_COMPLETE

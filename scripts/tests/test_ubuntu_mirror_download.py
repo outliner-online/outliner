@@ -261,12 +261,14 @@ class Unsupported(unittest.TestCase):
         self.assertEqual(infrastructure.count(added),1)
         groups=re.findall(rb"            '([^']+)'",infrastructure)
         groups=[group.decode().split(',') for group in groups
-                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group or b'observed-azure-layout-failover' in group]
-        self.assertEqual(len(groups),3)
+                if b'microsoft-unrelated-403' in group or b'nonroot-playwright-slow' in group or b'observed-azure-layout-failover' in group or b'observed-west-primary-ready' in group]
+        self.assertEqual(len(groups),4)
         self.assertEqual(sorted(value for group in groups for value in group),sorted([
             'success','observed-layout-failover','observed-lookalike-rejected',
             'observed-unsafe-rejected','observed-total-failure-no-legacy',
             'observed-partial-fallback','observed-base-only-fallback',
+            'observed-west-primary-ready','observed-west-failover','observed-west-failed-candidate',
+            'observed-west-missing-candidate','observed-west-unsuitable-candidate',
             'microsoft-unrelated-403','microsoft-only-no-ubuntu','install-failure',
             'unavailable','slow','missing',
             'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',

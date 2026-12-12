@@ -39,12 +39,13 @@ it does not reconstruct the incident's redacted mirror file or establish a
 universal availability claim.
 
 `scripts/ci/ubuntu_mirror_candidate.py` admits this exact Azure sequence in addition
-to the previously supported us-east-2 sequence. Both require the same separate
+to the previously supported us-east-2 sequence. The separately captured west
+sequence below now uses the same contract. All require separate
 signed Resolute archive/security paragraphs, four components, and unchanged Ubuntu
 archive keyring. Failure attribution is bound to the first URI actually admitted
 from that sequence. Azure errors cannot trigger a retry for an EC2 declaration,
-or vice versa. A different priority, candidate, source contract, or region remains
-unsupported. The private retry retains the existing next archive candidate and
+or vice versa. A different priority, candidate, source contract, or uncaptured
+region remains unsupported. The private retry retains the existing next archive candidate and
 leaves the original security paragraph and host files unchanged.
 
 The native Azure positive control first verifies prepared Chromium, then removes
@@ -63,13 +64,12 @@ scoped to this exact currently evidenced declaration and its native authenticate
 acquisition controls. The new evidence does not identify the cause of the original
 Azure transfer failure. All original aggregate and phase budgets remain in force.
 
-For [#6091](https://github.com/outliner-online/outliner/issues/6091), recovery remains
-unverified. The authoritative image script does not declare a us-west-2 sequence,
-and the original incident does not retain its ordered alternatives. The west
-region is still excluded; neither a matching byte count nor Azure/east-region
-success authorizes it. A trusted current observation can establish a new configured
-sequence, but authenticated native acquisition and its negative controls would
-still be required before a separate recovery claim.
+For [#6091](https://github.com/outliner-online/outliner/issues/6091), the image script
+and original incident still do not establish the older runner's ordered west
+alternatives. The later complete hosted capture below independently establishes
+the exact current west declaration. The correction is limited to that declaration
+and its native authenticated acquisition controls; neither byte counts nor
+Azure/east-region success authorize additional profiles or reconstruct the older incident.
 
 ## Current hosted-runner capture
 
@@ -85,8 +85,8 @@ keyring, whose SHA-256 is
 `80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31`.
 This current native observation corroborates the Azure configuration. The
 separate native acquisition controls establish package authentication and
-readiness; the configuration snapshot alone does not. It provides no west-region
-source evidence.
+readiness; the configuration snapshot alone does not. This Azure snapshot itself
+provides no west-region source evidence.
 
 The infrastructure regression job now runs
 `scripts/ci/runner-public-apt-evidence.cjs` before any native fixture setup. It
@@ -104,6 +104,76 @@ files without updating APT, writing sources or changing eligibility. Its output
 is current configuration provenance, not a signature-verification result, a
 successful package acquisition, or a retrospective reconstruction of either
 incident.
+
+## Current complete west declaration and native controls
+
+A later [hosted infrastructure run, 48998529581 attempt 1](https://github.com/outliner-online/outliner/actions/runs/48998529581),
+captured the actual west configuration at `2026-12-12T16:37:09.882Z` on Ubuntu image
+`ubuntu26` version `20261129.15.1`. Its
+[artifact metadata](https://api.github.com/repos/outliner-online/outliner/actions/artifacts/16628275082)
+identifies workflow head `dd69316b3d1ba95f5e6d0ff64e31af46e8c7dd07`.
+The original reporter separately identifies the tested PR merge checkout as
+`59184b703b6b1d383fb4141236a7eab7b6708d04`; these identities are preserved separately.
+The artifact ZIP's verified SHA-256 is
+`6aadec901cb00127a889a399b1915ef4bdab8a41bd9b9c89510fc38cef0f90c9`.
+
+The retained public JSON is copied to
+`scripts/tests/fixtures/direct-runner-os/west-runner-capture.json`.
+Both source and mirror withheld counts are zero. Its archive paragraph contains
+`resolute resolute-updates resolute-backports`; its separate security paragraph
+contains `resolute-security`. Both use the image mirror list, all four Ubuntu
+components and the canonical Ubuntu archive keyring. The ordered records are:
+
+| Position | Configured URI                                    | Metadata     |
+| -------- | ------------------------------------------------- | ------------ |
+| 1        | `http://us-west-2.ec2.archive.ubuntu.com/ubuntu/` | `priority:1` |
+| 2        | `https://archive.ubuntu.com/ubuntu/`              | `priority:2` |
+| 3        | `https://security.ubuntu.com/ubuntu/`             | `priority:3` |
+
+The source file SHA-256 is
+`4bf9b25f76b0cf5216152274a0040ac8dd2738031faf1e364ac50b810b790d34`,
+the mirror file SHA-256 is
+`1d37d869d0c853abf8b235c1935fa2ad67b208485f11c4ac5e7b8a04acc51146`,
+and the keyring SHA-256 is
+`80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31`.
+The native fixture derives the source declarations from those recorded fields,
+reproduces the exact mirror bytes, and requires the matching keyring.
+Running the original production classifier at `8622f836` against this sanitized
+declaration reproduced exit 78 with
+`not-observed-ranked-pool-with-existing-next-candidate` before admission was changed.
+
+Only the exact captured west primary is added to the existing admission map.
+Failure attribution must match that admitted primary; no other region, reordered
+candidate, weakened source field, suite change or new mirror is inferred.
+The same private retry preserves the original security paragraph and host source
+files, uses only the already configured HTTPS archive candidate, retains the
+600-second aggregate and 150/270-second acquisition ceilings, and installs once
+with no downloads only after complete acquisition.
+
+Five native cases exercise the actual Firefox setup entry point:
+
+- A controlled healthy west endpoint forwards genuine signed Ubuntu metadata and
+  package bytes. A truly absent, uncached lsof must be acquired from that endpoint
+  without any retry, followed by exactly one offline installation and a real
+  locked Firefox page assertion.
+- A deterministic slow west endpoint cannot complete package bodies before the
+  existing first-download ceiling. The configured HTTPS archive must then supply
+  the missing bytes, with one private retry, one offline installation and the same
+  Firefox handoff.
+- An unavailable configured archive must retain native exit 100 and leave the
+  required package absent, with no installation or Firefox readiness.
+- Missing and unsuitable candidate declarations must stay unsupported. A slow
+  primary then produces the entry point's native timeout under an explicitly
+  marked 120-second test-only budget, with missing lsof, unchanged package state,
+  no successful acquisition claim and no Firefox handoff. An outer harness abort
+  cannot satisfy either control.
+
+The healthy-primary endpoint is controlled; it does not establish that the public
+west host was available when the configuration was captured. The HTTPS candidate
+acquisition control establishes authentication and availability for the actual
+native test transaction, not universal availability. Neither this current capture
+nor these controls reconstructs the original incident's missing alternatives or
+identifies the cause of its network slowdown.
 
 ## Incident image source and history check for #6091
 
@@ -144,10 +214,9 @@ constraints. The later [upstream west-region stall report](https://github.com/ac
 uses a different image version and supplies no maintainer-confirmed ordered
 source configuration that closes this gap.
 
-**#6091 remains unresolved.** Neither the 152-byte list length, the three-record
-shape, the region/hostname, nor the known tails of a different generated profile
-is used to infer a candidate. The required missing evidence is a trusted record
-of the actual west runner's signed source declarations and complete ordered
-mirror list, followed by authenticated native acquisition from its already
-configured next candidate. This read-only investigation adds no eligible profile
-and claims no restored west-region acquisition.
+These historical sources alone left #6091 unresolved. Neither the 152-byte list
+length, the three-record shape, the region/hostname, nor the known tails of a
+different profile is used to infer a candidate. The later hosted capture supplies
+a separate, complete current declaration; the native controls above establish
+the acquisition boundary for that current profile. The historical gaps remain
+explicit, and no claim about the original slowdown's cause is made.

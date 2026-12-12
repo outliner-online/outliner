@@ -82,6 +82,7 @@ jobs:
             'success,observed-lookalike-rejected,observed-total-failure-no-legacy,observed-partial-fallback,microsoft-only-no-ubuntu,unavailable,missing,missing-unusable-browser,nonroot-playwright-slow'
             'observed-layout-failover,observed-unsafe-rejected,microsoft-unrelated-403,install-failure,slow,prepared-inputs-missing,prepared-inputs-mismatched,nonroot-success'
             'observed-azure-layout-failover,observed-azure-total-failure,observed-azure-unsafe-rejected,observed-azure-security-unavailable,observed-base-only-fallback'
+            'observed-west-primary-ready,observed-west-failover,observed-west-failed-candidate,observed-west-missing-candidate,observed-west-unsuitable-candidate'
           )
           pids=()
           for index in "${!groups[@]}"; do

@@ -1,0 +1,85 @@
+{
+    "schema": 1,
+    "observedAt": "2026-12-12T16:37:09.882Z",
+    "runner": {
+        "ImageOS": "ubuntu26",
+        "ImageVersion": "20261129.15.1",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+        "GITHUB_RUN_ID": "48998529581",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": "59184b703b6b1d383fb4141236a7eab7b6708d04"
+    },
+    "interpretation": "current configuration only; authentication and availability are not proven",
+    "sources": {
+        "path": "/etc/apt/sources.list.d/ubuntu.sources",
+        "sha256": "4bf9b25f76b0cf5216152274a0040ac8dd2738031faf1e364ac50b810b790d34",
+        "observed": [
+            {
+                "paragraph": 3,
+                "types": "deb",
+                "uris": [
+                    "mirror+file:/etc/apt/apt-mirrors.txt"
+                ],
+                "suites": [
+                    "resolute",
+                    "resolute-updates",
+                    "resolute-backports"
+                ],
+                "components": [
+                    "main",
+                    "universe",
+                    "restricted",
+                    "multiverse"
+                ],
+                "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+                "enabled": "default"
+            },
+            {
+                "paragraph": 4,
+                "types": "deb",
+                "uris": [
+                    "mirror+file:/etc/apt/apt-mirrors.txt"
+                ],
+                "suites": [
+                    "resolute-security"
+                ],
+                "components": [
+                    "main",
+                    "universe",
+                    "restricted",
+                    "multiverse"
+                ],
+                "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+                "enabled": "default"
+            }
+        ],
+        "withheld": 0
+    },
+    "mirrors": {
+        "path": "/etc/apt/apt-mirrors.txt",
+        "sha256": "1d37d869d0c853abf8b235c1935fa2ad67b208485f11c4ac5e7b8a04acc51146",
+        "observed": [
+            {
+                "line": 1,
+                "uri": "http://us-west-2.ec2.archive.ubuntu.com/ubuntu/",
+                "priority": "1"
+            },
+            {
+                "line": 2,
+                "uri": "https://archive.ubuntu.com/ubuntu/",
+                "priority": "2"
+            },
+            {
+                "line": 3,
+                "uri": "https://security.ubuntu.com/ubuntu/",
+                "priority": "3"
+            }
+        ],
+        "withheld": 0
+    },
+    "keyring": {
+        "path": "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+        "sha256": "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
+    }
+}
