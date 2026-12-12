@@ -62,7 +62,7 @@ test("native smoke is never retried or masked by bounded evidence recovery", () 
     assert.equal(steps.at(-1).run, "node scripts/ci/dependabot-smoke-evidence.mjs verify");
 });
 
-test("one publication timeout recovers the same prepared log by confirmed artifact ID", () =>
+test("confirmed recovery selects the same prepared log by artifact ID", () =>
     fixture(({ directory, run, copy }) => {
         const log = path.join(directory, "dependabot-docker-selection.log");
         fs.writeFileSync(log, "real updater selection results\n");
@@ -107,3 +107,24 @@ test("missing logs, prior attempts, and altered downloaded bytes remain failures
         fs.writeFileSync(path.join(downloaded, "dependabot-docker-selection.log"), "wrong bytes\n");
         assert.equal(run("verify").status, 1);
     }));
+
+test("dispatch-only timeout controls execute every shipped production step unchanged", () => {
+    const fixture = YAML.parse(fs.readFileSync(
+        path.join(root, ".github/workflows/dependabot-evidence-recovery-fixture.yml"),
+        "utf8",
+    ));
+    assert.deepEqual(Object.keys(fixture.on), ["workflow_dispatch"]);
+    assert.deepEqual(fixture.permissions, workflow.permissions);
+    assert.equal(fixture.jobs.smoke["continue-on-error"], undefined);
+    const controlled = fixture.jobs.smoke.steps.filter(entry => !entry.name?.startsWith("Fixture: "));
+    for (const entry of controlled) {
+        if (entry.env) {
+            delete entry.env.NODE_OPTIONS;
+            delete entry.env.DEPENDABOT_FIXTURE_CREATE_TIMEOUT;
+            if (!Object.keys(entry.env).length) delete entry.env;
+        }
+    }
+    assert.deepEqual(controlled, steps);
+    assert.equal(fs.readFileSync(path.join(root, ".github/workflows/ci-dependabot-docker-selection.yml"), "utf8")
+        .includes("NODE_OPTIONS"), false, "Production must never enable the test preload");
+});
