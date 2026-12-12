@@ -85,6 +85,8 @@ test("missing, shifted, oversized or canned progress cannot report success", t =
         assert.equal(report.outcome, "unknown");
     }
     assert.equal(classify(t, undefined, phases, {}, "passed").report.outcome, "success");
+    const steps = Object.fromEntries(order.map(key => [key, { outcome: key === "suite" ? "skipped" : "success" }]));
+    assert.equal(classify(t, undefined, undefined, { STEP_OUTCOMES: JSON.stringify(steps) }).code, 1);
 });
 
 test("Playwright semantic failure and timeout have fixed results, never retry eligibility", t => {
@@ -130,6 +132,13 @@ test("production marker and reporter enforce ordered entry and actual test begin
     reporter.onTestBegin();
     reporter.onTestBegin();
     assert.deepEqual(JSON.parse(fs.readFileSync(progress)), phases.slice(0, 7));
+    const recovery = { location: { file: "/compose-onprem/onp-compose-recovery-d0c5e558.spec.ts" } };
+    reporter.onTestEnd(recovery, { status: "skipped" });
+    assert.deepEqual(reporter.onEnd({ status: "passed" }), { status: "failed" });
+    assert.equal(fs.existsSync(`${progress}.result`), false);
+    reporter.onTestEnd(recovery, { status: "passed" });
+    reporter.onEnd({ status: "passed" });
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${progress}.result`)), { status: "passed" });
     reporter.onEnd({ status: "failed" });
     assert.deepEqual(JSON.parse(fs.readFileSync(`${progress}.result`)), { status: "failed" });
 });
@@ -143,6 +152,16 @@ test("workflow owns the offline tests, finalizer and exact artifact, without fai
     assert.match(workflow,
         /path: \$\{\{ runner.temp \}\}\/onprem-compose-status\/report.json\n          if-no-files-found: error/);
     assert.doesNotMatch(workflow, /continue-on-error/);
+    const setup = workflow.split("id: browser_dependencies\n")[1].split("id: status\n")[0];
+    assert.doesNotMatch(setup, /--with-deps|install-deps|\bif:|\|\||always\(\)/);
+    assert.match(setup, /PLAYWRIGHT_BROWSERS_PATH: \$\{\{ runner.temp \}\}\/onprem-compose-chromium/);
+    assert.match(setup,
+        /set -euo pipefail\s+node scripts\/ci\/compose-browser.cjs\s+node --test scripts\/tests\/env-compose-ci-browser-e192bb04.test.cjs/);
+    assert.match(setup,
+        /id: suite\s+env:[\s\S]+COMPOSE_CHROMIUM_EXECUTABLE: \$\{\{ steps.browser_dependencies.outputs.chromium \}\}/);
+    assert.match(setup, /! -x "\$COMPOSE_CHROMIUM_EXECUTABLE"[\s\S]+exit 1\s+fi\s+scripts\/test-onprem-compose.sh/);
+    assert.match(fs.readFileSync(path.join(root, "client/playwright.compose-onprem.config.ts"), "utf8"),
+        /executablePath: process.env.COMPOSE_CHROMIUM_EXECUTABLE/);
     const shell = fs.readFileSync(path.join(root, "scripts/test-onprem-compose.sh"), "utf8");
     const markers = [...shell.matchAll(/^mark ([a-z-]+)$/gm)].map(match => match[1]);
     assert.deepEqual(markers, phases.filter(phase => phase !== "test-begin"));

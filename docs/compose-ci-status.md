@@ -4,9 +4,51 @@ The `On-premises Compose` workflow publishes `report.json` in the
 `compose-ci-status-<run_id>-<run_attempt>` artifact. Schema
 `outliner.compose-ci/v1` distinguishes required setup from the production
 Compose suite. This is diagnostic evidence, not an alternative job conclusion.
-The original commands, failure exits, browser/recovery assertions and zero
-Playwright retries remain in place. No Release, Beta or controller changes are
-included.
+The production Compose script, browser/recovery assertions and zero Playwright
+retries remain in place. No Release, Beta or controller changes are included.
+
+## Locked browser setup (#6136)
+
+After both `npm ci` steps, `scripts/ci/compose-browser.cjs` uses the client
+lockfile's Playwright CLI to install Chromium with `--no-shell` in the job's
+private browser directory. This operation uses Playwright's browser download,
+not the runner's APT package sources. It neither edits the host sources nor
+refreshes indexes, retries a failed refresh, bypasses signature checks or
+assumes every runner already has compatible libraries. No Microsoft package
+is selected for this operation.
+
+The entry checks SDK versions against the lockfile, the executable's canonical
+path against the locked Chromium revision, and the running browser version
+against the SDK descriptor. It launches the full executable headlessly and
+reads a real page. Only then does it publish the executable path to the suite.
+A missing binary, incompatible host or failed probe stops setup. The suite
+requires this output, passes the exact same path to Playwright, and logs the
+real browser process launch via `pw:browser`. The readiness page never counts
+as the recovery test. The reporter requires a passed recovery case in addition
+to the ordered markers and Playwright's final status; a skipped suite following
+successful setup fails finalization.
+
+On Linux with Node 22, OpenSSL, APT and the installed client dependencies,
+run the same setup and native controls in a fresh directory:
+
+```sh
+set -eu
+export PLAYWRIGHT_BROWSERS_PATH="$(mktemp -d)"
+export GITHUB_OUTPUT="$(mktemp)"
+node scripts/ci/compose-browser.cjs
+node --test scripts/tests/env-compose-ci-browser-e192bb04.test.cjs
+```
+
+The controls route a real `apt-get update` to a loopback HTTPS fixture using
+only temporary APT configuration, state and TLS trust. They require the exact
+Microsoft Ubuntu 26.04 InRelease request, HTTP 403 and exit 100, then execute
+the same browser entry with that refusal still active and the locked browser
+available. No additional APT request is permitted. Two partial installation
+controls leave only cache markers and either no Chrome executable or one that
+exits 42. Both must produce setup failures without a browser handoff. These
+controls run in `browser_dependencies` before the ordinary hosted suite. For
+acceptance, retain that suite's actual launch and recovery result alongside its
+native run, attempt, job, tested merge SHA and distinct PR head SHA.
 
 ## Evidence and interpretation
 
@@ -80,8 +122,8 @@ configuration failures and unknown hosts. That oracle and controller-side
 metadata/artifact verification are **not wired here**. Only after affirmative
 verification may a controller permit at most one retry of the fixed failed
 setup command; it must never re-execute the suite after an assertion failure.
-Persistent inability must retain a failed report/job. This diagnostic change
-does not implement or replace the runtime/fallback work tracked in #6136.
+Persistent inability must retain a failed report/job. The locked browser path
+above does not require an APT retry or a change to that contract.
 
 ## Incident and verification limits
 

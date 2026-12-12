@@ -1,0 +1,30 @@
+id: ENV-e192bb04
+slug: env
+title: Verify the locked Chromium executable before production Compose recovery
+title-ja: 本番 Compose の復旧試験前にロックされた Chromium 実行ファイルを検証する
+type: dev
+area: ci
+status: implemented
+summary:
+  en: Run the real Compose recovery test with a verified Chromium build without refreshing unrelated host APT indexes.
+  ja: ホストの無関係な APT インデックスを更新せず、検証した Chromium で本番 Compose の復旧試験を実行する。
+changes:
+  - file: scripts/ci/compose-browser.cjs
+    description:
+      en: Install the client SDK's Chromium and verify the locked revision, executable, browser version and real page readiness.
+  - file: .github/workflows/ci-onprem.yml
+    description:
+      en: Require the real browser setup and native refusal controls before the production suite.
+  - file: client/playwright.compose-onprem.config.ts
+    description:
+      en: Launch the same verified executable for recovery.
+  - file: scripts/ci/compose-reporter.cjs
+    description:
+      en: Refuse success without a passed recovery test.
+  - file: docs/compose-ci-status.md
+    description:
+      en: Document the preparation boundary, controlled HTTPS 403 and required hosted evidence.
+tests:
+  - scripts/tests/env-compose-ci-browser-e192bb04.test.cjs
+  - scripts/tests/env-compose-ci-status-7e41c9a2.test.cjs
+  - client/e2e/compose-onprem/onp-compose-recovery-d0c5e558.spec.ts
