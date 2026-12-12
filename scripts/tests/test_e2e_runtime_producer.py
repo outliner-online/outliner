@@ -28,7 +28,7 @@ class Producer(unittest.TestCase):
         self.assertIn("github.repository == 'outliner-online/outliner'", job['if'])
         steps = job['steps']
         promotion = producer['jobs']['promote-verified-runtime']
-        self.assertEqual(promotion['needs'], ['build-candidate', 'native-admission'])
+        self.assertEqual(promotion['needs'], ['build-candidate', 'native-admission', 'native-negative-admission'])
         self.assertEqual(promotion['permissions'], {'contents': 'read', 'packages': 'write'})
         promote = promotion['steps'][-1]
         self.assertIn('e2e-runtime-registry.py promote', promote['run'])
@@ -66,6 +66,26 @@ class Producer(unittest.TestCase):
         probe_source = (ROOT / 'scripts/ci/probe-e2e-runtime.cjs').read_text()
         self.assertIn('["chromium", "firefox"]', probe_source)
         self.assertIn('await sdk[name].launch', probe_source)
+
+    def test_negative_native_control_is_required_read_only_and_uses_the_exact_candidate(self):
+        producer = workflow('e2e-runtime.yml')
+        control = producer['jobs']['native-negative-admission']
+        self.assertEqual(control['needs'], ['build-candidate', 'native-admission'])
+        self.assertEqual(control['permissions'], {'contents': 'read', 'packages': 'read'})
+        self.assertEqual(control['container']['image'], producer['jobs']['native-admission']['container']['image'])
+        self.assertEqual(control['timeout-minutes'], 45)
+        commands = '\n'.join(step.get('run', '') for step in control['steps'])
+        self.assertIn('verify-runtime-negative-admission.py --digest "$CANDIDATE_DIGEST"', commands)
+        self.assertNotRegex(commands, 'apt-get|install-deps|--with-deps|npm run github:test:e2e')
+        self.assertFalse(any(step.get('continue-on-error') for step in control['steps']))
+        downloads = [step['with']['name'] for step in control['steps']
+                     if step.get('uses') == 'actions/download-artifact@v8']
+        self.assertEqual(len(downloads), 3)
+        self.assertTrue(all('${{ github.run_id }}-${{ github.run_attempt }}' in name for name in downloads))
+        upload = control['steps'][-1]
+        self.assertEqual(upload['if'], 'always()')
+        self.assertEqual(upload['with']['path'], 'job_logs/runtime-negative-control/')
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
 
     def test_both_normal_entrypoints_resolve_once_and_never_build_or_use_pointer(self):
         parent = workflow('ci.yml')['jobs']['e2e-test']

@@ -1,5 +1,7 @@
 """Run container path initialization and native missing-tool startup diagnostics."""
 from datetime import datetime, timezone
+import copy
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,9 @@ import unittest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('negative_admission', ROOT / 'scripts/ci/verify-runtime-negative-admission.py')
+negative = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(negative)
 
 
 class RuntimePaths(unittest.TestCase):
@@ -45,6 +50,23 @@ class RuntimePaths(unittest.TestCase):
                 self.assertEqual(Path(value).parent, root / 'job_logs')
             self.assertEqual(json.loads((root / 'job_logs/execution-context.json').read_text())['ciShard'], 'basic')
 
+    def test_control_path_removes_only_pm2_without_changing_original_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / 'tools'
+            tools.mkdir()
+            (tools / 'pm2').symlink_to(shutil.which('python3'))
+            (tools / 'python3').symlink_to(shutil.which('python3'))
+            original = str(tools) + os.pathsep + os.environ['PATH']
+            links = root / 'links'
+            links.mkdir()
+            controlled = negative.without_pm2(original, links)
+            self.assertIsNone(shutil.which('pm2', path=controlled))
+            self.assertEqual(shutil.which('pm2', path=original), str(tools / 'pm2'))
+            for name in ['python3', 'bash', 'node']:
+                self.assertEqual(Path(shutil.which(name, path=controlled)).resolve(),
+                                 Path(shutil.which(name, path=original)).resolve())
+
     def test_missing_pm2_is_identified_without_service_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -70,6 +92,21 @@ class RuntimePaths(unittest.TestCase):
             checked = subprocess.run([shutil.which('python3'), 'scripts/ci/verify-startup-evidence.py'],
                 cwd=root, env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            absent = [root / ('job_logs/' + name) for name in
+                      ['basic-startup-completed.json', 'native-runtime-tests.json', 'admission.json']]
+            negative.require_failed_startup(evidence, env, *absent)
+            for field, value in [('prerequisite', 'node'), ('phase', 'readiness'), ('exit_code', 2),
+                                 ('attempt', 1), ('attempt_intervals', []), ('cleanup_finished_seconds', -1),
+                                 ('remaining_processes', [dict(pid=1, ppid=0, state='S')])]:
+                changed = copy.deepcopy(evidence)
+                changed[field] = value
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    negative.require_failed_startup(changed, env, *absent)
+            for path in absent:
+                path.write_text('{}')
+                with self.subTest(path=path.name), self.assertRaises(ValueError):
+                    negative.require_failed_startup(evidence, env, *absent)
+                path.unlink()
             evidence['prerequisite'] = 'untrusted service output'
             for path in ['basic-startup-status.json', 'setup-services-basic.log']:
                 (root / 'job_logs' / path).write_text(json.dumps(evidence))

@@ -28,6 +28,7 @@ def serve(directory):
 
         def do_GET(self):
             if self.path.startswith('/token?'):
+                self.server.scopes.append(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)['scope'][0])
                 if self.headers.get('Authorization') != 'Basic YWN0b3I6dG9rZW4=':
                     return self.reply(401, b'{}')
                 return self.reply(200, b'{"token":"local-registry-token"}')
@@ -36,6 +37,7 @@ def serve(directory):
             if self.server.fault:
                 return self.reply(*self.server.fault)
             reference = urllib.parse.urlsplit(self.path).path.rsplit('/', 1)[-1]
+            self.server.reads.append(reference)
             file = directory / reference
             if not file.exists():
                 return self.reply(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
@@ -55,6 +57,8 @@ def serve(directory):
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.puts = []
+    server.scopes = []
+    server.reads = []
     server.fault = None
     server.bad_digest = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
