@@ -535,17 +535,23 @@ NODE
     echo "AZURE_SECURITY_SOURCE_FAILURE_VERIFIED exit=$status"
     ;;
   observed-azure-unsafe-rejected)
-    write_observed_layout resolute-security azure.archive.ubuntu.com
-    echo 'Check-Valid-Until: no' >> /etc/apt/sources.list.d/ubuntu.sources
-    status=0
-    E2E_BROWSER=chromium bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/azure-unsafe.log || status=$?
-    test "$status" = 64
-    grep -q 'APT-MIRROR unsafe source; refusing acquisition' /tmp/azure-unsafe.log
-    if grep -Eq 'APT-MIRROR stage=|Direct-runner stage: (apt-update|playwright-install-deps|ready)|"status":"launched"' /tmp/azure-unsafe.log; then
-      echo 'Azure unsafe source entered forbidden acquisition or readiness' >&2
-      exit 1
-    fi
-    echo AZURE_UNSAFE_SOURCE_REJECTED
+    rejected=0
+    # These spellings are valid native Deb822 fields, including folded values.
+    for field in 'Check-Valid-Until: no' 'trusted: yes' 'tRuStEd:yes' $'Trusted:\n yes' \
+      'check-valid-until:no' $'check-valid-until:\n no' 'allow-insecure:yes' 'Valid-Until-Min:0'; do
+      write_observed_layout resolute-security azure.archive.ubuntu.com
+      printf '%s\n' "$field" >> /etc/apt/sources.list.d/ubuntu.sources
+      status=0
+      E2E_BROWSER=chromium bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/azure-unsafe.log || status=$?
+      test "$status" = 64
+      grep -q 'APT-MIRROR unsafe source; refusing acquisition' /tmp/azure-unsafe.log
+      if grep -Eq 'APT-MIRROR stage=|Direct-runner stage: (apt-update|playwright-install-deps|ready)|"status":"launched"|APT mirror profile unsupported/target absent; using existing setup.' /tmp/azure-unsafe.log; then
+        echo 'Azure unsafe source entered forbidden acquisition or readiness' >&2
+        exit 1
+      fi
+      rejected=$((rejected + 1))
+    done
+    echo "AZURE_UNSAFE_SOURCE_REJECTED cases=$rejected"
     ;;
   observed-layout-failover)
     # Warm only the unrelated prerequisites and locked browser. The control

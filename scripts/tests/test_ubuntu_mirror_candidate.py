@@ -100,8 +100,28 @@ class Plan(unittest.TestCase):
     def test_security_pocket_required(self):
         with self.assertRaises(ValueError):self.plan(sources=SOURCES.split('\n\n')[0])
     def test_trust_and_expiry_not_relaxed(self):
-        for line in ('Trusted: yes','Check-Valid-Until: no','Check-Date: no','Allow-Insecure: yes'):
-            with self.assertRaises(ValueError):self.plan(sources=SOURCES+'\n'+line+'\n')
+        for line, reason in (
+                ('Trusted: yes', 'weakened-source-trust'),
+                ('trusted: yes', 'weakened-source-trust'),
+                ('tRuStEd:yes', 'weakened-source-trust'),
+                ('Trusted:\n yes', 'weakened-source-trust'),
+                ('Trusted: on', 'weakened-source-trust'),
+                ('Check-Valid-Until: no', 'weakened-source-validity'),
+                ('check-valid-until:no', 'weakened-source-validity'),
+                ('check-valid-until:\n no', 'weakened-source-validity'),
+                ('Check-Date: no', 'weakened-source-validity'),
+                ('check-date:no', 'weakened-source-validity'),
+                ('Allow-Insecure: yes', 'unsupported-source-security-override'),
+                ('allow-insecure:yes', 'unsupported-source-security-override'),
+                ('valid-until-min:0', 'unsupported-source-security-override')):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, '^'+reason+'$'):
+                # Keep the override in a valid source paragraph, not a new one.
+                self.plan(sources=SOURCES.rstrip()+'\n'+line+'\n')
+    def test_explicit_safe_security_values_keep_existing_layout(self):
+        for line in ('Trusted: no','Trusted: false','Trusted: 0',
+                     'Check-Valid-Until: yes','Check-Date: true'):
+            with self.subTest(line=line):
+                self.plan(sources=SOURCES.rstrip()+'\n'+line+'\n')
     def test_later_unsafe_override_is_not_masked_by_earlier_unsupported_layout(self):
         sources=SOURCES.replace('resolute resolute-updates resolute-backports','resolute-proposed')
         sources += '\nAllow-Insecure: yes\n'

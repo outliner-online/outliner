@@ -266,11 +266,11 @@ scenarioTest("observed-azure-security-unavailable")(
     660000,
 );
 scenarioTest("observed-azure-unsafe-rejected")(
-    "Azure source validity overrides are rejected before acquisition",
+    "Azure unsafe field spellings are rejected before acquisition",
     () => {
         const { result, log } = run("observed-azure-unsafe-rejected", 650000);
         expect(result.status).toBe(0);
-        expect(log).toContain("AZURE_UNSAFE_SOURCE_REJECTED");
+        expect(log).toContain("AZURE_UNSAFE_SOURCE_REJECTED cases=8");
         expect(log).not.toContain("APT-MIRROR stage=");
         expect(log).not.toContain("Direct-runner stage: ready");
     },
