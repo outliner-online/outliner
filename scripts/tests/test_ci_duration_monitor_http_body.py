@@ -38,12 +38,14 @@ class IncompleteBodyTest(unittest.TestCase):
         self.drops_remaining = 1
         self.drop_page = 1
         self.drop_status = None
+        self.drop_page_size = None
         self.truncated = 0
         self.empty_body = False
         self.received = []
         self.received_paths = []
         self.on_drop = lambda: None
         self.transform_response = lambda route, page, data: data
+        self.transform_response_for_path = lambda path, data: data
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -66,9 +68,11 @@ class IncompleteBodyTest(unittest.TestCase):
                 fixture.received_paths.append((self.command, path))
                 # The isolated API commits POSTs before a response can be lost.
                 result = fixture.github.request(self.command, path, json.loads(body) if body else None)
-                encoded = json.dumps(fixture.transform_response(route, page, result.data)).encode()
+                data = fixture.transform_response(route, page, result.data)
+                encoded = json.dumps(fixture.transform_response_for_path(path, data)).encode()
                 drop = (self.command == fixture.drop_method and route == fixture.drop_route
-                        and page == fixture.drop_page and fixture.drops_remaining != 0)
+                        and page == fixture.drop_page and fixture.drops_remaining != 0
+                        and (fixture.drop_page_size is None or str(fixture.drop_page_size) == parse_qs(urlsplit(path).query).get("per_page", ["100"])[0]))
                 if drop:
                     if fixture.drops_remaining > 0:
                         fixture.drops_remaining -= 1
@@ -292,9 +296,9 @@ class IncompleteBodyTest(unittest.TestCase):
         code, delays = self.run_cli()
         self.assertEqual(code, 1)
         self.assertEqual(self.received.count(('GET', 'actions/runs/10/attempts/1/jobs')), 1)
-        self.assertEqual(self.received.count(('GET', self.drop_route)), 3)
-        self.assertEqual(self.truncated, 3)
-        self.assertEqual([args.args for args in delays], [(1,), (2,)])
+        self.assertEqual(self.received.count(('GET', self.drop_route)), 6)
+        self.assertEqual(self.truncated, 6)
+        self.assertEqual([args.args for args in delays], [(1,), (2,), (1,), (2,)])
         self.assertEqual(self.github.mutations, [])
         self.assertNotIn(('GET', 'issues'), self.received)
         self.assertFalse((self.root / 'output/report.json').exists())
@@ -315,11 +319,13 @@ class IncompleteBodyTest(unittest.TestCase):
         self.drops_remaining = -1
         code, delays = self.run_cli()
         self.assertEqual(code, 1)
-        self.assertEqual([args.args for args in delays], [(1,), (2,)])
+        self.assertEqual([args.args for args in delays], [(1,), (2,), (1,), (2,)])
         paths = [path for method, path in self.received_paths if method == 'GET']
         self.assertEqual(paths.count('actions/runs/10/attempts/1/jobs?per_page=100&page=1'), 1)
         self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=1'), 1)
         self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=100&page=2'), 3)
+        self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=25&page=1'), 1)
+        self.assertEqual(paths.count('actions/runs/11/attempts/1/jobs?per_page=25&page=2'), 3)
         self.assertEqual(self.github.mutations, [])
         self.assertNotIn(('GET', 'issues'), self.received)
         self.assertFalse((self.root / 'output/report.json').exists())

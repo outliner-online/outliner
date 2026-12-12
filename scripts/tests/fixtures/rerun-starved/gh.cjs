@@ -28,7 +28,9 @@ const plan = JSON.parse(fs.readFileSync(path.join(directory, "responses.json"), 
 const index = previous.filter(call => call.method === method).length;
 const response = (method === "GET" ? plan.reads : plan.writes)[index];
 if (!response) throw new Error(`Unexpected ${method} request ${index + 1} to ${endpoint}`);
-if (include) process.stdout.write(`HTTP/2.0 ${response.status}\r\nContent-Type: application/json\r\n\r\n`);
-process.stdout.write(typeof response.body === "string" ? response.body : JSON.stringify(response.body ?? {}));
-if (response.status >= 400) process.stderr.write(`gh: fixture API error (HTTP ${response.status})\n`);
-process.exitCode = response.status >= 400 ? 1 : 0;
+setTimeout(() => {
+    if (include) process.stdout.write(`HTTP/2.0 ${response.status}\r\nContent-Type: application/json\r\n\r\n`);
+    process.stdout.write(typeof response.body === "string" ? response.body : JSON.stringify(response.body ?? {}));
+    if (response.status >= 400) process.stderr.write(`gh: fixture API error (HTTP ${response.status})\n`);
+    process.exitCode = response.status >= 400 ? 1 : 0;
+}, response.delayMs ?? 0);

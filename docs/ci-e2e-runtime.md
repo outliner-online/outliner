@@ -85,7 +85,8 @@ network dependencies. This change separates Ubuntu package acquisition only.
 18:17 UTC / 03:17 JST, once daily subject to GitHub scheduling delay. There are
 no PR, push or dispatch triggers. A dedicated concurrency group serializes
 writers without cancellation. Main repository/ref/event guards are checked
-again by promotion code. Only this job grants packages write; app jobs remain
+again by promotion code, including the exact workflow and run attempt. Only the
+build and promotion jobs grant package write; native admission and app jobs remain
 package read. No settings or new secrets are needed.
 
 The small context contains only `Dockerfile.e2e-runtime`, the existing bounded
@@ -102,8 +103,28 @@ version-pinned verification SDK mounted outside the image. The OS verifier,
 Java 21, actual Chromium and Firefox launches, revision/version checks and DOM
 rendering must all pass and produce a fresh run/source/digest-bound proof.
 
-The final success-only step checks that proof, fetches the immutable image and
-config by digest, and validates platform and producer labels. It atomically PUTs
+After those offline checks, two native admission jobs use the candidate's exact
+digest as their job container. They run the ordinary `setup-e2e-deps` action,
+checkout server build, bounded service startup and readiness gate, then the full
+`basic` and `firefox-selection-basic` shard commands. There is no reduced test
+configuration or per-PR image build. A candidate-only resolver verifies the
+immutable manifest/config and trusted scheduled producer identity before setup;
+ordinary consumers cannot use that admission route.
+
+`record-runtime-admission.py` requires the actual checkout SHA, fresh successful
+startup state and completion nonce, the exact browser runtime receipt, and the
+complete passing Playwright report for the expected shard after startup. It emits
+only fixed native outcomes, counts and report hash, bound to both producer and
+consumer repository/workflow/source/ref/run/attempt identities. Failed startup
+retains only the existing sanitized diagnostic snapshot and cannot receive test
+credit. Browser-only success cannot create an admission receipt.
+
+The final success-only job requires both native jobs and their exact-attempt
+artifacts. Its writer independently rejects missing receipts, partial receipts,
+wrong or duplicate shards, unsuccessful readiness, absent execution, and any
+stale or mismatched identity before any pointer write. It checks the original
+browser proof, fetches the immutable image and config by digest, and validates
+platform and producer labels. It atomically PUTs
 an OCI index at `ghcr.io/outliner-online/outliner:e2e-runtime-good-v1` containing
 one linux/amd64 image descriptor and verified-two-engine annotations. Reserved
 labels bind the contract, exact main source SHA, run ID, Playwright version,
@@ -111,7 +132,7 @@ repository source URL, `refs/heads/main` and the exact trusted workflow identity
 The tag and its referenced image are registry records, not expiring Actions
 artifacts. Candidate tags retain earlier successful digests as well.
 
-Any build/acquisition/upload/OS/probe failure or cancellation before this PUT
+Any build/acquisition/upload/OS/browser/native-startup/test failure or cancellation before this PUT
 leaves the old good pointer untouched. An unsuccessful day therefore does not
 force app CI to rebuild or use Ubuntu archives. Once the registry accepts the
 final atomic PUT, the new verified pointer is committed; cancellation or a lost
@@ -369,4 +390,4 @@ checks required executables before effects and retains a fixed prerequisite toke
 through the bounded supervisor. Raw commands, process names and service output
 remain excluded from startup artifacts. This correction establishes diagnostic and
 path behavior; admission of future images still requires separate native service
-and two-browser verification.
+and two-browser verification described in the daily admission gate above.

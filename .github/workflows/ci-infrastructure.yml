@@ -37,6 +37,13 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Retain current public runner source provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test scripts/tests/test-runner-public-apt-evidence.cjs
+          mkdir -p job_logs
+          node scripts/ci/runner-public-apt-evidence.cjs | tee job_logs/runner-public-apt-evidence.json
       - name: Install ENV test dependencies
         run: npm ci --prefix scripts/tests --include=dev --no-audit --no-fund
       - name: Verify mirror-only control and owned-child cleanup
@@ -72,8 +79,8 @@ jobs:
           mkdir -p job_logs
           node -e 'const e=require("./job_logs/direct-runner-fixture-build.json"); if(e.outcome!=="success"||e.exitCode!==0) process.exit(1)'
           groups=(
-            'success,observed-lookalike-rejected,observed-total-failure-no-legacy,observed-partial-fallback,microsoft-only-no-ubuntu,unavailable,missing,nonroot-playwright-slow'
-            'observed-layout-failover,observed-unsafe-rejected,microsoft-unrelated-403,install-failure,slow,nonroot-success'
+            'success,observed-lookalike-rejected,observed-total-failure-no-legacy,observed-partial-fallback,microsoft-only-no-ubuntu,unavailable,missing,missing-unusable-browser,nonroot-playwright-slow'
+            'observed-layout-failover,observed-unsafe-rejected,microsoft-unrelated-403,install-failure,slow,prepared-inputs-missing,prepared-inputs-mismatched,nonroot-success'
           )
           pids=()
           for index in "${!groups[@]}"; do
@@ -93,7 +100,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: direct-runner-os-regression-${{ github.run_id }}-${{ github.run_attempt }}
-          path: job_logs/direct-runner-os-regression*.log
+          path: |
+            job_logs/direct-runner-os-regression*.log
+            job_logs/runner-public-apt-evidence.json
           retention-days: 2
 
   direct-runner-os-provisioning-failure:
@@ -459,7 +468,9 @@ jobs:
       - run: npm ci --prefix scripts/tests --ignore-scripts --no-audit --no-fund
       - name: Verify runner recovery evidence
         working-directory: scripts/tests
-        run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts env-ci-infrastructure-selection-d8ac2714.spec.ts
+        run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts env-rerun-small-pages-2d9f4b17.spec.ts env-ci-infrastructure-selection-d8ac2714.spec.ts
+      - name: Verify immutable Docker control source
+        run: node --test scripts/tests/server-debug-source-revision.test.cjs
 
   dependabot-docker-selection:
     name: Dependabot Docker Selection

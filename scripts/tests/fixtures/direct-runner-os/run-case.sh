@@ -17,7 +17,60 @@ if proxy:
         'Acquire::http::Proxy::127.0.0.1 "DIRECT";\n')
 PY
 
+prepare_runtime() {
+  local browser=$1 unusable=${2:-0}
+  export PLAYWRIGHT_BROWSERS_PATH=/prepared/browsers
+  if ! node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs verify; then
+    echo 'FIXTURE_PROVISIONING_FAILURE prepared inputs missing or invalid' >&2
+    exit 80
+  fi
+  # Prove the old live warm-up resource is unavailable, then forbid acquisition
+  # while installing only the package bytes authenticated during provisioning.
+  if curl --silent --show-error --proxy http://127.0.0.1:9 --connect-timeout 1 --max-time 2 \
+    https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease >/dev/null 2>&1; then
+    echo 'fixture failed to make the live warm-up resource unavailable' >&2
+    exit 80
+  fi
+  echo PREPARED_PUBLIC_WARMUP_UNAVAILABLE
+  cp -a /prepared/lists/. /var/lib/apt/lists/
+  cp /prepared/debs/*.deb /var/cache/apt/archives/
+  mapfile -t prepared_packages < /prepared/packages.txt
+  if [ "${#prepared_packages[@]}" -eq 0 ]; then
+    echo 'FIXTURE_PROVISIONING_FAILURE empty prepared package contract' >&2
+    exit 80
+  fi
+  if ! DEBIAN_FRONTEND=noninteractive timeout --signal=TERM --kill-after=5 120 \
+    apt-get -y --no-download --no-install-recommends \
+      -o Acquire::http::Proxy=http://127.0.0.1:9 \
+      -o Acquire::https::Proxy=http://127.0.0.1:9 install "${prepared_packages[@]}"; then
+    echo 'FIXTURE_PROVISIONING_FAILURE offline prerequisite transaction' >&2
+    exit 80
+  fi
+  if [ "$unusable" = 1 ]; then
+    node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs break "$browser"
+  fi
+  if ! node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs probe "$browser"; then
+    echo 'FIXTURE_PROVISIONING_FAILURE prepared browser launch' >&2
+    exit 80
+  fi
+}
+
 warm_observed_control() {
+  prepare_runtime firefox
+  dpkg --remove --force-depends lsof
+  if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+    echo 'FIXTURE_PROVISIONING_FAILURE probe package remains installed' >&2
+    exit 80
+  fi
+  rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb /prepared/debs/lsof_*.deb
+  if find /var/cache/apt/archives /prepared/debs -name 'lsof_*.deb' -print -quit | grep -q .; then
+    echo 'FIXTURE_PROVISIONING_FAILURE cached probe bytes remain' >&2
+    exit 80
+  fi
+  echo OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT
+}
+
+warm_microsoft_control() {
   # The warm-up is fixture provisioning, not the behavior under test. Use the
   # authenticated Ubuntu endpoints here so a transient/plain-HTTP egress
   # restriction cannot consume the scenario's production acquisition budget.
@@ -283,7 +336,7 @@ EOF
     echo "UNRELATED_INSTALL_FAILURE_VERIFIED exit=$status"
     ;;
   microsoft-unrelated-403)
-    warm_observed_control
+    warm_microsoft_control
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
     start_microsoft_refusal 3
@@ -422,8 +475,14 @@ NODE
     grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/total-failure-setup.log
     grep -q 'APT-MIRROR runner-setup archive-unavailable stage=retry-update' /tmp/total-failure-setup.log
     assert_no_outage_phase /tmp/total-failure-setup.log
-    ! grep -q 'OBSERVED_FAILOVER_FIREFOX_EXECUTED' /tmp/total-failure-setup.log
-    ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
+    if grep -Eq 'Direct-runner stage: (playwright-install-deps|ready)|OBSERVED_FAILOVER_FIREFOX_EXECUTED|APT mirror profile unsupported/target absent; using existing setup.' /tmp/total-failure-setup.log; then
+      echo 'total-failure control reached a forbidden installation, legacy, browser, or ready outcome' >&2
+      exit 1
+    fi
+    if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then
+      echo 'total-failure control installed its missing probe package' >&2
+      exit 1
+    fi
     grep -q OBSERVED_FIRST_MIRROR_PACKAGE_STALL /tmp/first-mirror.log
     grep -q OBSERVED_ALTERNATIVE_BLOCKED /tmp/first-mirror.log
     echo "OBSERVED_TOTAL_FAILURE_VERIFIED exit=$status"
@@ -531,12 +590,25 @@ PY
     echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $source_url resolute main" > /etc/apt/sources.list
     E2E_OS_BUDGET_SECONDS=15 bash /fixture/scripts/setup-direct-runner-os.sh
     ;;
-  missing)
+  prepared-inputs-missing|prepared-inputs-mismatched)
+    if [ "$1" = prepared-inputs-missing ]; then
+      rm /prepared/manifest.json
+    else
+      printf 'corrupted prepared input\n' >> /prepared/debs/$(basename "$(find /prepared/debs -name '*.deb' -print -quit)")
+    fi
+    warm_observed_control
+    echo 'fixture incorrectly accepted unusable prepared evidence' >&2
+    exit 1
+    ;;
+  missing|missing-unusable-browser)
     # Keep the real acquisition and setup path, but remove lsof immediately
     # after each APT package transaction to model an incomplete installation.
-    bash /fixture/scripts/setup-direct-runner-os.sh
+    unusable=0
+    if [ "$1" = missing-unusable-browser ]; then unusable=1; fi
+    prepare_runtime chromium "$unusable"
     dpkg --remove --force-depends lsof
-    test -d /root/.cache/ms-playwright
+    test -d "$PLAYWRIGHT_BROWSERS_PATH"
+    rm -f /var/cache/apt/archives/lsof_*.deb /prepared/debs/lsof_*.deb
     cat > /etc/apt/apt.conf.d/99fixture-missing-package <<'EOF'
 DPkg::Post-Invoke { "dpkg --remove --force-depends lsof >/dev/null 2>&1 || true"; };
 EOF
