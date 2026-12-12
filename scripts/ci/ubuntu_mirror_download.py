@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict-runner only: confirmed EC2 priority1 download failover, not dpkg retry.
+"""Strict-runner only: confirmed observed priority1 download failover, not dpkg retry.
 No host source/config mutation. Unsupported profiles return78 for legacy setup.
 """
 import argparse
@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.request
 from urllib.parse import urlsplit
-from ubuntu_mirror_candidate import COMPONENTS, fallback_plan, source_fields
+from ubuntu_mirror_candidate import COMPONENTS, FIRST, OBSERVED_FIRSTS, fallback_plan, parse_mirrors, source_fields, reject_unsafe_source_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 FIRST_SECONDS = 150
@@ -139,6 +139,8 @@ def source_shape_summary(sources):
 
 def profile(etc):
     sources = read_public(etc / 'sources.list.d/ubuntu.sources', 16384)
+    # Unsafe source options must win over every unsupported-profile exit.
+    reject_unsafe_source_metadata(sources)
     mirrors = read_public(etc / 'apt-mirrors.txt', 4096)
     print('APT-MIRROR source-shape=' + json.dumps(source_shape_summary(sources), sort_keys=True), flush=True)
     # A diagnostic only: never log raw URI credentials, config or exception text.
@@ -159,7 +161,8 @@ def profile(etc):
             if value.username or value.password or value.query or value.fragment:
                 raise ValueError('nonpublic-source')
     nonce = 'a' * 32  # Validation placeholder only; real temporary path below is separate.
-    plan = fallback_plan(sources, mirrors, 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu/pool/probe',
+    first = parse_mirrors(mirrors)[0]
+    plan = fallback_plan(sources, mirrors, first + 'pool/probe',
                          100, 595000, nonce, 'transport-error')
     return sources, mirrors, plan
 
@@ -295,7 +298,13 @@ def microsoft_catalog_packages(directory, architectures):
         str(downloaded['Release.gpg']), str(downloaded['Release'])],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     release = downloaded['Release'].read_text()
-    validate_release_current(release)
+    try:
+        validate_release_current(release)
+    except ValueError as error:
+        if str(error) == 'microsoft-catalog-not-current':
+            print('APT-MIRROR proof=microsoft-source-independence phase=catalog-freshness '
+                  'result=rejected reason=not-current', flush=True)
+        raise
     expected = {}
     for digest, size, name in re.findall(r'(?m)^ ([0-9a-f]{64})\s+(\d+)\s+(\S+)$', release):
         if name in indexes:
@@ -487,6 +496,37 @@ def required(browser):
     return sorted(packages)
 
 
+def legacy_archive_preflight(browser, deadline_ms):
+    """Fail when required acquisition has no configured, acquired Ubuntu index."""
+    remaining = deadline_ms - (time.monotonic_ns() // 1000000)
+    if os.geteuid() != 0 or not (0 < remaining <= 595000):
+        print('APT-MIRROR legacy-preflight=unknown reason=guard', flush=True)
+        return 64
+    installed = installed_package_providers()
+    missing = [package for package in required(browser) if package not in installed]
+    if not missing:
+        print('APT-MIRROR legacy-preflight=not-required installed=all', flush=True)
+        return 0
+    for package in missing:
+        print('Required OS package is not installed: ' + package, flush=True)
+    # The caller has completed strict authenticated apt-get update. IndexTargets
+    # describes enabled acquired indices, unlike source text or stale list files.
+    output = subprocess.check_output([
+        'apt-get', 'indextargets', '--format', '$(ORIGIN)|$(IDENTIFIER)',
+    ], env={**os.environ, 'LC_ALL': 'C'}, text=True,
+       timeout=max(1, min(30, remaining / 1000)))
+    if len(output) > 262144:
+        print('APT-MIRROR legacy-preflight=unknown reason=index-evidence-bound', flush=True)
+        return 64
+    rows = [line.split('|') for line in output.splitlines()]
+    if any(row == ['Ubuntu', 'Packages'] for row in rows):
+        print('APT-MIRROR legacy-preflight=usable-ubuntu-index', flush=True)
+        return 0
+    print('APT-MIRROR runner-setup archive-unavailable stage=legacy-ubuntu-index-preflight '
+          'evidence=required-packages-missing-and-no-acquired-ubuntu-package-index', flush=True)
+    return 79
+
+
 def apt_options():
     return ['-o', 'APT::Update::Error-Mode=any', '-o', 'Acquire::Retries=1',
             '-o', 'Acquire::http::Timeout=15', '-o', 'Acquire::https::Timeout=15',
@@ -525,11 +565,14 @@ def transaction(options, packages):
     return [line for line in output.splitlines() if line.startswith(('Inst ', 'Conf ', 'Remv '))]
 
 
-def retry_evidence(code, text):
+def retry_evidence(code, text, first_uri=FIRST):
     """Attempt-local evidence for a narrowly scoped budget policy.
     Get proves a package transfer began, NOT the current outstanding origin.
     Call only after signed update and resolver success and owned-child cleanup.
     """
+    if first_uri not in OBSERVED_FIRSTS:
+        return False, 'unrecognized-first-source'
+    first_host = urlsplit(first_uri).hostname
     if code not in (100, 124):
         return False, 'unsupported-native-exit'
     if re.search(r'(?i)(NO_PUBKEY|not signed|invalid signature|signatures could not be verified|hash sum mismatch|unexpected size|malformed entry|unmet dependencies|release file.*expired|not valid yet|does not have a release file)', text):
@@ -539,7 +582,7 @@ def retry_evidence(code, text):
     failures = re.findall(r'Failed to fetch (\S+)', text)
     for uri in failures:
         value = urlsplit(uri)
-        if (value.scheme != 'http' or value.hostname != 'us-east-2.ec2.archive.ubuntu.com'
+        if (value.scheme != 'http' or value.hostname != first_host
                 or value.port is not None or value.username or value.password or value.query or value.fragment
                 or not value.path.startswith('/ubuntu/pool/') or '..' in value.path.split('/')):
             return False, 'other-or-unknown-failed-origin'
@@ -548,7 +591,7 @@ def retry_evidence(code, text):
         if uri == 'file:/etc/apt/apt-mirrors.txt' and re.fullmatch(r'Mirrorlist \[\d+ B\]', detail):
             continue
         value = urlsplit(uri)
-        if (value.scheme != 'http' or value.hostname != 'us-east-2.ec2.archive.ubuntu.com'
+        if (value.scheme != 'http' or value.hostname != first_host
                 or value.path != '/ubuntu' or value.port is not None or value.username
                 or value.password or value.query or value.fragment):
             return False, 'mixed-or-unidentified-acquisition-origin'
@@ -566,6 +609,52 @@ def retry_evidence(code, text):
     if not failures:
         return False, 'target-fetch-failure-unobserved'
     return True, 'target-pool-native-fetch-failure'
+
+
+def archive_unavailable_evidence(stage, code, text, required_candidates_available=False):
+    """Confirm that the configured archive fallback explicitly refused service.
+
+    This is deliberately narrower than retry eligibility. A timeout, an APT
+    contract/security error, or an error from another source remains an
+    ordinary acquisition failure because none proves archive unavailability.
+    """
+    if stage not in ('retry-update', 'download-retry') or code != 100:
+        return False
+    if re.search(
+            r'(?i)(timed out|timeout|NO_PUBKEY|not signed|invalid signature|'
+            r'signatures could not be verified|hash sum mismatch|unexpected size|'
+            r'malformed entry|unmet dependencies|release file.*(?:expired|not valid yet)|'
+            r'does not have a release file|401\s+Unauthorized|403\s+Forbidden|'
+            r'could not get lock|unable to acquire .*lock|dpkg was interrupted)', text):
+        return False
+    failures = []
+    for line in text.splitlines():
+        match = re.match(r'^(?:Err:\d+\s+|E: Failed to fetch\s+)(\S+)', line)
+        if match:
+            failures.append(match.group(1))
+    archive_failure = any(uri.startswith('https://archive.ubuntu.com/ubuntu')
+                          for uri in failures)
+    private_mirror_failure = re.compile(
+        r'^mirror\+file:/tmp/outliner-apt-[a-z0-9_]+/mirrors\.txt/'
+        r'dists/resolute(?:-updates|-backports)?/InRelease$')
+    if (not archive_failure or any(
+            not uri.startswith('https://archive.ubuntu.com/ubuntu')
+            and private_mirror_failure.fullmatch(uri) is None
+            for uri in failures)):
+        return False
+    # A successful simulation against the fresh private lists proves the
+    # required transaction is still satisfiable. No fixed suite pair is needed:
+    # base alone may serve every missing package despite an updates refusal.
+    # Keep the strict failure, but do not label it a confirmed archive outage.
+    if required_candidates_available:
+        return False
+    # Require a definite server-side refusal in native APT output. APT retains
+    # an HTTP proxy's arbitrary reason phrase, so the native "Invalid response
+    # from proxy" grammar is authoritative for its 502/503 status code.
+    # DNS and connectivity errors can be runner-local and remain unknown.
+    return re.search(
+        r'(?i)(?:\b502\s+Bad Gateway\b|\b503\s+Service Unavailable\b|'
+        r'Invalid response from proxy: HTTP/1\.[01] 50[23]\b)', text) is not None
 
 
 def pipeline(run, resolve, options, packages, remaining, make_retry, stage_prefix=''):
@@ -609,7 +698,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
     try:
         sources, mirrors, plan = profile(etc)
     except (OSError, ValueError) as error:
-        supported_reasons = {'unsupported-ranked-mirror-metadata', 'not-observed-ec2-pool-with-existing-next-candidate', 'unsupported-deb822-or-folding', 'unsupported-ubuntu-source-contract', 'unsupported-suite-source-layout', 'incomplete-source-layout', 'weakened-source-trust', 'weakened-source-validity', 'duplicate-or-unknown-ubuntu-source'}
+        supported_reasons = {'unsupported-ranked-mirror-metadata', 'not-observed-ranked-pool-with-existing-next-candidate', 'unsupported-deb822-or-folding', 'unsupported-ubuntu-source-contract', 'unsupported-suite-source-layout', 'incomplete-source-layout', 'weakened-source-trust', 'weakened-source-validity', 'duplicate-or-unknown-ubuntu-source'}
         if isinstance(error, ValueError) and str(error) in {'weakened-source-trust', 'weakened-source-validity', 'unsupported-source-security-override', 'nonpublic-source'}:
             print('APT-MIRROR unsafe source; refusing acquisition', flush=True)
             return 64
@@ -627,7 +716,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
     if not effective_sources_supported():
         print('APT-MIRROR effective source layout unsupported; preserving existing setup', flush=True)
         return UNSUPPORTED
-    print('APT-MIRROR profile=ec2-resolute-priority1 first-max=150s retry-max=270s reserve=120s aggregate=600s', flush=True)
+    print('APT-MIRROR profile=' + plan['profile'] + ' first-max=150s retry-max=270s reserve=120s aggregate=600s', flush=True)
     packages = required(browser)
     def remaining():
         return max(0, (deadline_ms - time.monotonic_ns() / 1000000) / 1000 - 1.7)
@@ -637,6 +726,7 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
         directory = Path(temp)
         directory.chmod(0o755)
         stage_logs = {}
+        fallback_options = None
         microsoft_independence_candidate = has_unrelated_microsoft_source(etc)
         initial_options = apt_options()
         before_dpkg = hashlib.sha256(Path('/var/lib/dpkg/status').read_bytes()).hexdigest()
@@ -664,20 +754,42 @@ def main(browser, deadline_ms, etc=Path('/etc/apt')):
             print('APT-MIRROR stage=' + stage + ' exit=' + str(code) + ' ended=' + str(time.time()), flush=True)
             return code
         def retry(code, omit_microsoft=False, stage_prefix=''):
+            nonlocal fallback_options
             evidence = stage_logs.get(stage_prefix + 'download-first')
             if not evidence or evidence['code'] != code or not evidence['complete']:
                 print('APT-MIRROR fallback-refused reason=incomplete-download-first-evidence', flush=True)
                 return None
             text = evidence['path'].read_text(errors='replace')
-            eligible, reason = retry_evidence(code, text)
+            eligible, reason = retry_evidence(code, text, plan['first_uri'])
             print('APT-MIRROR retry-evidence=' + reason, flush=True)
             if not eligible:
                 return None
             # Use a fresh private copy. Never overwrite the image mirror/source files.
             actual = plan['ubuntu_sources'].replace('/tmp/outliner-apt-' + 'a' * 32 + '/mirrors.txt', str(directory / 'mirrors.txt'))
-            return [*apt_options(), *copy_sources(
+            fallback_options = [*apt_options(), *copy_sources(
                 etc, directory, actual, plan['private_mirrorlist'], omit_microsoft)]
+            return fallback_options
         result = pipeline(run, transaction, initial_options, packages, remaining, retry)
+        if result:
+            for fallback_stage in ('retry-update', 'download-retry'):
+                evidence = stage_logs.get(fallback_stage)
+                required_candidates_available = False
+                if fallback_stage == 'retry-update' and fallback_options is not None:
+                    try:
+                        transaction(fallback_options, packages)
+                        required_candidates_available = True
+                    except subprocess.SubprocessError:
+                        pass
+                if (evidence and evidence['complete']
+                        and archive_unavailable_evidence(
+                            fallback_stage, evidence['code'],
+                            evidence['path'].read_text(errors='replace'),
+                            required_candidates_available)):
+                    print('APT-MIRROR runner-setup archive-unavailable stage=' +
+                          fallback_stage +
+                          ' evidence=primary-transport-and-fallback-service-unavailable',
+                          flush=True)
+                    break
         update_evidence = stage_logs.get('update')
         if (result and microsoft_independence_candidate and update_evidence
                 and update_evidence['complete'] and microsoft_403_only(
@@ -734,9 +846,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', choices=('chromium', 'firefox'), required=True)
     parser.add_argument('--deadline-ms', type=int, required=True, help='Linux CLOCK_MONOTONIC deadline in milliseconds')
+    parser.add_argument('--legacy-preflight', action='store_true')
     args = parser.parse_args()
     try:
-        raise SystemExit(main(args.browser, args.deadline_ms))
+        operation = legacy_archive_preflight if args.legacy_preflight else main
+        raise SystemExit(operation(args.browser, args.deadline_ms))
     except (OSError, ValueError, subprocess.SubprocessError, KeyError):
         print('APT-MIRROR contract/setup failure; no retry', flush=True)
         raise SystemExit(64)

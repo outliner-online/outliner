@@ -16,6 +16,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if os.environ.get('BLOCK_SECURITY') == '1' and '/dists/resolute-security/' in self.path:
+            print('OBSERVED_SECURITY_BLOCKED', flush=True)
+            self.send_error(503, 'required security source deliberately unavailable')
+            return
         if self.path.endswith('.deb'):
             print('OBSERVED_FIRST_MIRROR_PACKAGE_STALL ' + self.path.rsplit('/', 1)[-1], flush=True)
             try:

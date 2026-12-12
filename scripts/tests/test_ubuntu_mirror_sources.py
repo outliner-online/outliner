@@ -29,12 +29,36 @@ class SourceCopies(unittest.TestCase):
             self.assertEqual(ubuntu.read_text(),SOURCES)
             self.assertEqual((etc/'apt-mirrors.txt').read_text(),MIRRORS)
     def test_confirmed_unsafe_source_never_runs_apt_or_legacy(self):
-        for field in ('Trusted: yes','Check-Valid-Until: no','Allow-Insecure: yes','Valid-Until-Min: 0'):
+        for field in ('Trusted: yes','trusted: yes','tRuStEd:yes','Trusted:\n yes',
+                      'Check-Valid-Until: no','check-valid-until:no','check-valid-until:\n no',
+                      'Allow-Insecure: yes','allow-insecure:yes','Valid-Until-Min:0'):
             with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:
                 etc=Path(d);(etc/'sources.list.d').mkdir()
-                (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES+'\n'+field+'\n')
+                (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES.rstrip()+'\n'+field+'\n')
                 (etc/'apt-mirrors.txt').write_text(MIRRORS)
                 self.assertEqual(m.main('firefox',int(time.time()*1000)+500000,etc),64)
+                pipeline.assert_not_called()
+    def test_duplicate_security_field_never_runs_apt_or_legacy(self):
+        canonical='Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'
+        alternate='signed-by:/tmp/other-absolute.gpg'
+        for fields in (canonical+'\n'+alternate, alternate+'\n'+canonical):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as d, patch.object(m,'pipeline') as pipeline:
+                etc=Path(d);(etc/'sources.list.d').mkdir()
+                (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES.replace(canonical,fields,1))
+                (etc/'apt-mirrors.txt').write_text(MIRRORS)
+                self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,etc),64)
+                pipeline.assert_not_called()
+    def test_unsafe_source_wins_over_unsupported_mirror_or_duplicate_source(self):
+        for layout in ('unsupported-mirror', 'missing-mirror', 'duplicate-source'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as d, patch.object(m,'pipeline') as pipeline:
+                etc=Path(d);(etc/'sources.list.d').mkdir()
+                (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES.rstrip()+'\ntrusted: yes\n')
+                if layout != 'missing-mirror':
+                    mirrors=MIRRORS if layout == 'duplicate-source' else MIRRORS.replace('priority:1','priority:9')
+                    (etc/'apt-mirrors.txt').write_text(mirrors)
+                if layout == 'duplicate-source':
+                    (etc/'sources.list').write_text('deb http://archive.ubuntu.com/ubuntu/ resolute main\n')
+                self.assertEqual(m.main('chromium',time.monotonic_ns()//1000000+500000,etc),64)
                 pipeline.assert_not_called()
     def test_later_unsafe_source_wins_over_earlier_unsupported_layout(self):
         with tempfile.TemporaryDirectory() as d,patch.object(m,'pipeline') as pipeline:

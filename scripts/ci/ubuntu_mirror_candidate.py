@@ -6,6 +6,12 @@ import re
 from urllib.parse import urlsplit
 
 FIRST = 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu/'
+# Exact ranked sequences emitted by actions/runner-images configure-apt-sources.sh
+# at c0ba054dfb3d1a8c4d74e4b0e854bf8b92173b09; no regional inference.
+OBSERVED_FIRSTS = {
+    FIRST: 'ec2-resolute-priority1',
+    'http://azure.archive.ubuntu.com/ubuntu/': 'azure-resolute-priority1',
+}
 NEXT = {'https://archive.ubuntu.com/ubuntu/', 'https://security.ubuntu.com/ubuntu/'}
 ARCHIVE_SUITES = {'resolute', 'resolute-updates', 'resolute-backports'}
 COMPONENTS = {'main', 'restricted', 'universe', 'multiverse'}
@@ -16,18 +22,29 @@ def reject_unsafe_source_metadata(text):
     """Reject explicit trust relaxations before structural Deb822 parsing.
 
     A malformed earlier paragraph must not prevent inspection of a later,
-    independently parseable security field.
+    independently parseable security field. APT field names are case-insensitive
+    and whitespace after the colon is optional. Empty/folded security values
+    are refused conservatively instead of entering legacy acquisition.
     """
+    seen_signed_by = False
     for line in text.splitlines():
-        match = re.fullmatch(r'([A-Za-z-]+):[ \t]+([^\n]+)', line)
+        if not line.strip():
+            seen_signed_by = False
+            continue
+        match = re.fullmatch(r'([A-Za-z-]+):[ \t]*(.*)', line)
         if not match:
             continue
-        key, value = match[1], match[2].strip()
-        if key == 'Trusted' and value.lower() in ('yes', 'true', '1'):
+        key, value = match[1].lower(), match[2].strip().lower()
+        if key == 'signed-by':
+            # Native APT accepts duplicates and uses the last field's keyring.
+            if seen_signed_by:
+                raise ValueError('unsupported-source-security-override')
+            seen_signed_by = True
+        if key == 'trusted' and value not in ('no', 'false', '0'):
             raise ValueError('weakened-source-trust')
-        if key in ('Check-Date', 'Check-Valid-Until') and value.lower() not in ('yes', 'true', '1'):
+        if key in ('check-date', 'check-valid-until') and value not in ('yes', 'true', '1'):
             raise ValueError('weakened-source-validity')
-        if key.startswith(('Allow-', 'Valid-Until-')):
+        if key.startswith(('allow-', 'valid-until-')):
             raise ValueError('unsupported-source-security-override')
 
 
@@ -42,12 +59,14 @@ def parse_mirrors(text):
         if len(tokens) != 2 or tokens[1] != 'priority:' + str(len(entries) + 1):
             raise ValueError('unsupported-ranked-mirror-metadata')
         entries.append(tokens[0])
-    if entries != [FIRST, 'https://archive.ubuntu.com/ubuntu/', 'https://security.ubuntu.com/ubuntu/']:
-        raise ValueError('not-observed-ec2-pool-with-existing-next-candidate')
+    if (len(entries) != 3 or entries[0] not in OBSERVED_FIRSTS
+            or entries[1:] != ['https://archive.ubuntu.com/ubuntu/', 'https://security.ubuntu.com/ubuntu/']):
+        raise ValueError('not-observed-ranked-pool-with-existing-next-candidate')
     return entries
 
 
 def source_fields(block):
+    reject_unsafe_source_metadata(block)
     fields = {}
     for line in block.splitlines():
         if not line.strip() or line.startswith('#'):
@@ -56,13 +75,6 @@ def source_fields(block):
         if not match or match[1] in fields:
             raise ValueError('unsupported-deb822-or-folding')
         fields[match[1]] = match[2].strip()
-    if fields.get('Trusted', '').lower() in ('yes', 'true', '1'):
-        raise ValueError('weakened-source-trust')
-    for key in ('Check-Date', 'Check-Valid-Until'):
-        if fields.get(key, 'yes').lower() not in ('yes', 'true', '1'):
-            raise ValueError('weakened-source-validity')
-    if any(key.startswith(('Allow-', 'Valid-Until-')) for key in fields):
-        raise ValueError('unsupported-source-security-override')
     return fields
 
 
@@ -70,18 +82,19 @@ def fallback_plan(sources, mirrors, failed_uri, native_exit, remaining_ms, nonce
     if len(sources.encode()) > 16384 or not re.fullmatch('[a-f0-9]{32}', nonce):
         raise ValueError('scope-bound')
     reject_unsafe_source_metadata(sources)
+    entries = parse_mirrors(mirrors)
+    first_host = urlsplit(entries[0]).hostname
     failed = urlsplit(failed_uri)
-    if (failed.scheme != 'http' or failed.hostname != 'us-east-2.ec2.archive.ubuntu.com'
+    if (failed.scheme != 'http' or failed.hostname != first_host
             or failed.port is not None or failed.username or failed.password or failed.query or failed.fragment
             or not failed.path.startswith('/ubuntu/pool/') or '..' in failed.path.split('/')):
-        raise ValueError('not-the-observed-ec2-package-pool')
+        raise ValueError('not-the-configured-first-package-pool')
     if failure_kind not in ('transport-error', 'inactivity-timeout'):
         raise ValueError('not-a-confirmed-transport-failure')
     if native_exit not in (100, 124) or type(native_exit) is not int:
         raise ValueError('not-a-download-acquisition-failure')
     if type(remaining_ms) is not int or remaining_ms <= 5000 or remaining_ms > 595000:
         raise ValueError('no-original-budget-for-retry')
-    entries = parse_mirrors(mirrors)
     blocks = re.split(r'(\n[ \t]*\n)', sources)
     replaced = 0
     security = 0
@@ -112,7 +125,7 @@ def fallback_plan(sources, mirrors, failed_uri, native_exit, remaining_ms, nonce
             raise ValueError('unsupported-suite-source-layout')
     if replaced != 1 or security != 1:
         raise ValueError('incomplete-source-layout')
-    return {'ubuntu_sources': ''.join(blocks), 'private_mirrorlist': entries[1] + '\tpriority:2\n',
+    return {'first_uri': entries[0], 'profile': OBSERVED_FIRSTS[entries[0]], 'ubuntu_sources': ''.join(blocks), 'private_mirrorlist': entries[1] + '\tpriority:2\n',
             'private_directory': private, 'max_retry_count': 1, 'remaining_original_ms': remaining_ms,
             'signed_by_unchanged': True, 'dpkg_during_acquisition': False,
             'host_files_changed': False, 'ready_for_real_runner': False}

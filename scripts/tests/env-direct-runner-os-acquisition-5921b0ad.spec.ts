@@ -16,10 +16,18 @@ const owner = randomUUID().slice(0, 8);
 const allScenarios = [
     "success",
     "observed-layout-failover",
+    "observed-azure-layout-failover",
+    "observed-azure-total-failure",
+    "observed-azure-unsafe-rejected",
+    "observed-azure-security-unavailable",
     "observed-lookalike-rejected",
     "observed-unsafe-rejected",
     "observed-total-failure-no-legacy",
+    "observed-partial-fallback",
+    "observed-base-only-fallback",
     "microsoft-unrelated-403",
+    "microsoft-only-no-ubuntu",
+    "install-failure",
     "unavailable",
     "slow",
     "missing",
@@ -209,7 +217,7 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
         const { result, elapsed, log } = run("observed-layout-failover", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
@@ -217,12 +225,68 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
         expect(log).toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
     }, 660000);
 
+scenarioTest("observed-azure-layout-failover")(
+    "the authoritative Azure layout reacquires Chromium fonts and launches Chromium",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-layout-failover", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("AZURE_REQUIRED_PACKAGES_ABSENT");
+        expect(log).toContain("APT-MIRROR profile=azure-resolute-priority1");
+        expect(log).toContain("OBSERVED_FIRST_MIRROR_PACKAGE_STALL");
+        expect(log).toContain("APT-MIRROR stage=download-retry exit=0");
+        expect(log).toContain("AZURE_FAILOVER_CHROMIUM_EXECUTED");
+        expect(log.match(/APT-MIRROR stage=install-no-download exit=0/g)).toHaveLength(1);
+    },
+    660000,
+);
+scenarioTest("observed-azure-total-failure")(
+    "Azure exhaustion cannot install required fonts or claim Chromium readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-total-failure", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toMatch(/AZURE_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
+        expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
+        const negativeLog = log.split("AZURE_REQUIRED_PACKAGES_ABSENT")[1];
+        expect(negativeLog).not.toContain("stage=install-no-download");
+        expect(negativeLog).not.toContain('status":"launched');
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+scenarioTest("observed-azure-security-unavailable")(
+    "Azure required security index failure cannot enter download or readiness",
+    () => {
+        const { result, elapsed, log } = run("observed-azure-security-unavailable", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toMatch(/AZURE_SECURITY_SOURCE_FAILURE_VERIFIED exit=(100|124)/);
+        expect(log).toContain("OBSERVED_SECURITY_BLOCKED");
+        expect(log).not.toContain("APT-MIRROR stage=download-first");
+        expect(log).not.toContain("APT-MIRROR stage=retry-update");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+scenarioTest("observed-azure-unsafe-rejected")(
+    "Azure unsafe field spellings are rejected before acquisition",
+    () => {
+        const { result, log } = run("observed-azure-unsafe-rejected", 650000);
+        expect(result.status).toBe(0);
+        expect(log).toContain("AZURE_UNSAFE_SOURCE_REJECTED cases=8");
+        expect(log).not.toContain("APT-MIRROR stage=");
+        expect(log).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
 scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded legacy setup without mirror failover",
     () => {
         const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
@@ -238,6 +302,7 @@ scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before 
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
         expect(log).toContain("OBSERVED_UNSAFE_REJECTED");
+        expect(log).not.toContain("runner-setup archive-unavailable");
         expect(log).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
         expect(log).not.toContain("Direct-runner stage: ready");
     }, 660000);
@@ -248,19 +313,67 @@ scenarioTest("observed-total-failure-no-legacy")(
         const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
-        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE");
+        expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
         expect(log).toContain('PREPARED_BROWSER_EXECUTED {"browser":"firefox"');
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/OBSERVED_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
         expect(log).toContain("OBSERVED_ALTERNATIVE_BLOCKED");
-        const negativeLog = log.split("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT")[1];
+        expect(log).toContain("runner-setup archive-unavailable stage=retry-update");
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).toContain("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE");
+        expect(log).toContain("OUTAGE_FORBIDDEN_OUTCOME_NEGATIVE_CONTROL");
+        expect(log).toContain("OUTAGE_FAILED_INSTALL_NEGATIVE_CONTROL");
+        const negativeLog = log.split("OBSERVED_TOTAL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("APT-MIRROR stage=install-no-download");
         expect(negativeLog).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
         expect(negativeLog).not.toContain("PREPARED_BROWSER_EXECUTED");
-        expect(negativeLog).not.toContain("APT-MIRROR stage=install-no-download exit=0");
         expect(negativeLog).not.toContain("Direct-runner stage: ready");
         expect(negativeLog).not.toContain("Direct-runner stage: playwright-install-deps");
         expect(negativeLog).not.toContain("APT mirror profile unsupported/target absent; using existing setup.");
+    },
+    660000,
+);
+
+scenarioTest("observed-partial-fallback")(
+    "an optional backports refusal remains a partial native failure",
+    () => {
+        const { result, elapsed, log } = run("observed-partial-fallback", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
+        expect(log).toContain("PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED");
+        expect(log).toContain("PARTIAL_ALTERNATIVE_BACKPORTS_503");
+        expect(log).toContain("stage=retry-update exit=100");
+        expect(log).toContain("resolute-backports/InRelease");
+        const outcome = log.split("OBSERVED_PARTIAL_FALLBACK_CONTROL_COMPLETE")[1];
+        expect(outcome).not.toContain("runner-setup archive-unavailable");
+        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+        expect(outcome).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+scenarioTest("observed-base-only-fallback")(
+    "a satisfiable signed base-only transaction keeps an updates refusal unclassified",
+    () => {
+        const { result, elapsed, log } = run("observed-base-only-fallback", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).toContain("BASE_ONLY_REQUIRED_TRANSACTION_VERIFIED");
+        expect(log).toMatch(/BASE_ONLY_NATIVE_TRANSACTION Inst lsof .*\/resolute /);
+        expect(log).toContain("BASE_ONLY_REQUIRED_PACKAGE_STILL_MISSING");
+        expect(log).toContain("PARTIAL_ALTERNATIVE_UPDATES_503");
+        expect(log).toContain("PARTIAL_REQUIRED_SOURCE_DISTINCTION_VERIFIED");
+        expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
+        expect(log).toContain("stage=retry-update exit=100");
+        expect(log).toContain("resolute-updates/InRelease");
+        const outcome = log.split("BASE_ONLY_REQUIRED_PACKAGE_STILL_MISSING")[1];
+        expect(outcome).not.toContain("runner-setup archive-unavailable");
+        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+        expect(outcome).not.toContain("Direct-runner stage: ready");
     },
     660000,
 );
@@ -276,10 +389,61 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("INSTALLED_SELECTED_PROVIDER ");
         expect(log).toContain("PROVIDER_ABSENT_FROM_TRANSACTION ");
         expect(log).toMatch(/UNRELATED_TRANSACTION (Inst|Conf|Remv) /);
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=overlap package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=stale-catalog package=lsof-missing source=observed catalog=prepared",
+        );
+        expect(log).toContain(
+            "MICROSOFT_PHASE_PREREQUISITES phase=unrelated-source package=lsof-missing source=observed catalog=prepared",
+        );
         expect(log).toContain("MICROSOFT_UNPROVEN_403_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_403_REJECTED");
+        expect(log).toContain("MICROSOFT_OVERLAP_FORBIDDEN_READY_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED");
+        expect(log).toContain("MICROSOFT_STALE_GENERIC_FAILURE_REJECTED");
+        expect(log).toContain("MICROSOFT_UNRELATED_FIREFOX_LAUNCHED");
+        expect(log).toContain("UBUNTU_SIGNED_SNAPSHOT_PREPARED");
+        expect(log).toContain("MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED");
+        expect(log).toContain("UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
         expect(log).toContain("stage=ready exit=0");
+    },
+    660000,
+);
+
+scenarioTest("microsoft-only-no-ubuntu")(
+    "a usable third-party index cannot trigger repeated installs without an Ubuntu archive",
+    () => {
+        const { result, elapsed, log } = run("microsoft-only-no-ubuntu", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=79");
+        expect(log).toContain("Required OS package is not installed: lsof");
+        expect(log).toContain("archive-unavailable stage=legacy-ubuntu-index-preflight");
+        expect(log).toContain("microsoft-fixture-only");
+        expect(log).toContain("MICROSOFT_ONLY_CONTROL_COMPLETE");
+        const negativeLog = log.split("MICROSOFT_ONLY_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("Direct-runner stage: apt-install");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
+    },
+    660000,
+);
+
+scenarioTest("install-failure")(
+    "a native installation failure retains its diagnostic and is not an archive outage",
+    () => {
+        const { result, elapsed, log } = run("install-failure", 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("UNRELATED_INSTALL_FAILURE_VERIFIED exit=100");
+        expect(log).toContain("FIXTURE_UNRELATED_INSTALL_FAILURE");
+        expect(log).toContain("APT-MIRROR stage=install-no-download exit=100");
+        expect(log).toContain("INSTALL_FAILURE_CONTROL_COMPLETE");
+        const negativeLog = log.split("INSTALL_FAILURE_CONTROL_COMPLETE")[1];
+        expect(negativeLog).not.toContain("runner-setup archive-unavailable");
+        expect(negativeLog).not.toContain("Direct-runner stage: ready");
     },
     660000,
 );
@@ -290,15 +454,23 @@ for (const scenario of ["unavailable", "slow"]) {
         expect(result.status).not.toBeNull();
         expect(result.status).not.toBe(0);
         expect(elapsed).toBeLessThan(18000); // 15s aggregate + container scheduling overhead
-        expect(log).toContain("stage=apt-update exit=");
+        expect(log).toContain("REQUIRED_PACKAGE_PRECONDITION_MISSING lsof");
         expect(log).toContain("127.0.0.1");
-        expect(log).toContain("Required OS package is not installed:");
-        expect(log).not.toContain("stage=ready");
+        expect(log).not.toContain("runner-setup archive-unavailable");
+        expect(log).not.toContain("Direct-runner stage: apt-install");
+        expect(log).not.toContain("Direct-runner stage: playwright-install-deps");
+        expect(log).not.toContain("Direct-runner stage: playwright-browser");
+        expect(log).not.toContain("Direct-runner stage: ready");
+        expect(log).not.toContain("INDEPENDENT_BROWSER_EXECUTED");
+        expect(log).not.toContain("OBSERVED_FAILOVER_FIREFOX_EXECUTED");
         if (scenario === "slow") {
             expect(elapsed).toBeGreaterThanOrEqual(9500);
             expect([124, 137]).toContain(result.status);
+            expect(log).toMatch(/stage=apt-update exit=(124|137)/);
             expect(log).toContain("SLOW_SOURCE_REQUEST");
         } else {
+            expect(result.status).toBe(100);
+            expect(log).toContain("stage=apt-update exit=100");
             expect(log).toMatch(/Failed to fetch|Could not connect|Connection refused/);
         }
     }, 40000);
@@ -317,6 +489,7 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     expect(negativeLog).toContain("Setting up lsof");
     expect(negativeLog.match(/Required OS package is not installed: lsof/g)?.length).toBeGreaterThanOrEqual(2);
     expect(negativeLog).toContain("Direct-runner setup outcome: stage=verify-required-packages");
+    expect(negativeLog).not.toContain("runner-setup archive-unavailable");
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 

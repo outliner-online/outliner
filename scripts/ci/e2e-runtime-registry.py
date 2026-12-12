@@ -229,6 +229,24 @@ def promotion_payload(registry, reference, proof, env):
                        'platform': {'os': 'linux', 'architecture': 'amd64'}}]})
 
 
+def native_receipts(paths):
+    values = []
+    for file in paths:
+        try:
+            values.append(json.loads(Path(file).read_text()))
+        except FileNotFoundError:
+            raise ProtocolError('Missing native admission receipt') from None
+    return values
+
+
+def promote(registry, reference, proof, env, validate_only=False):
+    payload = promotion_payload(registry, reference, proof, env)
+    if not validate_only:
+        # The real writer and the read-only native control share every validation.
+        registry.put_good(payload)
+    return payload
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -236,8 +254,13 @@ def main():
     parser.add_argument('--digest')
     parser.add_argument('--proof')
     parser.add_argument('--native-proof', action='append', default=[])
+    parser.add_argument('--validate-only', action='store_true',
+                        help='Validate promotion evidence with read scope and perform no pointer write')
     args = parser.parse_args()
-    registry = Registry(os.environ['GITHUB_ACTOR'], os.environ['GH_TOKEN'], write=args.mode == 'promote')
+    if args.validate_only and args.mode != 'promote':
+        parser.error('--validate-only is supported only for promote')
+    registry = Registry(os.environ['GITHUB_ACTOR'], os.environ['GH_TOKEN'],
+                        write=args.mode == 'promote' and not args.validate_only)
     if args.mode in ('resolve', 'candidate'):
         if args.mode == 'candidate':
             version = json.loads(Path('client/package-lock.json').read_text())['packages']['node_modules/playwright']['version']
@@ -250,12 +273,10 @@ def main():
         print(('Resolved admission candidate: ' if args.mode == 'candidate' else 'Resolved verified runtime: ') + result['image'] + (' (explicit first bootstrap)' if result['bootstrap'] else ''))
     else:
         proof = json.loads(Path(args.proof).read_text())
-        proof['nativeAdmission'] = [json.loads(Path(file).read_text()) for file in args.native_proof]
-        payload = promotion_payload(registry, args.digest, proof, os.environ)
-        # Sole pointer write, after every validation. OCI PUT atomically replaces
-        # one tag. Build/upload/probe failures never reach this operation.
-        registry.put_good(payload)
-        print('Promoted verified runtime: ' + IMAGE + '@' + args.digest)
+        proof['nativeAdmission'] = native_receipts(args.native_proof)
+        promote(registry, args.digest, proof, os.environ, validate_only=args.validate_only)
+        outcome = 'Validated runtime admission without promotion: ' if args.validate_only else 'Promoted verified runtime: '
+        print(outcome + IMAGE + '@' + args.digest)
 
 
 if __name__ == '__main__':

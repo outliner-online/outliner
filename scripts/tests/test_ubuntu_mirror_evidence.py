@@ -1,5 +1,7 @@
 """Attempt-local budget policy regressions; no real APT/network or host inspection."""
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +18,16 @@ START='Get:1 '+EC2+' resolute/main amd64 fixture amd64 1.0 [11.5 MB]\n'
 FAILED='E: Failed to fetch '+EC2+'/pool/main/a/a_1_amd64.deb Connection timed out\n'
 
 class Evidence(unittest.TestCase):
+    def test_azure_evidence_is_bound_to_the_verified_first_source(self):
+        first='http://azure.archive.ubuntu.com/ubuntu/'
+        failed=FAILED.replace('us-east-2.ec2.archive.ubuntu.com','azure.archive.ubuntu.com')
+        started=START.replace('us-east-2.ec2.archive.ubuntu.com','azure.archive.ubuntu.com')
+        self.assertTrue(m.retry_evidence(100,failed,first)[0])
+        self.assertTrue(m.retry_evidence(124,started,first)[0])
+        self.assertFalse(m.retry_evidence(100,failed)[0])
+        self.assertFalse(m.retry_evidence(100,FAILED,first)[0])
+        self.assertFalse(m.retry_evidence(100,'NO_PUBKEY\n'+failed,first)[0])
+        self.assertFalse(m.retry_evidence(100,failed,first.replace('azure','us-west-2.ec2'))[0])
     def test_native_target_pool_failure(self):self.assertTrue(m.retry_evidence(100,FAILED)[0])
     def test_unidentified_or_nonpackage_progress_is_not_enough(self):
         for text in ('', 'Get:1 '+EC2+' resolute/main amd64 package [11 MB]\n',FAILED):
@@ -42,14 +54,106 @@ class Evidence(unittest.TestCase):
         self.assertFalse(m.retry_evidence(100,'Get:1 mirror+file:/etc/apt/apt-mirrors.txt resolute/main package\n'+FAILED)[0])
     def test_bad_signature_cannot_retry(self):self.assertFalse(m.retry_evidence(100,'NO_PUBKEY\n'+FAILED)[0])
 
+    def test_fallback_service_unavailable_confirms_archive_unavailability(self):
+        evidence = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                    '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+                    'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease '
+                    '503  Service Unavailable\n')
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
+    def test_native_mirror_file_diagnostic_preserves_archive_attribution(self):
+        evidence = (
+            'Err:3 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+            '  Invalid response from proxy: HTTP/1.0 503 alternative deliberately unavailable\n'
+            'E: Failed to fetch mirror+file:/tmp/outliner-apt-o79a32a3/mirrors.txt/'
+            'dists/resolute/InRelease  Invalid response from proxy: HTTP/1.0 503 '
+            'alternative deliberately unavailable\n')
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+        for changed in (
+            evidence.replace('outliner-apt-o79a32a3', 'other-private-directory'),
+            evidence.replace('/dists/resolute/InRelease', '/pool/main/l/lsof.deb'),
+            evidence.replace('Err:3 https://archive.ubuntu.com/ubuntu resolute InRelease\n', ''),
+        ):
+            with self.subTest(changed=changed):
+                self.assertFalse(m.archive_unavailable_evidence('retry-update', 100, changed))
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100,
+            evidence.replace('Invalid response from proxy: HTTP/1.0 503', 'proxy detail 503')))
+
+    def test_optional_backports_refusal_with_acquired_required_indexes_is_partial(self):
+        evidence = (
+            'Hit:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+            'Hit:2 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+            'Err:3 https://archive.ubuntu.com/ubuntu resolute-backports InRelease\n'
+            '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+            'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/'
+            'resolute-backports/InRelease  503  Service Unavailable\n')
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100, evidence, required_candidates_available=True))
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
+    def test_base_alone_can_satisfy_required_transaction_despite_updates_refusal(self):
+        evidence = (
+            'Get:1 https://archive.ubuntu.com/ubuntu resolute InRelease [292 kB]\n'
+            'Err:2 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+            '  503  Service Unavailable [IP: 127.0.0.1 443]\n'
+            'E: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/'
+            'resolute-updates/InRelease  503  Service Unavailable\n')
+        self.assertFalse(m.archive_unavailable_evidence(
+            'retry-update', 100, evidence, required_candidates_available=True))
+        self.assertTrue(m.archive_unavailable_evidence('retry-update', 100, evidence))
+
+    def test_unrelated_authentication_security_and_timeout_are_not_archive_unavailable(self):
+        base = ('Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n'
+                '  503  Service Unavailable [IP: 127.0.0.1 443]\n')
+        for stage, code, evidence in (
+            ('update', 100, base),
+            ('retry-update', 124, base),
+            ('retry-update', 100, base.replace('503  Service Unavailable', '403  Forbidden')),
+            ('retry-update', 100, base.replace('archive.ubuntu.com', 'security.ubuntu.com')),
+            ('download-retry', 100, base + 'Connection timed out\n'),
+            ('download-retry', 100, base + 'NO_PUBKEY fixture\n'),
+        ):
+            with self.subTest(stage=stage, code=code, evidence=evidence):
+                self.assertFalse(m.archive_unavailable_evidence(stage, code, evidence))
+
+class LegacyPreflight(unittest.TestCase):
+    def run_preflight(self, installed, indexes):
+        deadline = time.monotonic_ns() // 1000000 + 500000
+        with patch.object(m.os, 'geteuid', return_value=0), \
+                patch.object(m, 'required', return_value=['required-package']), \
+                patch.object(m, 'installed_package_providers', return_value=installed), \
+                patch.object(m.subprocess, 'check_output', return_value=indexes) as check:
+            result = m.legacy_archive_preflight('chromium', deadline)
+        return result, check
+
+    def test_missing_package_without_acquired_ubuntu_index_is_archive_unavailable(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result, check = self.run_preflight({}, 'Microsoft|Packages\n')
+        self.assertIn('Required OS package is not installed: required-package', output.getvalue())
+        self.assertEqual(result, 79)
+        self.assertIn('indextargets', check.call_args.args[0])
+
+    def test_acquired_ubuntu_package_index_preserves_legacy_setup(self):
+        result, _ = self.run_preflight({}, 'Microsoft|Packages\nUbuntu|Packages\n')
+        self.assertEqual(result, 0)
+
+    def test_no_acquisition_needed_does_not_require_an_ubuntu_index(self):
+        result, check = self.run_preflight({'required-package': {'provider'}}, '')
+        self.assertEqual(result, 0)
+        check.assert_not_called()
+
 class ActualWiring(unittest.TestCase):
-    def main_fixture(self,download,code):
+    def main_fixture(self,download,code,retry_update=None):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);etc=root/'etc';(etc/'sources.list.d').mkdir(parents=True)
             (etc/'sources.list.d/ubuntu.sources').write_text(SOURCES);(etc/'apt-mirrors.txt').write_text(MIRRORS)
             calls=[]
             def supervisor(argv,seconds,log):
                 calls.append((argv,log.name))
+                if log.name == 'retry-update.log' and retry_update is not None:
+                    log.write_text(retry_update);return 100
                 if argv[-1]=='update':log.write_text('Hit:1 '+EC2+' resolute InRelease\n');return 0
                 if log.name == 'download-first.log':
                     if download is not None:log.write_text(download)
@@ -81,6 +185,17 @@ class ActualWiring(unittest.TestCase):
         result,calls=self.main_fixture(FAILED,100)
         self.assertEqual(result,0)
         self.assertEqual([name for _,name in calls],['update.log','download-first.log','retry-update.log','download-retry.log','install-no-download.log'])
+
+    def test_successful_empty_private_transaction_does_not_claim_archive_loss(self):
+        evidence = ('Err:1 https://archive.ubuntu.com/ubuntu resolute-updates InRelease\n'
+                    '  503 Service Unavailable\n')
+        with patch.object(m, 'archive_unavailable_evidence',
+                          wraps=m.archive_unavailable_evidence) as classify:
+            result,calls=self.main_fixture(FAILED,100,retry_update=evidence)
+        self.assertEqual(result,100)
+        self.assertEqual([name for _,name in calls],
+                         ['update.log','download-first.log','retry-update.log'])
+        self.assertEqual(classify.call_args.args, ('retry-update',100,evidence,True))
 
     def test_started_package_timeout_has_one_retry_then_offline_install(self):
         result,calls=self.main_fixture(START,124)
