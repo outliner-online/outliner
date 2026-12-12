@@ -1,6 +1,7 @@
 """Regression coverage for the standalone Schedule Hosting browser boundary."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -226,6 +227,19 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             observed = launches.read_text().splitlines()
             self.assertGreaterEqual(len(observed), 2, "expected preparation and contract browser launches")
             self.assertEqual(set(observed), {str(verified_executable)})
+
+    def test_workflow_uses_public_pinned_runtime_without_new_permissions(self):
+        workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
+        permissions = workflow.split("permissions:\n", 1)[1].split("\njobs:", 1)[0]
+        self.assertEqual(permissions.strip(), "contents: read")
+        self.assertEqual(len(re.findall(r"^\s*permissions:", workflow, re.MULTILINE)), 1)
+        self.assertNotIn("credentials:", workflow)
+        self.assertRegex(workflow, re.compile(
+            r"^      image: mcr\.microsoft\.com/playwright/python:v[0-9]+\.[0-9]+\.[0-9]+-jammy"
+            r"@sha256:[a-f0-9]{64}$", re.MULTILINE))
+        self.assertIn("node-version: '22'", workflow)
+        self.assertIn("distribution: temurin", workflow)
+        self.assertIn("java-version: '21'", workflow)
 
     def test_workflow_never_installs_ubuntu_browser_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()

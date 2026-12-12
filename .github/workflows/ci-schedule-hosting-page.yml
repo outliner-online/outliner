@@ -7,16 +7,12 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   schedule-hosting-page:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/outliner-online/outliner@sha256:ded22441e0038e22ddae4f9d72df65b6ee6f97c15397c4fe01008f7981cd9edc
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
+      image: mcr.microsoft.com/playwright/python:v1.65.2-jammy@sha256:46f326bfdc573a03f8502f45190077ab6b96ebd44b2b74550a570c22c5b045a0
     timeout-minutes: 15
     env:
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright

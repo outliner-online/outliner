@@ -21,8 +21,17 @@ nonproduction evidence, not Google popup or deployed authenticated API proof.
 
 ## Browser runtime
 
-CI runs inside the reviewed, digest-pinned E2E runtime image, which supplies
-Chromium's Ubuntu libraries independently of this job. The job downloads only
+CI runs inside the public, digest-pinned official Playwright Python image
+`mcr.microsoft.com/playwright/python:v1.65.2-jammy@sha256:46f326bfdc573a03f8502f45190077ab6b96ebd44b2b74550a570c22c5b045a0`,
+which supplies Chromium's Ubuntu libraries independently of this job. This is
+the Linux amd64 manifest of the official `v1.65.2-jammy` index
+`sha256:7e9810288d8bc47548fa6f73da3734396788e55caa84c9f6b415b56e06018827`.
+The [official Dockerfile](https://github.com/microsoft/playwright-python/blob/v1.65.2/utils/docker/Dockerfile.jammy)
+bakes Python and the matching browsers into Ubuntu 22.04. The Python variant
+also supplies the regression harness interpreter; the existing setup actions
+still select Node.js 22 and Temurin Java 21 for this checkout. Anonymous manifest,
+configuration, and layer access were verified, so this workflow retains only
+`contents: read` and uses no registry credentials or additional package permission. The job downloads only
 the Chromium revision locked by `client/package-lock.json` into
 `PLAYWRIGHT_BROWSERS_PATH`; its controlled resolver probe cannot reach the real
 package manager, so no Ubuntu packages are installed by the job.
