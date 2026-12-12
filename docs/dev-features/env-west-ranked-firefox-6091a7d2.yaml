@@ -1,0 +1,10 @@
+id: ENV-6091a7d2
+title: Bounded Firefox acquisition for the captured west ranked source
+title-ja: 実測した西部リージョンの順位付きミラーでFirefox依存を制限時間内に取得
+description: Admit only the complete current hosted west mirror sequence with the existing signed source contract, then retain one bounded private acquisition retry and one offline installation before Firefox handoff.
+category: environment
+status: implemented
+tests:
+  - scripts/tests/test_ubuntu_mirror_west.py
+  - scripts/tests/env-direct-runner-os-acquisition-5921b0ad.spec.ts
+notes: Capture 48998529581/1 establishes current configuration, not the older incident alternatives or slowdown cause. Native healthy-primary, slow-primary/usable-candidate, missing, unsuitable, and failed-candidate controls require real package bytes and Firefox execution only after complete acquisition. Missing and unsuitable negative controls use an explicitly marked 120-second test-only setup cap; production deadlines and required Firefox tests are unchanged.

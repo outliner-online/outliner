@@ -1,4 +1,4 @@
-"""Proxy signed Ubuntu metadata but deterministically stall package bodies."""
+"""Forward genuine signed Ubuntu bytes, optionally stalling package bodies."""
 
 import http.server
 import os
@@ -21,7 +21,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(503, 'required security source deliberately unavailable')
             return
         if self.path.endswith('.deb'):
-            print('OBSERVED_FIRST_MIRROR_PACKAGE_STALL ' + self.path.rsplit('/', 1)[-1], flush=True)
+            stall = os.environ.get('STALL_PACKAGES', '1') == '1'
+            marker = 'STALL' if stall else 'FORWARD'
+            print('OBSERVED_FIRST_MIRROR_PACKAGE_' + marker + ' ' + self.path.rsplit('/', 1)[-1], flush=True)
             try:
                 upstream = urllib.request.Request(
                     'https://archive.ubuntu.com' + urllib.parse.unquote(self.path),
@@ -31,12 +33,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_response(response.status)
                     self.send_header('Content-Length', response.headers['Content-Length'])
                     self.end_headers()
-                    # Genuine upstream bytes keep APT's transport active, but
-                    # can never complete before the production 150s supervisor.
-                    while byte := response.read(1):
-                        self.wfile.write(byte)
-                        self.wfile.flush()
-                        time.sleep(5)
+                    if stall:
+                        # Genuine bytes keep APT active without completing
+                        # before the existing 150-second download supervisor.
+                        while byte := response.read(1):
+                            self.wfile.write(byte)
+                            self.wfile.flush()
+                            time.sleep(5)
+                    else:
+                        while chunk := response.read(65536):
+                            self.wfile.write(chunk)
+                        print('OBSERVED_FIRST_MIRROR_PACKAGE_COMPLETE', flush=True)
             except (BrokenPipeError, ConnectionResetError):
                 print('OBSERVED_FIRST_MIRROR_CLIENT_CLOSED', flush=True)
             return

@@ -25,6 +25,11 @@ const allScenarios = [
     "observed-total-failure-no-legacy",
     "observed-partial-fallback",
     "observed-base-only-fallback",
+    "observed-west-primary-ready",
+    "observed-west-failover",
+    "observed-west-failed-candidate",
+    "observed-west-missing-candidate",
+    "observed-west-unsuitable-candidate",
     "microsoft-unrelated-403",
     "microsoft-only-no-ubuntu",
     "install-failure",
@@ -377,6 +382,59 @@ scenarioTest("observed-base-only-fallback")(
     },
     660000,
 );
+
+for (const scenario of ["observed-west-primary-ready", "observed-west-failover"]) {
+    scenarioTest(scenario)("captured west source acquires missing bytes and hands off to Firefox: " + scenario, () => {
+        const { result, elapsed, log } = run(scenario, 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(610000);
+        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+        expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
+        expect(log).toContain("APT-MIRROR profile=west-resolute-priority1 ");
+        expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
+        expect(log).toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
+        expect(log.match(/APT-MIRROR stage=install-no-download exit=0/g)).toHaveLength(1);
+        if (scenario === "observed-west-primary-ready") {
+            expect(log).toContain("WEST_PRIMARY_NATIVE_BYTES_INSTALLED_WITHOUT_RETRY");
+            expect(log).not.toMatch(/APT-MIRROR stage=(retry-update|download-retry)/);
+        } else {
+            expect(log).toContain("WEST_CONFIGURED_CANDIDATE_NATIVE_BYTES_INSTALLED");
+            expect(log).toContain("APT-MIRROR stage=download-first exit=124");
+            expect(log.match(/APT-MIRROR stage=download-retry exit=0/g)).toHaveLength(1);
+            expect(log).toMatch(/https:\/\/archive.ubuntu.com\/ubuntu.*lsof/);
+        }
+    }, 660000);
+}
+
+for (const scenario of [
+    "observed-west-failed-candidate",
+    "observed-west-missing-candidate",
+    "observed-west-unsuitable-candidate",
+]) {
+    scenarioTest(scenario)("captured west source cannot reach Firefox without a usable candidate: " + scenario, () => {
+        const shortControl = scenario !== "observed-west-failed-candidate";
+        const { result, elapsed, log } = run(scenario, shortControl ? 240000 : 650000);
+        expect(result.status).toBe(0);
+        expect(elapsed).toBeLessThan(shortControl ? 230000 : 610000);
+        expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
+        expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
+        expect(log).toContain("WEST_REQUIRED_PACKAGE_MISSING_NO_FIREFOX scenario=" + scenario);
+        if (shortControl) {
+            expect(log).toContain("WEST_NEGATIVE_TEST_ONLY_BUDGET_SECONDS=120");
+            expect(log).toContain("WEST_INELIGIBLE_CANDIDATE_NATIVE_FAILURE scenario=" + scenario + " exit=124");
+            expect(log).toMatch(/Direct-runner setup outcome: .*exit=124 .*aggregate-budget=120s/);
+            expect(log).not.toContain("APT-MIRROR stage=download-retry");
+        } else {
+            expect(log).toContain("WEST_FAILED_CANDIDATE_NATIVE_FAILURE");
+            expect(log).toContain("APT-MIRROR stage=retry-update exit=100");
+        }
+        const outcome = log.split("WEST_SETUP_CONTROL_COMPLETE")[1];
+        expect(outcome).not.toContain("Direct-runner stage: ready");
+        expect(outcome).not.toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
+        expect(outcome).not.toContain('"browserEngine":"firefox"');
+        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+    }, 660000);
+}
 
 scenarioTest("microsoft-unrelated-403")(
     "a proven unrelated Microsoft 403 is excluded only from private package resolution",

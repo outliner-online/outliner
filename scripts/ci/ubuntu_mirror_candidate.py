@@ -6,11 +6,12 @@ import re
 from urllib.parse import urlsplit
 
 FIRST = 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu/'
-# Exact ranked sequences emitted by actions/runner-images configure-apt-sources.sh
-# at c0ba054dfb3d1a8c4d74e4b0e854bf8b92173b09; no regional inference.
+# Exact declarations from the pinned Azure/east image script and hosted west
+# capture 48998529581/1. See docs/ubuntu-ranked-source-evidence.md; no regional inference.
 OBSERVED_FIRSTS = {
     FIRST: 'ec2-resolute-priority1',
     'http://azure.archive.ubuntu.com/ubuntu/': 'azure-resolute-priority1',
+    'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/': 'west-resolute-priority1',
 }
 NEXT = {'https://archive.ubuntu.com/ubuntu/', 'https://security.ubuntu.com/ubuntu/'}
 ARCHIVE_SUITES = {'resolute', 'resolute-updates', 'resolute-backports'}
