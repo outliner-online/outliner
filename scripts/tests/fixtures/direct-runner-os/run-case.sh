@@ -762,7 +762,7 @@ NODE
     grep -Eq 'APT-MIRROR stage=(retry-update|download-retry) exit=(100|124)' /tmp/total-failure-setup.log
     grep -q 'APT-MIRROR runner-setup archive-unavailable stage=retry-update' /tmp/total-failure-setup.log
     assert_no_outage_phase /tmp/total-failure-setup.log
-    if grep -Eq 'OBSERVED_FAILOVER_FIREFOX_EXECUTED|APT mirror profile unsupported/target absent; using existing setup.' /tmp/total-failure-setup.log; then
+    if grep -Eq 'Direct-runner stage: (playwright-install-deps|ready)|OBSERVED_FAILOVER_FIREFOX_EXECUTED|APT mirror profile unsupported/target absent; using existing setup.' /tmp/total-failure-setup.log; then
       echo 'total-failure control reached a forbidden installation, legacy, browser, or ready outcome' >&2
       exit 1
     fi
