@@ -27,8 +27,9 @@ the Chromium revision locked by `client/package-lock.json` into
 `PLAYWRIGHT_BROWSERS_PATH`; it does not run Playwright's `install-deps` or
 `--with-deps` package installation.
 
-The CI setup calls the shipped browser installer with `/bin/false` as a
-controlled unavailable dependency-resolution probe. Its expected failure is
+The CI setup calls Playwright's real `install-deps chromium` resolver with a
+controlled `apt-get` replacement that records the attempted Ubuntu resolution
+and exits nonzero without changing the runner. That expected failure is
 non-authoritative: setup continues to the locked browser acquisition, real
 headless launch verification and isolated Hosting/Functions contract. This
 keeps the dependency-failure path exercised by the actual workflow rather than

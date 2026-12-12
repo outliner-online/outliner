@@ -38,9 +38,13 @@ jobs:
           npm ci --prefix functions --no-audit --no-fund
           npm install --prefix "$RUNNER_TEMP/firebase-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
           echo "$RUNNER_TEMP/firebase-tools/node_modules/.bin" >> "$GITHUB_PATH"
-          # The reviewed runtime image owns Ubuntu dependencies. Exercise the
-          # unavailable-resolution path before acquiring the locked revision.
-          bash scripts/ci/install-schedule-hosting-browser.sh /bin/false
+          # Exercise Playwright's real Ubuntu resolver with apt unavailable;
+          # the reviewed runtime image already owns the required libraries.
+          export SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER="$RUNNER_TEMP/schedule-apt-probe"
+          PATH="$PWD/scripts/tests/fixtures/schedule-browser-unavailable-bin:$PATH" \
+            bash scripts/ci/install-schedule-hosting-browser.sh \
+            client/node_modules/.bin/playwright install-deps chromium
+          test -s "$SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"
       - name: Verify browser preparation and failure propagation
         shell: bash
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v

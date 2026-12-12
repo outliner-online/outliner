@@ -9,15 +9,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "scripts/run-schedule-page-hosting-contract.sh"
 SETUP = ROOT / "scripts/ci/install-schedule-hosting-browser.sh"
+UNAVAILABLE_BIN = ROOT / "scripts/tests/fixtures/schedule-browser-unavailable-bin"
 
 
 class ScheduleHostingBrowserRuntime(unittest.TestCase):
-    def failing_resolver(self, directory):
+    def dependency_failure(self, directory):
         marker = Path(directory) / "resolver-ran"
-        resolver = Path(directory) / "resolve-browser-dependencies"
-        resolver.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 42\n")
-        resolver.chmod(0o755)
-        return resolver, marker
+        env = os.environ.copy()
+        env["PATH"] = f"{UNAVAILABLE_BIN}:{env['PATH']}"
+        env["SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER"] = str(marker)
+        command = [str(ROOT / "client/node_modules/.bin/playwright"), "install-deps", "chromium"]
+        return command, env, marker
 
     def assert_workflow_setup_sequence(self, workflow):
         steps = []
@@ -38,32 +40,34 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
 
     def test_preparation_survives_failed_dependency_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
-            resolver, resolver_marker = self.failing_resolver(directory)
-            setup = subprocess.run(["bash", str(SETUP), str(resolver)], cwd=ROOT,
-                                   env=os.environ.copy(), capture_output=True, text=True)
+            resolver, env, resolver_marker = self.dependency_failure(directory)
+            setup = subprocess.run(["bash", str(SETUP), *resolver], cwd=ROOT,
+                                   env=env, capture_output=True, text=True)
             self.assertEqual(setup.returncode, 0, setup.stderr)
             self.assertTrue(resolver_marker.exists())
+            self.assertIn("update", resolver_marker.read_text())
             self.assertIn("continuing with the prebuilt runtime", setup.stderr)
 
             marker = Path(directory) / "contract-ran"
             result = subprocess.run([
                 "bash", str(WRAPPER), "sh", "-c", f"touch '{marker}'",
-            ], cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
+            ], cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(marker.exists())
             self.assertIn("Verified Schedule Hosting Chromium", result.stdout)
 
     def test_mandatory_dependency_resolution_blocks_preparation(self):
         with tempfile.TemporaryDirectory() as directory:
-            resolver, resolver_marker = self.failing_resolver(directory)
+            resolver, env, resolver_marker = self.dependency_failure(directory)
             setup_marker = Path(directory) / "setup-ran"
             contract_marker = Path(directory) / "contract-ran"
             blocked = subprocess.run([
-                "bash", "-c", 'set -e; "$1"; touch "$2"; bash "$3"; bash "$4" sh -c "touch \'$5\'"',
-                "mandatory-browser-dependencies", str(resolver), str(setup_marker), str(SETUP),
+                "bash", "-c", 'set -e; "$1" install-deps chromium; touch "$2"; bash "$3"; '
+                'bash "$4" sh -c "touch \'$5\'"',
+                "mandatory-browser-dependencies", resolver[0], str(setup_marker), str(SETUP),
                 str(WRAPPER), str(contract_marker),
-            ], cwd=ROOT, env=os.environ.copy(), capture_output=True, text=True)
-            self.assertEqual(blocked.returncode, 42)
+            ], cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(blocked.returncode, 0)
             self.assertTrue(resolver_marker.exists())
             self.assertFalse(setup_marker.exists())
             self.assertFalse(contract_marker.exists())
@@ -146,7 +150,8 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             self.assert_workflow_setup_sequence(inserted_prerequisite)
-        self.assertIn("bash scripts/ci/install-schedule-hosting-browser.sh /bin/false", workflow)
+        self.assertIn("client/node_modules/.bin/playwright install-deps chromium", workflow)
+        self.assertIn("schedule-browser-unavailable-bin", workflow)
         self.assertIn("test_verified_executable_reaches_clean_contract", workflow)
         self.assertIn('"$GITHUB_SHA"', workflow)
         self.assertNotIn("git rev-parse", workflow)
