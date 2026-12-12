@@ -1,5 +1,7 @@
 """Attempt-local budget policy regressions; no real APT/network or host inspection."""
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -93,7 +95,10 @@ class LegacyPreflight(unittest.TestCase):
         return result, check
 
     def test_missing_package_without_acquired_ubuntu_index_is_archive_unavailable(self):
-        result, check = self.run_preflight({}, 'Microsoft|Packages\n')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result, check = self.run_preflight({}, 'Microsoft|Packages\n')
+        self.assertIn('Required OS package is not installed: required-package', output.getvalue())
         self.assertEqual(result, 79)
         self.assertIn('indextargets', check.call_args.args[0])
 

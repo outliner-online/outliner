@@ -277,6 +277,7 @@ scenarioTest("microsoft-only-no-ubuntu")(
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=79");
+        expect(log).toContain("Required OS package is not installed: lsof");
         expect(log).toContain("archive-unavailable stage=legacy-ubuntu-index-preflight");
         expect(log).toContain("microsoft-fixture-only");
         expect(log).toContain("MICROSOFT_ONLY_CONTROL_COMPLETE");

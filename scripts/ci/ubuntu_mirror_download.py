@@ -498,6 +498,8 @@ def legacy_archive_preflight(browser, deadline_ms):
     if not missing:
         print('APT-MIRROR legacy-preflight=not-required installed=all', flush=True)
         return 0
+    for package in missing:
+        print('Required OS package is not installed: ' + package, flush=True)
     # The caller has completed strict authenticated apt-get update. IndexTargets
     # describes enabled acquired indices, unlike source text or stale list files.
     output = subprocess.check_output([
