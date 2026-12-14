@@ -7,7 +7,12 @@ import { pathToFileURL } from "node:url";
 const files = [
     "client/src/components/GlobalTextArea.svelte",
     "client/src/lib/KeyEventHandler.ts",
+    "client/src/lib/Cursor.ts",
+    "client/src/lib/cursor/CursorTextUtils.ts",
     "client/src/components/EditorOverlay.svelte",
+    "client/src/components/OutlinerItem.svelte",
+    "client/src/lib/compositionTextareaLayout.ts",
+    "client/src/stores/EditorOverlayStore.svelte.ts",
 ];
 const sha256 = text => createHash("sha256").update(text).digest("hex");
 

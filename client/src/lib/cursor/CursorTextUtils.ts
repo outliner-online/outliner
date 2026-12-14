@@ -61,6 +61,12 @@ export function getVisualCaretLines(itemId: string): VisualCaretLine[] | null {
     }
 
     try {
+        const style = getComputedStyle(textElement);
+        const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
+        // Font fallback can give Latin and Japanese ranges different glyph-box
+        // heights on the same row. Normalize their half-leading before grouping
+        // rows, rather than treating the glyph-box top as the visual line top.
+        const lineTop = (rect: DOMRect) => rect.top + (rect.height - lineHeight) / 2;
         const carets: VisualCaretPosition[] = [];
         for (let offset = 0; offset <= textLength; offset += 1) {
             const boundary = textBoundaryAtOffset(textElement, offset);
@@ -86,11 +92,11 @@ export function getVisualCaretLines(itemId: string): VisualCaretLine[] | null {
                     probe.setStart(boundary.node, boundary.offset - 1);
                     probe.setEnd(boundary.node, boundary.offset);
                     const previous = probe.getBoundingClientRect();
-                    carets.push({ offset, x: previous.right, y: previous.top });
+                    carets.push({ offset, x: previous.right, y: lineTop(previous) });
                     continue;
                 }
             }
-            carets.push({ offset, x: rect.left, y: rect.top });
+            carets.push({ offset, x: rect.left, y: lineTop(rect) });
         }
 
         const lines: VisualCaretLine[] = [];

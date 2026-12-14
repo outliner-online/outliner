@@ -1,129 +1,134 @@
-# Native IME regression (Issue #5501)
+# Native IME regression (Issues #5501 and #6152)
 
 `.github/workflows/native-ime-regression.yml` verifies the shared editor input
 (`textarea.global-textarea`) with real OS-level Japanese input against a freshly built
-copy of the revision under test. It runs on pull requests that touch the input path or
-the harness, and on manual dispatch. Unlike the prepared PoC workflows, it never tests the
-archived PoC application pin.
+copy of the revision under test. It runs on relevant pull requests and manual dispatch,
+never against the archived PoC application pin.
 
-Both jobs record the application revision separately from the harness revision. Before
-any native test runs, `scripts/native-ime-regression/verify-served-revision.mjs` fetches
-the client source that Vite actually serves for `GlobalTextArea.svelte`,
-`KeyEventHandler.ts` and `EditorOverlay.svelte`, compares it byte for byte with the
-checkout's `HEAD`, and requires the application source trees to have no tracked
-modifications. A missing identity, failed assertion or unavailable observation makes the
-job fail. Nothing is skipped or downgraded to a pass.
+Both jobs record the application revision separately from the harness revision.
+`verify-served-revision.mjs` compares the bytes Vite actually serves with the checkout's
+`HEAD` for eight source files: `GlobalTextArea.svelte`, `KeyEventHandler.ts`, `Cursor.ts`,
+`CursorTextUtils.ts`, `EditorOverlay.svelte`, `OutlinerItem.svelte`,
+`compositionTextareaLayout.ts` and `EditorOverlayStore.svelte.ts`. It also requires
+clean tracked application source trees.
+Missing identity, assertions or required observations fail the job.
 
-## Ubuntu/X11 Firefox + Fcitx5 (AS-002)
+## Ubuntu/X11 Firefox + Fcitx5 (AS-002, IME-7d2c6a91)
 
-`scripts/native-ime-regression/ubuntu/` runs graphical Mozilla Firefox under Xvfb
-(1600×1600, 96 DPI, `devicePixelRatio` 1) and Openbox. It uses Fcitx5 with the GTK
-frontend (`GTK_IM_MODULE=fcitx`), Mozc, and inline preedit enabled. XTest
-(`xdotool`) supplies every keystroke. Selenium only navigates and reads the page.
+The harness runs graphical Mozilla Firefox under Xvfb (1600×1600, 96 DPI, DPR 1)
+and Openbox. Fcitx5 uses the GTK frontend (`GTK_IM_MODULE=fcitx`), Mozc and inline
+preedit. Every input keystroke comes from XTest (`xdotool`). Selenium navigates
+and reads the application; positive runs never inject composition events, Japanese
+text, focus, receiver geometry or application CSS.
 
-- **Calibration.** The harness moves the real X11 pointer to commanded screen points and
-  reads the trusted `mousemove` that Firefox reports. The CSS→screen conversion
-  (`mozInnerScreenX/Y`) must agree within 1px. The reference tab and the application tab
-  must share the same screen origin.
-- **Positive runs.** Four runs cover an empty item and an item after existing text, each
-  ending once with confirmation and once with cancellation.
-  - The run enters the editor through an OS click, then creates the item with ordinary
-    End/Enter handling and ordinary typing.
-  - A single composition grows from 5 to 40 kana and shrinks to 10.
-  - At each stage the harness converts, opens the native list, changes its selection with
-    Down, and samples placement.
-  - The run fails unless all of the following hold:
-    - the native candidate cursor/text or focused segment changes, and the inline preedit
-      matches the independently observed native selection;
-    - exactly one trusted composition covers the whole sequence;
-    - the composing text is rendered inline in the item;
-    - after confirmation, the canonical Y.Text and the rendered text equal the existing
-      text plus the selected candidate, with the caret right after it;
-    - after cancellation, the existing text and caret are restored;
-    - the native panel closes.
-- **Candidate identity.** The prepared PoC observer matches the published window
-  properties. On top of that, `identity.py` requires the X server's own record of the
-  window's owning client (X-Resource extension) to be the launched Fcitx5 daemon.
-  `_NET_WM_PID` alone can be forged; the owning client cannot.
-- **Native selection.** A test-only Fcitx5 addon (`selection-observer.cpp`) observes
-  `InputContextFlushUI` and reads the same `CandidateList` that classicui renders. It
-  records `cursorIndex()`, the selected candidate's text, and the native client-preedit
-  pieces with Mozc's `HighLight` formatting. This also identifies the focused segment.
-  The full candidate display label is preserved. Fcitx5's `toStringForCommit()` excludes
-  formatted `DontCommit` pieces. Legacy Mozc versions also embed script annotations
-  directly in candidate text; `selection.py` decodes only the three known Japanese
-  script labels in this kana-only corpus and rejects other ambiguous annotations.
-  It never uses preedit to infer the candidate value. The observer
-  does not change the engine, panel, or application. An atomic snapshot includes the
-  daemon PID, input-context UUID and increasing sequence number; missing, stale, foreign,
-  unfocused or ambiguous observations fail closed. X-Resource panel ownership is still
-  checked separately. This is a native model observer, not AT-SPI or OCR.
-  - The confirmation expectation replaces the native focused segment with the candidate
+- **Calibration.** Real X11 pointer positions must match Firefox's trusted mouse events
+  within 1px using `mozInnerScreenX/Y`. Both tabs share the same window and screen origin.
+  After focus clicks and before baseline geometry, the OS pointer is parked on neutral
+  desktop space. The harness records hovered rows and their comment-button heights and
+  requires no outline hover, so mobile hover controls cannot shift one tab's text region.
+- **Six positive scenarios.** Empty item, after-existing-text and right-edge item,
+  each with confirmation and cancellation. Ordinary OS clicks, End/Enter and typing
+  create the items.
+  - Right-edge runs resize the real Firefox window to 640px and type an ASCII prefix
+    until one to two kana widths remain in the actual text region.
+  - One native composition grows from 5 to 40 kana and shrinks to 10. Every stage
+    converts, opens the real candidate list, changes its selection with Down and
+    records placement.
+  - The input must soft-wrap during composition, match the whole item's text width,
+    and never widen document scroll width in any sampled stage or after the result.
+    Idle input mode is outside the composing-layout assertion.
+  - The right-edge long stage must actually occupy at least two visual lines.
+  - Native selection must change and independently match browser preedit. Exactly one
+    trusted composition covers the whole sequence.
+  - Confirmation requires canonical Y.Text and rendered text to equal the prefix plus
+    the native selected result, with the caret immediately after it. Cancellation
+    restores prefix and caret. The native panel must close and stay closed.
+- **Candidate identity.** `identity.py` verifies published window properties and the
+  X server's X-Resource record of the owning client. The owner must be the launched
+  Fcitx5 daemon; copying `_NET_WM_PID` alone cannot pass.
+- **Independent native selection.** The test-only Fcitx5 addon
+  (`selection-observer.cpp`) reads `CandidateList` on `InputContextFlushUI`, including
+  `cursorIndex()`, selected candidate text and the focused `HighLight` preedit segment.
+  It does not change the engine, panel or application.
+  - Atomic snapshots include daemon PID, context UUID and an increasing sequence.
+    Missing, stale, foreign, unfocused or ambiguous observations fail.
+  - `selection.py` decodes only three known legacy script labels in this kana corpus;
+    candidate text is never inferred from browser preedit.
+  - Confirmation expectations replace the native focused segment with the candidate
     read from the list, keeping other native segments. Browser preedit and trusted
-    `compositionend` data must independently agree with this expectation.
-  - `--check-selection` runs the observer preflight on a real Firefox reference textarea,
-    without application services. It covers native selection changes, all three reading
-    lengths, confirmation, cancellation and the selection negative controls.
-- **Placement verdict** (`verdict.py`). Every sample is compared with a normal
-  `wrap="off"` textarea (no padding or border) in a second tab of the same window. That
-  reference has the item's font, line height and existing text prefix and receives the
-  same keystrokes. Its left edge is offset by the measured prefix width, so the first
-  composing glyph still starts at the application's composing glyph.
-  - **Placing the reference.** Before each pair, a throwaway one-kana composition in the
-    item measures where its first composing glyph is drawn. That composition is then
-    cancelled and its panel must close. The reference is placed so its glyph box
-    coincides with the measured one.
-  - **Surrounding text.** The prefix must match as well: Mozc uses it when selecting
-    candidates, so an empty reference cannot stand in for an application item after
-    existing text. Cancellation must restore the prefix in the reference.
-  - **Learning.** Even when Mozc learns from confirmations, the selected candidate text,
-    focused segment (index and character range), and full native conversion must match
-    the reference exactly. An incomparable pair is repeated at most three times, with
-    separate evidence for every attempt. Editing outcomes and all other placement
-    checks remain mandatory on every attempt; only native selection mismatches can
-    trigger retries. Exhaustion fails the scenario, with no fallback to reading-only
-    matching. Candidate ordering can be investigated using the saved native snapshots.
-  - A sample passes only if all of these hold:
-    - the reading, keys, native selected text/segment, font and input start match the reference;
-    - there is room below the line for the panel in both observations;
-    - the panel covers neither observation's displayed composing glyphs by more than 2px;
-    - `(panel left − first composing glyph)` differs from the reference by at most 2px.
-- **Tolerances.** They are declared in `verdict.py` before any observation and come from
-  rounding alone. Each relative offset mixes one integer X11 coordinate with one
-  sub-pixel layout coordinate. Calibration error is common to both tabs.
+    `compositionend` must independently agree.
+  - `--check-selection` exercises the observer, all three reading lengths,
+    confirmation/cancellation and selection negative controls on a reference textarea
+    without application services.
+- **Matched soft-wrap reference.** A second tab contains an ordinary opaque native
+  textarea, with the same complete prefix, text-region origin, width, font metrics,
+  line height and wrapping properties as the item.
+  - A throwaway one-kana composition measures the real item region, then is cancelled
+    without confirmation or learning. The reference is positioned before composition.
+  - `layout.js` groups actual DOM Range fragments into visual lines and measures the
+    independently observed focused segment. Its extra measuring element exists only
+    in the reference fixture; it never modifies the production input.
+  - The native selected result, focused segment and reading must match exactly.
+    Only incomparable native selection permits up to three paired attempts, all
+    retained. Exhaustion fails; there is no reading-only fallback.
+  - Comparable pairs must have identical composing-line and selected-segment geometry.
+    Glyphs stay within the text region horizontally. The current anchor line must
+    be visible; an arbitrarily long composition need not fit the viewport entirely.
+- **Native reading visibility.** Every short/long/shrunk stage also captures the real
+  kana reading before conversion, for both application and opaque native reference.
+  Before one screenshot, native value and preedit must agree and remain unchanged
+  across two rendering frames (bounded to two seconds). This read-only paint barrier
+  does not retry screenshots until visibility passes; its before/after state is retained.
+  Each glyph inside the viewport and unobscured by an owned native candidate panel
+  must have at least 48/255 luminance contrast in its interior. The outer fifth is
+  excluded so native underlines or borders alone cannot pass as a visible glyph.
+  A solid opaque native background with transparent text fails even if other glyphs
+  remain readable. Each observation retains the full screenshot and individual glyph
+  rectangles, measured contrast and explicit occlusion reasons. At least one unobscured
+  glyph must be observed; missing evidence fails. This fixed-corpus check is a visibility
+  regression signal, not OCR or proof of candidate identity.
+- **Native placement verdict.** The ordinary reference determines which visual line
+  of the focused segment the platform anchors to. The application must correspond to
+  that same line, without assuming that the OS always selects the final character.
+  - Both `panel left − anchor-line left` and `panel top − anchor-line bottom` must
+    differ from the reference by at most **2px**.
+  - The panel must not cover the current anchor line by more than **2px**. Later,
+    non-active lines may be covered when the normal native reference behaves that way.
+    This deliberately replaces the old all-preedit non-overlap rule for wrapped text.
+  - The desktop leaves room below every composing line for the panel, excluding
+    desktop-edge relocation from this specific comparison.
+  - Tolerances are declared before observations and derive from integer X11 versus
+    sub-pixel layout rounding. They are never widened from observed results.
 - **Live negative controls.**
-  - Resize the actual X11 panel by 3px and send an Expose redraw, without changing
-    its native selection. The old pixel/size rule would accept this as a selection
-    change; the native predicate must reject it. Restore and verify the original
-    panel size before confirmation.
-  - Holding a live panel observation fixed, separately corrupt the measured browser
-    preedit and trusted commit text. Both mismatches must be rejected. These are mutations
-    of live evidence, like the Windows outcome controls; they do not simulate IME output.
-    The original and corrupted observations are preserved. The report requires all three
-    selection controls in addition to the placement/identity controls.
-  - Latin input with no panel is rejected, including when the active flags are forced.
-  - A foreign X11 window that copies the panel's name, class, type and even the daemon's
-    `_NET_WM_PID` is rejected.
-  - A deliberately defective proxy shifted 60px right (displacement without overlap) and
-    one shifted up 1.25em (overlap without displacement) each fail for exactly the
-    expected reason only, by more than the tolerance. The defect is injected as a style
-    that exists only during that run and is verified removed afterwards.
+  - Resize the real candidate panel by 3px and redraw without changing selection.
+    The native selection predicate must reject that change, then the panel is restored.
+  - With native evidence held fixed, corrupt browser preedit and trusted commit text;
+    both must be rejected and the original/corrupted evidence retained.
+  - Corrupt one actual reading-glyph observation to zero contrast while retaining
+    the native reading and all other measured glyphs. The visibility predicate must
+    reject it; the original and corrupted observations are preserved.
+  - Reject Latin input without a panel, even with forced active flags, and a foreign
+    window copying all public candidate properties and `_NET_WM_PID`.
+  - Shift the receiver 60px right: only horizontal correspondence fails. Shift it
+    60px down: only vertical correspondence fails. These placement controls use a
+    1100px-tall native browser window and verify 80px of viewport room below the
+    input plus the injected 60px shift, preventing unrelated browser auto-scroll.
+  - Shift it up 1.25em: current-line overlap and vertical correspondence both fail,
+    while horizontal correspondence remains valid. These defective styles exist
+    only in their negative runs and are verified removed afterwards.
 
-- **What the verdict found in the application.** The first runs showed defects that the
-  Chromium specs had not caught. Both were fixed, and
-  `client/e2e/core/ime-proxy-line-alignment-c4e7a2d9.spec.ts` now covers them:
-  - **Empty items: 4px to the right and ~5px overlap.** The panel anchors at the proxy
-    textarea's caret, so the proxy's UA padding/border and the 4px selection lift in
-    `EditorOverlay` moved the anchor. The proxy now has no padding or border, and its
-    top comes from the caret's line box (`caretLineTop`).
-  - **After existing text: 4px to the right.** The proxy mirrors the whole item but is
-    only as wide as the composition. Its scroll was clamped 4px short, because that
-    caret room was part of the width. `GlobalTextArea` now scrolls the text before the
-    composition start exactly out of view, and keeps the caret room as right padding.
+The old one-row/fixed-start proxy claims are superseded by #6152. Browser layout is
+covered by `client/e2e/core/ime-composition-wrap-layout-7d2c6a91.spec.ts`; synthetic
+browser composition is not OS candidate evidence. Native root screenshots and panel
+crops retain the actual visual result. Position success alone does not establish
+clause-decoration legibility on every platform.
 
-`results.json` contains every assertion with its measured values. The other evidence is
-`calibration.json`, root screenshots, panel crops and per-sample window records.
-`report.py` turns these into `verdict.json` and the job summary.
+`results.json` retains assertions, paired observations and controls. `report.py`
+requires all six scenarios, actual wrapped line counts, three measured stages, both
+position observations, per-stage reading visibility and the vertical/visibility negative
+controls before reporting success.
+Other evidence includes calibration, root screenshots, panel crops, native window
+records and `native-regression.log` (also emitted to standard output).
 
 ## Windows Firefox + Microsoft Japanese IME (AS-003)
 
@@ -132,7 +137,8 @@ Automation candidate selection, and strict canonical Y.Text/cursor assertions. T
 application, however, is the evaluated revision checked out separately into
 `work/native-ime-app`. `scripts/native-ime-regression/windows/start-backend.ps1` builds
 it in the same WSL2 Linux Compose backend and verifies the image label and the served
-source. All PoC capabilities A–K must pass. `report.py` additionally requires:
+source. All PoC capabilities A–K must pass. This job establishes native editing results;
+it does not establish wrapped candidate placement on Windows. `report.py` additionally requires:
 
 - the one- and two-caret confirmation and cancellation scenarios, with confirmed text
   taken from the selected native candidate;

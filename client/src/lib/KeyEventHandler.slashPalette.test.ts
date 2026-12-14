@@ -64,6 +64,7 @@ vi.mock("../utils/itemUtils", () => ({
 
 const { commandPaletteStore } = await import("../stores/CommandPaletteStore.svelte");
 const { KeyEventHandler } = await import("./KeyEventHandler");
+const { editorOverlayStore: overlayStore } = await import("../stores/EditorOverlayStore.svelte");
 
 // handleInput both opens the palette and applies the slash to the model,
 // exactly as it does for a real keystroke.
@@ -74,11 +75,44 @@ const typeSlash = () => {
 describe("KeyEventHandler slash command palette", () => {
     beforeEach(() => {
         commandPaletteStore.hide();
+        overlayStore.isComposing = false;
         node.text = "alpha";
         cursor.offset = 5;
         cursor.itemId = "item1";
         vi.clearAllMocks();
     });
+
+    it.each([
+        { name: "native composition event", eventComposing: true, storeComposing: false, keyCode: 0 },
+        { name: "active composition session", eventComposing: false, storeComposing: true, keyCode: 0 },
+        { name: "browser final IME key", eventComposing: false, storeComposing: false, keyCode: 229 },
+    ])("leaves IME keys to the browser during $name and resumes on the next independent key",
+        ({ eventComposing, storeComposing, keyCode }) => {
+            typeSlash();
+            overlayStore.isComposing = storeComposing;
+            const selectedIndex = commandPaletteStore.selectedIndex;
+            for (const key of [" ", "Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
+                const event = new KeyboardEvent("keydown", {
+                    key,
+                    isComposing: eventComposing,
+                    keyCode,
+                    cancelable: true,
+                });
+                KeyEventHandler.handleKeyDown(event);
+                expect(event.defaultPrevented).toBe(false);
+                expect(commandPaletteStore.isVisible).toBe(true);
+                expect(commandPaletteStore.query).toBe("");
+                expect(commandPaletteStore.selectedIndex).toBe(selectedIndex);
+                expect(node.text).toBe("alpha/");
+                expect(cursor.offset).toBe(6);
+            }
+            overlayStore.isComposing = false;
+            const next = new KeyboardEvent("keydown", { key: "d", cancelable: true });
+            KeyEventHandler.handleKeyDown(next);
+            expect(next.defaultPrevented).toBe(true);
+            expect(commandPaletteStore.query).toBe("d");
+            expect(node.text).toBe("alpha/d");
+        });
 
     it("keeps the character before the slash when the palette opens at the end of an item", () => {
         typeSlash();

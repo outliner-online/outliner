@@ -4,12 +4,13 @@
 <style>
     html, body { margin: 0; background: #fff; color: #222; }
     #calibration { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-    /* A normal, non-soft-wrapping textarea. Its font, line height and position are set
-       to match the application's displayed composing line before each reference run. */
+    /* An ordinary soft-wrapping textarea. Match the item's whole text region and
+       typography before input; the browser owns its composition value and selection. */
     #reference { position: absolute; margin: 0; padding: 0; border: 0; outline: none; resize: none;
-        overflow: hidden; background: #fff; color: #222; width: 1200px; }
-    #measure { position: absolute; left: -10000px; top: 0; white-space: pre; }
+        overflow: hidden; background: #fff; color: #222; white-space: pre-wrap; box-sizing: border-box; }
+    #measure { position: absolute; visibility: hidden; padding: 0; border: 0; margin: 0;
+        white-space: pre-wrap; box-sizing: border-box; pointer-events: none; }
 </style>
 <div id="calibration"></div>
-<textarea id="reference" wrap="off" aria-label="Native IME placement reference"></textarea>
-<span id="measure"></span>
+<textarea id="reference" wrap="soft" aria-label="Native IME placement reference"></textarea>
+<div id="measure" aria-hidden="true"></div>

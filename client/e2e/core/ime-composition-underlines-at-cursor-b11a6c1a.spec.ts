@@ -2,46 +2,49 @@ import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
 /** @feature IME-0003
- *  Title   : IME composition underline follows active cursor
+ *  Title   : Native IME composition presentation follows the active cursor
  *  Source  : docs/client-features.yaml
  */
 import { expect, test } from "@playwright/test";
+import { activateItemByText, itemText, nativeIme } from "../utils/imeProxyHelpers";
+import { expectWrappedComposition, localCursors, readWrappedComposition } from "../utils/imeWrapHelpers";
 import { TestHelpers } from "../utils/testHelpers";
 
-test.describe("IME-0003: IME composition underline follows cursor", () => {
-    test.beforeEach(async ({ page }, testInfo) => {
-        await TestHelpers.seedProjectAndNavigate(page, testInfo);
-    });
+test.describe("IME-0003: Native composition presentation lifecycle", () => {
+    test("native preedit paint replaces the primary custom caret only during composition",
+        async ({ page }, testInfo) => {
+            await TestHelpers.seedProjectAndNavigate(page, testInfo, ["前後"]);
+            const id = await activateItemByText(page, "前後");
+            await page.keyboard.press("Home");
+            await page.keyboard.press("ArrowRight");
+            const input = page.locator("textarea.global-textarea");
+            const originalNode = await input.elementHandle();
+            const session = await nativeIme(page);
 
-    test("textarea has ime-input class during composition", async ({ page }) => {
-        const item = page.locator(".outliner-item.page-title");
-        if (await item.count() === 0) {
-            const visible = page.locator(".outliner-item").filter({ hasText: /.*/ });
-            await visible.first().locator(".item-content").click({ force: true });
-        } else {
-            await item.locator(".item-content").click({ force: true });
-        }
+            // CDP exercises native preedit paint on the production input. Actual OS
+            // candidate positioning and platform underline rendering need native evidence.
+            await session.compose("にほんご");
+            await expect.poll(() => itemText(page, id)).toBe("前にほんご後");
+            await expect(input).toHaveClass(/ime-input/);
+            await expect(input).toHaveValue("前にほんご後");
+            expectWrappedComposition(await readWrappedComposition(page, id));
+            const masked = page.locator(`.outliner-item[data-item-id="${id}"] .native-preedit-glyph`);
+            await expect(masked).toHaveText("にほんご");
+            await expect(page.locator(".cursor.native-composition")).toHaveCSS("visibility", "hidden");
+            await testInfo.attach("native-preedit-presentation", {
+                body: await page.screenshot(),
+                contentType: "image/png",
+            });
 
-        const textarea = page.locator("textarea.global-textarea");
-        await textarea.waitFor({ state: "visible" });
-        await textarea.focus();
-        await TestHelpers.waitForCursorVisible(page);
-
-        await page.evaluate(() => {
-            const el = document.querySelector("textarea.global-textarea")!;
-            el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
-            el.dispatchEvent(new CompositionEvent("compositionupdate", { data: "a" }));
+            await session.commit("日本語");
+            await expect.poll(() => itemText(page, id)).toBe("前日本語後");
+            await expect(input).not.toHaveClass(/ime-input/);
+            await expect(input).toHaveCSS("opacity", "0");
+            await expect(masked).toHaveCount(0);
+            await expect(page.locator(".cursor.native-composition")).toHaveCount(0);
+            await expect.poll(() => localCursors(page)).toEqual([{ itemId: id, offset: 4 }]);
+            expect(await originalNode!.evaluate(node => node === document.querySelector("textarea.global-textarea")))
+                .toBe(true);
+            await expect(input).toBeFocused();
         });
-        await page.waitForTimeout(50);
-        await expect(textarea).toHaveClass(/ime-input/);
-        const width = await textarea.evaluate(el => parseFloat(getComputedStyle(el).width));
-        expect(width).toBeGreaterThan(1);
-
-        await page.evaluate(() => {
-            const el = document.querySelector("textarea.global-textarea")!;
-            el.dispatchEvent(new CompositionEvent("compositionend", { data: "a" }));
-        });
-        await page.waitForTimeout(50);
-        await expect(textarea).not.toHaveClass(/ime-input/);
-    });
 });

@@ -1,33 +1,32 @@
-"""Automatic REQ-002/REQ-008 placement verdict for one matched observation pair.
+"""Strict native placement verdict for a matched soft-wrapping textarea pair.
 
-All coordinates are X11 root (screen) pixels. Browser rectangles are converted with
-mozInnerScreenX/Y at devicePixelRatio 1; the run proves that conversion against real
-pointer events (see ``calibration_verdict``) before any placement verdict is evaluated.
-
-The tolerances below are declared before any observation and are never derived from,
-or widened by, the observations they judge.
+All coordinates are X11 screen pixels after trusted pointer calibration at DPR 1.
+The normal reference determines which visual line the platform anchors to; the
+application must match that same line, including both horizontal and vertical offsets.
 """
 from selection import matched_selection
 
-# Pointer-event calibration: a commanded X11 pointer position must be reported back by
-# Firefox at the same CSS position. Pointer coordinates are integers, while
-# mozInnerScreenX/Y and layout rectangles may carry sub-pixel fractions, so at most one
-# pixel of disagreement is attributable to rounding.
+# Coordinate rounding is declared before observations, never fitted to them.
 CALIBRATION_LIMIT_PX = 1
-
-# Horizontal anchor comparison. Each relative offset (panel left - first composing glyph)
-# mixes one integer X11 panel coordinate with one sub-pixel layout coordinate, so each
-# carries < 1px rounding. The difference of the application and reference offsets
-# therefore carries < 2px. Calibration error is common to both observations (same
-# Firefox window, same conversion), so it cancels in this difference.
+# A relative offset combines an integer X11 coordinate and a sub-pixel layout
+# coordinate. The difference between two such offsets carries less than 2px.
 HORIZONTAL_TOLERANCE_PX = 2
-
-# Overlap between the panel and the displayed composing line, in absolute screen
-# coordinates: < 1px layout/panel rounding plus <= CALIBRATION_LIMIT_PX conversion error.
+VERTICAL_TOLERANCE_PX = 2
 OVERLAP_TOLERANCE_PX = 2
-
-# Room required below the composing line so native desktop-edge relocation cannot occur.
 ROOM_BELOW_MARGIN_PX = 8
+
+# The fixed high-contrast kana corpus must contain strokes in each unobscured glyph's
+# interior. Solid native backgrounds do not establish that glyphs are readable.
+MIN_GLYPH_CONTRAST = 48
+
+
+def glyph_visibility_verdict(glyphs):
+    visible = [(index, glyph) for index, glyph in enumerate(glyphs) if not glyph.get("excluded")]
+    failed = [index for index, glyph in visible
+              if not isinstance(glyph.get("contrast"), (int, float))
+              or not MIN_GLYPH_CONTRAST <= glyph["contrast"] <= 255]
+    return dict(ok=bool(visible) and not failed, checked_glyphs=len(visible), total_glyphs=len(glyphs),
+                failed_glyphs=failed, minimum_contrast=MIN_GLYPH_CONTRAST)
 
 
 def utf16_length(text):
@@ -50,7 +49,7 @@ def _intersection(a, b):
 
 
 def coverage(panel, line_rects):
-    """Largest covered extent of any displayed composing-line rectangle by the panel."""
+    """Largest covered extent of one supplied visual-line rectangle."""
     worst = dict(width=0.0, height=0.0)
     for rect in line_rects:
         width, height = _intersection(panel, rect)
@@ -64,52 +63,97 @@ def panel_rect(window):
                 bottom=window["y"] + window["height"])
 
 
-def placement_verdict(app, reference, screen_height):
-    """Judge one application sample against its matched normal-textarea reference.
+def matching_rects(left, right):
+    return bool(left) and len(left) == len(right) and all(
+        abs(a[key] - b[key]) <= HORIZONTAL_TOLERANCE_PX
+        for a, b in zip(left, right) for key in ("left", "top", "right", "bottom"))
 
-    Each sample: dict(text, reading, font, panel=X11 window record, glyph_left, line_rects).
-    Returns a machine-readable verdict; ``ok`` is True only if every assertion passes.
+
+def anchor_index(reference):
+    """Select the native reference's anchored line, not an application's claimed anchor.
+
+    With room below every composing line, the platform's panel is below its anchor.
+    A selected clause can itself wrap. Use the nearest preceding visual line of that
+    independently observed native clause; later non-active lines may be covered.
     """
+    eligible = [(index, rect) for index, rect in enumerate(reference["segment_rects"])
+                if rect["bottom"] <= reference["panel"]["y"] + OVERLAP_TOLERANCE_PX]
+    return max(eligible, key=lambda pair: pair[1]["bottom"])[0] if eligible else None
+
+
+def placement_verdict(app, reference, screen_height):
+    """Fail unless native selection, wrapped layout and both anchor offsets agree."""
     checks = []
 
     def check(name, passed, **measured):
         checks.append(dict(name=name, passed=bool(passed), **measured))
 
-    # A learned candidate order must never weaken the like-for-like comparison.
     check("matched-reference-reading", app["reading"] == reference["reading"]
           and app["keys"] == reference["keys"] and app["prefix"] == reference["prefix"],
-          app_text=app["text"], reference_text=reference["text"],
           app_reading=app["reading"], reference_reading=reference["reading"],
           app_prefix=app["prefix"], reference_prefix=reference["prefix"])
-    check("matched-reference-native-selection", bool(app.get("selection") and reference.get("selection"))
-          and matched_selection(app["selection"], reference["selection"]),
+    comparable = bool(app.get("selection") and reference.get("selection")) \
+        and matched_selection(app["selection"], reference["selection"])
+    check("matched-reference-native-selection", comparable,
           application=app.get("selection"), reference=reference.get("selection"))
     check("matched-reference-font", app["font"] == reference["font"], app_font=app["font"],
           reference_font=reference["font"])
     check("matched-input-start", abs(app["glyph_left"] - reference["glyph_left"]) <= HORIZONTAL_TOLERANCE_PX
-          and abs(app["line_rects"][0]["top"] - reference["line_rects"][0]["top"]) <= HORIZONTAL_TOLERANCE_PX,
+          and abs(app["line_rects"][0]["top"] - reference["line_rects"][0]["top"]) <= VERTICAL_TOLERANCE_PX,
           app_start=[app["glyph_left"], app["line_rects"][0]["top"]],
-          reference_start=[reference["glyph_left"], reference["line_rects"][0]["top"]],
-          tolerance_px=HORIZONTAL_TOLERANCE_PX)
+          reference_start=[reference["glyph_left"], reference["line_rects"][0]["top"]])
+    check("matched-text-region-width", abs((app["region"]["right"] - app["region"]["left"])
+          - (reference["region"]["right"] - reference["region"]["left"])) <= HORIZONTAL_TOLERANCE_PX,
+          application=app["region"], reference=reference["region"])
+    # Different selected strings cannot supply a like-for-like placement comparison.
+    # This remains a failed verdict and can only enter the bounded native-match retry.
+    if comparable:
+        check("matched-composition-lines", matching_rects(app["line_rects"], reference["line_rects"]),
+              application=app["line_rects"], reference=reference["line_rects"])
+        check("matched-focused-segment-lines", matching_rects(app["segment_rects"], reference["segment_rects"]),
+              application=app["segment_rects"], reference=reference["segment_rects"])
+    index = anchor_index(reference)
+    check("reference-anchor-line-observed", index is not None, segment_rects=reference["segment_rects"],
+          panel=reference["panel"])
+    anchors = {}
     for label, sample in (("application", app), ("reference", reference)):
-        panel = panel_rect(sample["panel"])
         line_bottom = max(r["bottom"] for r in sample["line_rects"])
-        room = screen_height - line_bottom
-        check(f"{label}-room-below", room >= sample["panel"]["height"] + ROOM_BELOW_MARGIN_PX,
+        check(f"{label}-room-below", screen_height - line_bottom >= sample["panel"]["height"] + ROOM_BELOW_MARGIN_PX,
               line_bottom=line_bottom, panel_height=sample["panel"]["height"], screen_height=screen_height)
-        covered = coverage(panel, sample["line_rects"])
+        check(f"{label}-composition-within-text-region", all(
+            rect["left"] >= sample["region"]["left"] - HORIZONTAL_TOLERANCE_PX
+            and rect["right"] <= sample["region"]["right"] + HORIZONTAL_TOLERANCE_PX
+            for rect in sample["line_rects"]), region=sample["region"], line_rects=sample["line_rects"])
+        if not comparable:
+            continue
+        present = index is not None and index < len(sample["segment_rects"])
+        check(f"{label}-anchor-line-present", present, anchor_index=index)
+        if not present:
+            continue
+        anchor = anchors[label] = sample["segment_rects"][index]
+        viewport = sample["viewport"]
+        check(f"{label}-anchor-line-visible", all(
+            anchor[key] >= viewport[key] - OVERLAP_TOLERANCE_PX for key in ("left", "top"))
+            and all(anchor[key] <= viewport[key] + OVERLAP_TOLERANCE_PX for key in ("right", "bottom")),
+            anchor=anchor, viewport=viewport)
+        covered = coverage(panel_rect(sample["panel"]), [anchor])
         check(f"{label}-panel-does-not-cover-composing-line",
-              min(covered["width"], covered["height"]) <= OVERLAP_TOLERANCE_PX,
-              covered_width=covered["width"], covered_height=covered["height"],
-              tolerance_px=OVERLAP_TOLERANCE_PX, panel=panel, line_rects=sample["line_rects"])
-    app_offset = app["panel"]["x"] - app["glyph_left"]
-    reference_offset = reference["panel"]["x"] - reference["glyph_left"]
-    displacement = app_offset - reference_offset
-    check("no-additional-horizontal-displacement", abs(displacement) <= HORIZONTAL_TOLERANCE_PX,
-          application_offset=app_offset, reference_offset=reference_offset,
-          displacement_px=displacement, tolerance_px=HORIZONTAL_TOLERANCE_PX)
+              min(covered.values()) <= OVERLAP_TOLERANCE_PX,
+              covered_width=covered["width"], covered_height=covered["height"], anchor=anchor,
+              tolerance_px=OVERLAP_TOLERANCE_PX)
+    displacement = vertical = None
+    if comparable and len(anchors) == 2:
+        displacement = (app["panel"]["x"] - anchors["application"]["left"]) \
+            - (reference["panel"]["x"] - anchors["reference"]["left"])
+        vertical = (app["panel"]["y"] - anchors["application"]["bottom"]) \
+            - (reference["panel"]["y"] - anchors["reference"]["bottom"])
+        check("no-additional-horizontal-displacement", abs(displacement) <= HORIZONTAL_TOLERANCE_PX,
+              displacement_px=displacement, tolerance_px=HORIZONTAL_TOLERANCE_PX)
+        check("no-additional-vertical-displacement", abs(vertical) <= VERTICAL_TOLERANCE_PX,
+              displacement_px=vertical, tolerance_px=VERTICAL_TOLERANCE_PX)
+    covered = coverage(panel_rect(app["panel"]), [anchors["application"]]) if "application" in anchors else None
     return dict(ok=all(c["passed"] for c in checks), checks=checks, displacement_px=displacement,
-                covered=coverage(panel_rect(app["panel"]), app["line_rects"]))
+                vertical_displacement_px=vertical, anchor_index=index, anchors=anchors, covered=covered)
 
 
 def failed_checks(verdict):

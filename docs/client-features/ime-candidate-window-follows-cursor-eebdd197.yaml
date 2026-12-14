@@ -5,5 +5,8 @@ category: cursor-management
 status: implemented
 tests:
 - client/e2e/core/ime-candidate-window-follows-cursor-eebdd197.spec.ts
+- client/e2e/core/ime-composition-native-selection-7d2c6a91.spec.ts
 acceptance:
-- Hidden textarea used for IME input is positioned at the last active cursor so the OS candidate window appears at the correct location
+- Outside composition, the persistent input proxy follows the active editing caret so a new native composition starts from the expected item and offset.
+- During Text composition, the native textarea shares the captured item's full raw-text region and wrapping; its native selection supplies the OS candidate anchor as specified in IME-7d2c6a91.
+- Browser geometry tests verify the input surface and selection; native candidate placement is verified separately by the OS IME regression harness described in docs/native-ime-regression.md.

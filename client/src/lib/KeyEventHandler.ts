@@ -766,6 +766,10 @@ export class KeyEventHandler {
             if (!commandPaletteStore.isVisible) return;
         }
         if (isForeignInput(event.target) || isForeignInput(document.activeElement)) return;
+        // The IME owns these keys, including browsers whose final composition
+        // key reports keyCode 229 after isComposing has already become false.
+        // Leave its default action intact and resume normal handling on the next key.
+        if (event.isComposing || store.isComposing || event.keyCode === 229) return;
         const k = (event as KeyboardEvent).key;
 
         // Command Palette Interaction
@@ -1786,19 +1790,7 @@ export class KeyEventHandler {
             diagramComposition.update(data);
             return;
         }
-        const cursorInstances = store.getLocalCursorInstances();
-        // Remove previous intermediate characters
-        if (KeyEventHandler.lastCompositionLength > 0) {
-            cursorInstances.forEach(cursor => {
-                for (let i = 0; i < KeyEventHandler.lastCompositionLength; i++) {
-                    cursor.deleteBackward();
-                }
-            });
-        }
-        // Insert new intermediate characters
-        if (data.length > 0) {
-            cursorInstances.forEach(cursor => cursor.insertText(data));
-        }
+        KeyEventHandler.replaceCompositionText(data);
         KeyEventHandler.lastCompositionLength = data.length;
         store.setCompositionLength(data.length);
     }
@@ -1812,21 +1804,35 @@ export class KeyEventHandler {
             diagramComposition.end(data);
             return;
         }
-        const cursorInstances = store.getLocalCursorInstances();
-        // Remove intermediate characters
-        if (KeyEventHandler.lastCompositionLength > 0) {
-            cursorInstances.forEach(cursor => {
-                for (let i = 0; i < KeyEventHandler.lastCompositionLength; i++) {
-                    cursor.deleteBackward();
-                }
-            });
-        }
-        // Insert confirmed characters
-        if (data.length > 0) {
-            cursorInstances.forEach(cursor => cursor.insertText(data));
-        }
+        KeyEventHandler.replaceCompositionText(data);
         KeyEventHandler.lastCompositionLength = 0;
         store.setCompositionLength(0);
+    }
+
+    /** Apply the existing local preedit edits at current CRDT-relative caret positions. */
+    private static replaceCompositionText(data: string) {
+        const cursors = store.getLocalCursorInstances();
+        if (KeyEventHandler.lastCompositionLength > 0) {
+            for (const cursor of cursors) {
+                cursor.rebaseOffsetFromAnchor();
+                for (let index = 0; index < KeyEventHandler.lastCompositionLength; index++) {
+                    cursor.deleteBackward();
+                }
+            }
+        }
+        if (data.length > 0) {
+            for (const cursor of cursors) {
+                cursor.rebaseOffsetFromAnchor();
+                cursor.insertText(data);
+            }
+        }
+        // A later insertion/deletion can shift a caret processed earlier in the
+        // same item. Publish its final resolved offset without rewriting text.
+        for (const cursor of cursors) {
+            const previousOffset = cursor.offset;
+            cursor.rebaseOffsetFromAnchor();
+            if (cursor.offset !== previousOffset) cursor.applyToStore();
+        }
     }
 
     /**

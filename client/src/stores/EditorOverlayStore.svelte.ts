@@ -1,5 +1,6 @@
 import { tick } from "svelte";
 import * as Y from "yjs";
+import type { CompositionCaretGeometry } from "../lib/compositionTextareaLayout";
 import { Cursor } from "../lib/Cursor"; // Import Cursor class
 import { isForeignInput } from "../lib/KeyEventHandler";
 import { notifyLocalCursorIntent } from "../lib/localCursorIntent";
@@ -169,10 +170,18 @@ export class EditorOverlayStore {
     animationPaused = $state<boolean>(false);
     // IME composition state
     isComposing = $state<boolean>(false);
-    // Character length of the in-progress IME composition text.
-    // The cursor sits at the end of the composition, so subtracting this
-    // length yields the composition start offset (candidate window anchor).
-    compositionLength = 0;
+    // Composition length remains part of the existing model-editing protocol.
+    compositionLength = $state(0);
+    // The native input belongs to one primary Text item for the whole session.
+    // These fields affect presentation only; native selection never replaces the
+    // logical local-caret set while a composition is in progress.
+    compositionOwner = $state<{ itemId: string; cursorId: string; } | undefined>(undefined);
+    compositionNativeValue = $state<string | undefined>(undefined);
+    compositionStartOffset = $state(0);
+    compositionSelection = $state({ start: 0, end: 0, direction: "none" });
+    compositionGeometryVersion = $state(0);
+    private compositionLayoutUpdater: (() => CompositionCaretGeometry | undefined) | undefined;
+    private pendingCompositionItemId: string | undefined;
     // Holds the textarea element of GlobalTextArea
     textareaRef: HTMLTextAreaElement | null = null;
     suppressSelectionResync = false;
@@ -916,12 +925,115 @@ export class EditorOverlayStore {
         this.notifyChange();
     }
 
+    private resolveNativeCompositionOwner(expectedItemId?: string): { itemId: string; cursorId: string; } | undefined {
+        const activeId = this.getActiveItem();
+        const textarea = this.textareaRef;
+        const nativeOffset = textarea?.selectionDirection === "backward"
+            ? textarea.selectionStart
+            : textarea?.selectionEnd;
+        // Adding a secondary caret can change activeItemId without replacing
+        // the native buffer. Match the buffer before choosing an active caret.
+        const candidates = Object.values(this.cursors).filter(cursor =>
+            (cursor.userId ?? "local") === "local"
+            && (!expectedItemId || cursor.itemId === expectedItemId)
+            && textarea?.value === this.getItemMirrorText(cursor.itemId)
+        );
+        const cursor = candidates.find(candidate => candidate.itemId === activeId && candidate.offset === nativeOffset)
+            ?? candidates.find(candidate => candidate.offset === nativeOffset)
+            ?? candidates.find(candidate => candidate.itemId === activeId)
+            ?? candidates.find(candidate => candidate.isActive)
+            ?? candidates.at(-1);
+        const row = cursor && typeof document !== "undefined"
+            ? document.querySelector(`.outliner-item[data-item-id="${escapeId(cursor.itemId)}"]`)
+            : undefined;
+        const isDiagram = cursor && this.cursorInstances.get(cursor.cursorId)?.isOnDiagramOccurrence();
+        // Capture Text ownership even if its host disappears. Missing Text
+        // geometry must not fall back to the unrelated Diagram bridge.
+        return cursor && !isDiagram && row?.getAttribute("data-text-editable") !== "false"
+            ? { itemId: cursor.itemId, cursorId: cursor.cursorId }
+            : undefined;
+    }
+
     setIsComposing(value: boolean) {
+        if (value) {
+            // Diagram sessions own their whole captured cursor set, including
+            // ordinary Text recipients whose preedit must remain ephemeral.
+            const hasDiagramParticipant = this.getLocalCursorInstances().some(cursor => cursor.isOnDiagramOccurrence());
+            this.compositionOwner = hasDiagramParticipant ? undefined : this.resolveNativeCompositionOwner();
+            const textarea = this.textareaRef;
+            const first = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionStart) : undefined;
+            const last = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionEnd) : undefined;
+            // The native composition starts before a cross-item replacement is
+            // applied. Its buffer still joins the old items with newlines, and
+            // deleting the range may replace the logical cursor itself.
+            const survivingText = first && typeof document !== "undefined"
+                ? document.querySelector(
+                    `.outliner-item[data-item-id="${escapeId(first.itemId)}"][data-text-editable="true"]`,
+                )
+                : undefined;
+            this.pendingCompositionItemId = !hasDiagramParticipant && !this.compositionOwner && first && last
+                    && first.itemId !== last.itemId && survivingText
+                ? first.itemId
+                : undefined;
+            this.compositionStartOffset = textarea?.selectionStart ?? 0;
+        }
         this.isComposing = value;
-        if (!value) {
+        if (value) {
+            this.observeNativeComposition();
+        } else {
             this.compositionLength = 0;
+            this.clearCompositionPresentation();
         }
         this.notifyChange();
+    }
+
+    /** Read native state for display and geometry without changing model carets. */
+    observeNativeComposition() {
+        if (!this.isComposing || !this.textareaRef) return;
+        if (!this.compositionOwner && this.pendingCompositionItemId) {
+            const owner = this.resolveNativeCompositionOwner(this.pendingCompositionItemId);
+            if (owner) {
+                this.compositionOwner = owner;
+                this.pendingCompositionItemId = undefined;
+            }
+        }
+        if (!this.compositionOwner) return;
+        const textarea = this.textareaRef;
+        this.compositionNativeValue = textarea.value;
+        const selection = {
+            start: textarea.selectionStart,
+            end: textarea.selectionEnd,
+            direction: textarea.selectionDirection,
+        };
+        if (
+            selection.start !== this.compositionSelection.start
+            || selection.end !== this.compositionSelection.end
+            || selection.direction !== this.compositionSelection.direction
+        ) {
+            this.compositionSelection = selection;
+        }
+    }
+
+    /** Drop view ownership only; native/model finalization still owns compositionend. */
+    clearCompositionPresentation() {
+        this.compositionOwner = undefined;
+        this.pendingCompositionItemId = undefined;
+        this.compositionNativeValue = undefined;
+        this.compositionStartOffset = 0;
+        this.compositionSelection = { start: 0, end: 0, direction: "none" };
+    }
+
+    setCompositionLayoutUpdater(updater: (() => CompositionCaretGeometry | undefined) | undefined) {
+        this.compositionLayoutUpdater = updater;
+    }
+
+    refreshCompositionLayout(): CompositionCaretGeometry | undefined {
+        if (!this.isComposing || !this.compositionOwner) return undefined;
+        return this.compositionLayoutUpdater?.();
+    }
+
+    invalidateCompositionGeometry() {
+        if (this.isComposing && this.compositionOwner) this.compositionGeometryVersion++;
     }
 
     setCompositionLength(length: number) {
@@ -2009,7 +2121,7 @@ export class EditorOverlayStore {
                     this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd);
                 } else {
                     // end is before start
-                    this.applyTextareaSelectionRange(textarea, selectionEnd, selectionStart, "backward");
+                    this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd, "backward");
                 }
             } else {
                 // Use ViewModel for order
@@ -2072,7 +2184,7 @@ export class EditorOverlayStore {
                     this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd);
                 } else {
                     // end is before start
-                    this.applyTextareaSelectionRange(textarea, selectionEnd, selectionStart, "backward");
+                    this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd, "backward");
                 }
             }
         }
@@ -2243,13 +2355,17 @@ export class EditorOverlayStore {
         return { itemId: span.itemIds[lastIndex], offset: lines[lastIndex].length };
     }
 
-    syncTextareaToActiveItem() {
+    syncTextareaToActiveItem(preferredCursorId?: string) {
         if (this.isComposing) return;
 
         const textarea = this.getTextareaRef();
         if (!textarea) return;
 
-        const activeId = this.getActiveItem();
+        const preferred = preferredCursorId ? this.cursors[preferredCursorId] : undefined;
+        const preferredCursor = preferred?.isActive && (preferred.userId ?? "local") === "local"
+            ? preferred
+            : undefined;
+        const activeId = preferredCursor?.itemId ?? this.getActiveItem();
         if (!activeId) return;
 
         // Skip if there is an active selection for the local user, since selection logic
@@ -2262,7 +2378,7 @@ export class EditorOverlayStore {
         );
         if (cursors.length === 0) return;
 
-        const cursor = cursors[0];
+        const cursor = preferredCursor ?? cursors[0];
 
         // Retrieve the item text from the store or DOM
         const text = this.getItemMirrorText(activeId);

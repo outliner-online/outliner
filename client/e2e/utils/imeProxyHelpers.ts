@@ -4,17 +4,17 @@ import { TreeValidator } from "./treeValidation";
 
 /**
  * Helpers for the shared input proxy (`textarea.global-textarea`) wrapping-policy
- * regressions (#5501). Composition goes through Chromium's real IME pipeline (CDP), so
- * the browser itself fires compositionstart/update/end on the production textarea.
+ * regressions. CDP exercises Chromium's composition event pipeline on the production
+ * textarea; it does not produce or verify an OS IME candidate window.
  */
 export async function nativeIme(page: Page) {
     const client = await page.context().newCDPSession(page);
     return {
-        compose: (text: string) =>
+        compose: (text: string, selectionStart = text.length, selectionEnd = selectionStart) =>
             client.send("Input.imeSetComposition", {
                 text,
-                selectionStart: text.length,
-                selectionEnd: text.length,
+                selectionStart,
+                selectionEnd,
             }),
         /** Confirms `text`, replacing the current composition. */
         commit: (text: string) => client.send("Input.insertText", { text }),
@@ -23,7 +23,7 @@ export async function nativeIme(page: Page) {
     };
 }
 
-/** Activates the item whose text is exactly `text` through an ordinary click and returns its id. */
+/** Activates the item whose text contains `text` through an ordinary click and returns its id. */
 export async function activateItemByText(page: Page, text: string): Promise<string> {
     const item = page.locator(".outliner-item").filter({
         has: page.locator(".item-text", { hasText: text }),
@@ -31,7 +31,8 @@ export async function activateItemByText(page: Page, text: string): Promise<stri
     await item.waitFor({ state: "visible" });
     const itemId = await item.getAttribute("data-item-id");
     expect(itemId).not.toBeNull();
-    await item.locator(".item-content").click();
+    // Click the first text glyph rather than a centered embedded link or comment button.
+    await item.locator(".item-text").click({ position: { x: 1, y: 5 } });
     await TestHelpers.waitForCursorVisible(page);
     await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains("global-textarea") ?? false))
         .toBe(true);
@@ -104,15 +105,4 @@ export function readProxyLayout(page: Page): Promise<ProxyLayout> {
             rows,
         };
     });
-}
-
-/** Asserts the proxy is laid out on one row although its content is wider than the box. */
-export function expectSingleRowOverflowing(layout: ProxyLayout) {
-    expect(layout.wrap).toBe("off");
-    expect(layout.value).not.toContain("\n");
-    // The content genuinely exceeds the available width, so soft wrapping would be triggered...
-    expect(layout.contentWidth).toBeGreaterThan(layout.clientWidth + layout.rowHeight);
-    // ...yet the browser lays it out on a single row and overflows horizontally instead.
-    expect(layout.rows).toBe(1);
-    expect(layout.scrollWidth).toBeGreaterThan(layout.clientWidth);
 }

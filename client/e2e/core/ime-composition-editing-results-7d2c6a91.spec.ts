@@ -1,22 +1,14 @@
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
-/** @feature IME-c4e7a2d9
- *  Title   : Shared input proxy does not soft-wrap — composition editing results are unchanged
- *  Source  : docs/client-features/ime-proxy-textarea-no-soft-wrap-c4e7a2d9.yaml
+/** @feature IME-7d2c6a91
+ *  Title   : Wrapped native composition preserves exact text and caret results
+ *  Source  : docs/client-features/ime-composition-wraps-with-item-7d2c6a91.yaml
  */
 import { expect, type Page, test } from "@playwright/test";
 import { activateItemByText, canonicalTexts, itemText, nativeIme, readProxyLayout } from "../utils/imeProxyHelpers";
+import { localCursors } from "../utils/imeWrapHelpers";
 import { TestHelpers } from "../utils/testHelpers";
-
-const localCursors = (page: Page) =>
-    page.evaluate(() => {
-        const store = (globalThis as any).editorOverlayStore;
-        return Object.values(store.cursors as Record<string, any>)
-            .filter((c) => (c.userId || "local") === "local")
-            .map((c) => ({ itemId: c.itemId as string, offset: c.offset as number }))
-            .sort((a, b) => a.itemId.localeCompare(b.itemId));
-    });
 
 /** Places the single local caret between "prefix" and "suffix" via ordinary keys. */
 async function caretAfterPrefix(page: Page, text: string) {
@@ -27,7 +19,7 @@ async function caretAfterPrefix(page: Page, text: string) {
     return itemId;
 }
 
-test.describe("IME-c4e7a2d9: composition results with the non-wrapping proxy", () => {
+test.describe("IME-7d2c6a91: composition editing results", () => {
     test("confirming 日本 inserts it between prefix and suffix with the caret after it", async ({ page }, testInfo) => {
         await TestHelpers.seedProjectAndNavigate(page, testInfo, ["prefixsuffix"]);
         const itemId = await caretAfterPrefix(page, "prefixsuffix");

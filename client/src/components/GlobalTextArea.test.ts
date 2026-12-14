@@ -1,6 +1,9 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { KeyEventHandler } from "../lib/KeyEventHandler";
+import { Project } from "../schema/app-schema";
 import { editorOverlayStore as store } from "../stores/EditorOverlayStore.svelte";
+import { store as generalStore } from "../stores/store.svelte";
 import GlobalTextArea from "./GlobalTextArea.svelte";
 
 describe("GlobalTextArea", () => {
@@ -25,6 +28,8 @@ describe("GlobalTextArea", () => {
 
     beforeEach(() => {
         vi.useFakeTimers();
+        store.clearCursorAndSelection();
+        store.setIsComposing(false);
     });
     afterEach(() => {
         vi.useRealTimers();
@@ -60,18 +65,147 @@ describe("GlobalTextArea", () => {
         expect(textarea.getAttribute("inputmode")).toBe("text");
     });
 
-    it("keeps wrap=off from the initial render through composition (#5501)", async () => {
+    it("soft-wraps the same native input for its captured Text owner (#6152)", async () => {
+        const host = document.createElement("div");
+        host.className = "outliner-item";
+        host.dataset.itemId = "composition-item";
+        host.dataset.textEditable = "true";
+        host.innerHTML = '<span class="item-text">prefix </span>';
+        document.body.append(host);
         const { container } = render(GlobalTextArea);
         const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
-        expect(textarea.getAttribute("wrap")).toBe("off");
-
+        store.setCursor({ itemId: "composition-item", offset: 7, isActive: true, userId: "local" });
+        store.setActiveItem("composition-item");
+        textarea.value = "prefix ";
+        textarea.setSelectionRange(7, 7);
         textarea.focus();
+
         await fireEvent.compositionStart(textarea, { data: "" });
-        expect(textarea.getAttribute("wrap")).toBe("off");
+        expect(textarea.getAttribute("wrap")).toBe("soft");
+        expect(store.compositionOwner?.itemId).toBe("composition-item");
+        expect(store.compositionStartOffset).toBe(7);
+        textarea.value = "prefix にほん";
+        textarea.setSelectionRange(8, 9);
         await fireEvent.compositionUpdate(textarea, { data: "にほん" });
-        expect(textarea.getAttribute("wrap")).toBe("off");
+        expect(textarea.getAttribute("wrap")).toBe("soft");
+        expect(store.compositionNativeValue).toBe("prefix にほん");
+        expect(store.compositionSelection).toMatchObject({ start: 8, end: 9 });
+        expect(container.querySelector("textarea")).toBe(textarea);
+        expect(document.activeElement).toBe(textarea);
+
         await fireEvent.compositionEnd(textarea, { data: "日本" });
-        expect(textarea.getAttribute("wrap")).toBe("off");
+        expect(store.compositionOwner).toBeUndefined();
+        expect(store.compositionNativeValue).toBeUndefined();
+        expect(container.querySelector("textarea")).toBe(textarea);
+        host.remove();
+    });
+
+    it("captures the item mirrored by the native buffer when another local caret becomes active", async () => {
+        const host = document.createElement("div");
+        host.innerHTML =
+            '<div class="outliner-item" data-item-id="native-first" data-text-editable="true"><span class="item-text">prefixsuffix</span></div>'
+            + '<div class="outliner-item" data-item-id="active-second" data-text-editable="true"><span class="item-text">prefixtail</span></div>';
+        document.body.append(host);
+        const { container } = render(GlobalTextArea);
+        const input = container.querySelector("textarea") as HTMLTextAreaElement;
+        store.setCursor({ itemId: "native-first", offset: 6, isActive: true, userId: "local" });
+        store.setActiveItem("native-first");
+        input.value = "prefixsuffix";
+        input.setSelectionRange(6, 6);
+        store.addCursor({ itemId: "active-second", offset: 6, isActive: true, userId: "local" });
+        expect(store.getActiveItem()).toBe("active-second");
+        input.focus();
+
+        await fireEvent.compositionStart(input, { data: "" });
+        expect(store.compositionOwner?.itemId).toBe("native-first");
+        expect(store.compositionNativeValue).toBe("prefixsuffix");
+        expect(input.value).toBe("prefixsuffix");
+        await fireEvent.compositionEnd(input, { data: "" });
+        host.remove();
+    });
+
+    it("reconciles the completed native mirror at the primary caret, including a trailing composition input", async () => {
+        const project = Project.createInstance("Completed native composition");
+        const page = project.addPage("Page", "tester");
+        const item = page.items.addNode("tester");
+        item.updateText("prefixsuffix");
+        generalStore.project = project;
+        generalStore.currentPage = page;
+        const host = document.createElement("div");
+        host.className = "outliner-item";
+        host.dataset.itemId = item.id;
+        host.dataset.textEditable = "true";
+        host.innerHTML = '<span class="item-text">prefixsuffix</span>';
+        document.body.append(host);
+        const { container, unmount } = render(GlobalTextArea);
+        try {
+            const input = container.querySelector("textarea") as HTMLTextAreaElement;
+            store.setCursor({ itemId: item.id, offset: 6, isActive: true, userId: "local" });
+            const primaryId = Object.keys(store.cursors)[0];
+            const secondaryId = store.addCursor({ itemId: item.id, offset: 0, isActive: true, userId: "local" });
+            input.value = "prefixsuffix";
+            input.setSelectionRange(6, 6);
+            input.focus();
+            await fireEvent.compositionStart(input, { data: "" });
+            expect(store.compositionOwner?.cursorId).toBe(primaryId);
+
+            // The native buffer has one insertion, while the real composition
+            // handler applies the reading to both carets in the Yjs item.
+            input.value = "prefixにほんsuffix";
+            input.setSelectionRange(9, 9);
+            await fireEvent.compositionUpdate(input, { data: "にほん" });
+            expect(item.text.toString()).toBe("にほんprefixにほんsuffix");
+            input.value = "prefix日本suffix";
+            input.setSelectionRange(8, 8);
+            await fireEvent.compositionEnd(input, { data: "日本" });
+            expect(item.text.toString()).toBe("日本prefix日本suffix");
+            expect(input.value).toBe("日本prefix日本suffix");
+            expect([input.selectionStart, input.selectionEnd]).toEqual([10, 10]);
+
+            // Firefox can deliver this final input after compositionend. Even
+            // if its native buffer is restored, no second canonical edit occurs.
+            input.value = "prefix日本suffix";
+            input.setSelectionRange(8, 8);
+            await fireEvent.input(input, { inputType: "insertCompositionText", data: "日本", isComposing: false });
+            expect(input.value).toBe("日本prefix日本suffix");
+            expect([input.selectionStart, input.selectionEnd]).toEqual([10, 10]);
+            expect(store.cursors[primaryId].offset).toBe(10);
+            expect(store.cursors[secondaryId].offset).toBe(2);
+            expect(store.getLocalCursorInstances().map(cursor => cursor.cursorId).sort())
+                .toEqual([primaryId, secondaryId].sort());
+            expect(item.text.toString()).toBe("日本prefix日本suffix");
+        } finally {
+            unmount();
+            store.clearCursorAndSelection();
+            generalStore.currentPage = undefined;
+            generalStore.project = undefined;
+            project.ydoc.destroy();
+            host.remove();
+        }
+    });
+
+    it("retires a removed composition so the next input session accepts independent keys", async () => {
+        const first = render(GlobalTextArea);
+        const oldInput = first.container.querySelector("textarea") as HTMLTextAreaElement;
+        oldInput.focus();
+        await fireEvent.compositionStart(oldInput, { data: "" });
+        oldInput.value = "にほん";
+        await fireEvent.compositionUpdate(oldInput, { data: "にほん" });
+        expect(store.isComposing).toBe(true);
+        first.unmount();
+        expect(store.isComposing).toBe(false);
+        expect(store.compositionOwner).toBeUndefined();
+
+        const next = render(GlobalTextArea);
+        const input = next.container.querySelector("textarea") as HTMLTextAreaElement;
+        input.focus();
+        const cursorRead = vi.spyOn(store, "getLocalCursorInstances");
+        await fireEvent.keyDown(input, { key: "a" });
+        expect(cursorRead).toHaveBeenCalled();
+        cursorRead.mockRestore();
+        await fireEvent.compositionStart(input, { data: "" });
+        expect(KeyEventHandler.lastCompositionLength).toBe(0);
+        await fireEvent.compositionEnd(input, { data: "" });
     });
 
     it("suppresses reading back the post-commit selectionchange after compositionend (#5501)", async () => {
