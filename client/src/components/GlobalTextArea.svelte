@@ -20,6 +20,7 @@ import { escapeId } from "../utils/domUtils";
 let textareaRef: HTMLTextAreaElement;
 let compositionMeasureRef: HTMLDivElement;
 let outlineCompositionSession = false;
+let completedTextCompositionCursorId: string | undefined;
 let compositionEpoch = 0;
 let compositionLayoutScheduled = false;
 let compositionResizeObserver: ResizeObserver | undefined;
@@ -27,6 +28,7 @@ let observedCompositionElement: HTMLElement | undefined;
 let restoreCompositionTextStyle: (() => void) | undefined;
 
 function clearCompositionPresentation() {
+    completedTextCompositionCursorId = undefined;
     compositionEpoch++;
     compositionLayoutScheduled = false;
     compositionResizeObserver?.disconnect();
@@ -206,13 +208,14 @@ function updateCompositionWidth(text: string) {
 }
 
 function handleCompositionStart(event: CompositionEvent) {
+    completedTextCompositionCursorId = undefined;
     compositionEpoch++;
     compositionLayoutScheduled = false;
-    const activeTextTarget = store.getLocalCursorInstances().some(cursor =>
-        cursor.itemId === store.getActiveItem() && !cursor.isOnDiagramOccurrence()
-    );
+    const localCursors = store.getLocalCursorInstances();
+    const hasDiagramParticipant = localCursors.some(cursor => cursor.isOnDiagramOccurrence());
+    const activeTextTarget = localCursors.some(cursor => cursor.itemId === store.getActiveItem());
     store.setIsComposing(true);
-    outlineCompositionSession = !!store.compositionOwner || activeTextTarget;
+    outlineCompositionSession = !hasDiagramParticipant && (!!store.compositionOwner || activeTextTarget);
     if (textareaRef) {
         if (outlineCompositionSession) restoreCompositionTextStyle = preserveCompositionTextareaStyle(textareaRef);
         textareaRef.classList.add("ime-input");
@@ -275,6 +278,12 @@ function handleInput(event: Event) {
         } else {
             alignCompositionStart();
         }
+    } else if ((event as InputEvent).inputType.startsWith("insertComposition")) {
+        // Firefox can report the final composition input after compositionend.
+        // Reconcile its native mirror without reapplying any canonical edit.
+        if (completedTextCompositionCursorId) store.syncTextareaToActiveItem(completedTextCompositionCursorId);
+    } else {
+        completedTextCompositionCursorId = undefined;
     }
 }
 function handleBeforeInput(event: Event) {
@@ -284,6 +293,7 @@ function handleBeforeInput(event: Event) {
 
 // Delegate CompositionEnd event to KeyEventHandler
 function handleCompositionEnd(event: CompositionEvent) {
+    const completedOwner = store.compositionOwner;
     KeyEventHandler.handleCompositionEnd(event);
     store.setIsComposing(false);
     if (textareaRef) {
@@ -293,6 +303,11 @@ function handleCompositionEnd(event: CompositionEvent) {
     }
     clearCompositionPresentation();
     outlineCompositionSession = false;
+    completedTextCompositionCursorId = completedOwner?.cursorId;
+    // A native composition edits one insertion point, whereas several local
+    // carets can have changed the same canonical item. Prepare that full value
+    // and the original primary caret for the next independent composition.
+    if (completedTextCompositionCursorId) store.syncTextareaToActiveItem(completedTextCompositionCursorId);
 }
 
 // Delegate CompositionUpdate event to KeyEventHandler

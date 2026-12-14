@@ -956,7 +956,10 @@ export class EditorOverlayStore {
 
     setIsComposing(value: boolean) {
         if (value) {
-            this.compositionOwner = this.resolveNativeCompositionOwner();
+            // Diagram sessions own their whole captured cursor set, including
+            // ordinary Text recipients whose preedit must remain ephemeral.
+            const hasDiagramParticipant = this.getLocalCursorInstances().some(cursor => cursor.isOnDiagramOccurrence());
+            this.compositionOwner = hasDiagramParticipant ? undefined : this.resolveNativeCompositionOwner();
             const textarea = this.textareaRef;
             const first = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionStart) : undefined;
             const last = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionEnd) : undefined;
@@ -968,7 +971,7 @@ export class EditorOverlayStore {
                     `.outliner-item[data-item-id="${escapeId(first.itemId)}"][data-text-editable="true"]`,
                 )
                 : undefined;
-            this.pendingCompositionItemId = !this.compositionOwner && first && last
+            this.pendingCompositionItemId = !hasDiagramParticipant && !this.compositionOwner && first && last
                     && first.itemId !== last.itemId && survivingText
                 ? first.itemId
                 : undefined;
@@ -2352,13 +2355,17 @@ export class EditorOverlayStore {
         return { itemId: span.itemIds[lastIndex], offset: lines[lastIndex].length };
     }
 
-    syncTextareaToActiveItem() {
+    syncTextareaToActiveItem(preferredCursorId?: string) {
         if (this.isComposing) return;
 
         const textarea = this.getTextareaRef();
         if (!textarea) return;
 
-        const activeId = this.getActiveItem();
+        const preferred = preferredCursorId ? this.cursors[preferredCursorId] : undefined;
+        const preferredCursor = preferred?.isActive && (preferred.userId ?? "local") === "local"
+            ? preferred
+            : undefined;
+        const activeId = preferredCursor?.itemId ?? this.getActiveItem();
         if (!activeId) return;
 
         // Skip if there is an active selection for the local user, since selection logic
@@ -2371,7 +2378,7 @@ export class EditorOverlayStore {
         );
         if (cursors.length === 0) return;
 
-        const cursor = cursors[0];
+        const cursor = preferredCursor ?? cursors[0];
 
         // Retrieve the item text from the store or DOM
         const text = this.getItemMirrorText(activeId);

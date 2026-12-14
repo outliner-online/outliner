@@ -6,7 +6,7 @@ registerCoverageHooks();
  */
 import { expect, test } from "@playwright/test";
 import { activateItemByText, canonicalTexts, itemText, nativeIme } from "../utils/imeProxyHelpers";
-import { localCursors, readWrappedComposition } from "../utils/imeWrapHelpers";
+import { expectWrappedComposition, localCursors, readWrappedComposition } from "../utils/imeWrapHelpers";
 import { TestHelpers } from "../utils/testHelpers";
 
 for (const confirm of [true, false]) {
@@ -47,6 +47,39 @@ for (const confirm of [true, false]) {
             await expect.poll(() => localCursors(page)).toEqual([
                 { itemId: id, offset: confirm ? 2 : 0 },
                 { itemId: id, offset: confirm ? 10 : 6 },
+            ]);
+            const beforeSecond = await readWrappedComposition(page, id);
+            const secondReading = "つぎ";
+            // Start the next native session without a key or focus operation that could resync the buffer.
+            await session.compose(secondReading);
+            await testInfo.attach("consecutive-native-composition", {
+                body: JSON.stringify({
+                    before: beforeSecond,
+                    after: await readWrappedComposition(page, id),
+                    canonical: await canonicalTexts(page),
+                    owner: await page.evaluate(() => (globalThis as any).editorOverlayStore.compositionOwner),
+                }, undefined, 2),
+                contentType: "application/json",
+            });
+            await expect.poll(
+                () => page.evaluate(() => (globalThis as any).editorOverlayStore.compositionOwner?.itemId),
+                { timeout: 5_000 },
+            ).toBe(id);
+            const offset = confirm ? (nativeOffset === 0 ? 2 : 10) : nativeOffset;
+            const expectedNative = expected.slice(0, offset) + secondReading + expected.slice(offset);
+            await expect.poll(async () => (await readWrappedComposition(page, id)).value).toBe(expectedNative);
+            expectWrappedComposition(await readWrappedComposition(page, id));
+            const first = confirm ? "日本" : "";
+            await expect.poll(async () => (await canonicalTexts(page)).filter(value => value.includes("prefix")))
+                .toEqual([first + secondReading + "prefix" + first + secondReading + "suffix"]);
+            if (confirm) await session.commit("次");
+            else await session.cancel();
+            const finalText = confirm ? "日本次prefix日本次suffix" : original;
+            await expect.poll(() => itemText(page, id)).toBe(finalText);
+            expect((await canonicalTexts(page)).filter(value => value.includes("prefix"))).toEqual([finalText]);
+            await expect.poll(() => localCursors(page)).toEqual([
+                { itemId: id, offset: confirm ? 3 : 0 },
+                { itemId: id, offset: confirm ? 12 : 6 },
             ]);
         });
 }

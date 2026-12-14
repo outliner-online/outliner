@@ -21,7 +21,7 @@ acceptance:
 - Resizing and scrolling keep the primary native selection visible without remounting the input, changing focus, or writing its value or selection during composition; earlier selected clauses are followed instead of always following the preedit end.
 - IME-owned Space, Enter, Escape, Tab and arrow keys do not trigger outline operations or command menus; independent keys resume normal editing after confirmation.
 - Confirm and cancel preserve exact canonical text, ranges and local cursor offsets for middle insertion, selection replacement, multiple items and multiple carets in one item; only the primary input needs native clause decoration.
-- Confirm, cancel, blur and teardown retire composition geometry and observers; later sessions use their current item and width.
+- Confirm, cancel, blur and teardown retire composition geometry and observers; later sessions use their current item, canonical text, cursor offset and width, including consecutive sessions without an intervening key or focus change.
 - Browser CDP tests verify production layout, native input ownership and exact editing results; OS candidate behavior is verified separately with native input on Ubuntu Firefox/Fcitx5 and Windows Firefox/Microsoft Japanese IME (docs/native-ime-regression.md).
 - Native Ubuntu evidence compares right-edge wrapped composition with an ordinary textarea using matching content, width, typography and selection; candidate placement remains an OS responsibility and is checked against its active native line.
 - Replacing a range across Text items keeps the surviving first item, native input and final caret consistent in either selection direction; cancelling discards preedit after the native range replacement.

@@ -1,7 +1,9 @@
 import { fireEvent, render } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyEventHandler } from "../lib/KeyEventHandler";
+import { Project } from "../schema/app-schema";
 import { editorOverlayStore as store } from "../stores/EditorOverlayStore.svelte";
+import { store as generalStore } from "../stores/store.svelte";
 import GlobalTextArea from "./GlobalTextArea.svelte";
 
 describe("GlobalTextArea", () => {
@@ -120,6 +122,66 @@ describe("GlobalTextArea", () => {
         expect(input.value).toBe("prefixsuffix");
         await fireEvent.compositionEnd(input, { data: "" });
         host.remove();
+    });
+
+    it("reconciles the completed native mirror at the primary caret, including a trailing composition input", async () => {
+        const project = Project.createInstance("Completed native composition");
+        const page = project.addPage("Page", "tester");
+        const item = page.items.addNode("tester");
+        item.updateText("prefixsuffix");
+        generalStore.project = project;
+        generalStore.currentPage = page;
+        const host = document.createElement("div");
+        host.className = "outliner-item";
+        host.dataset.itemId = item.id;
+        host.dataset.textEditable = "true";
+        host.innerHTML = '<span class="item-text">prefixsuffix</span>';
+        document.body.append(host);
+        const { container, unmount } = render(GlobalTextArea);
+        try {
+            const input = container.querySelector("textarea") as HTMLTextAreaElement;
+            store.setCursor({ itemId: item.id, offset: 6, isActive: true, userId: "local" });
+            const primaryId = Object.keys(store.cursors)[0];
+            const secondaryId = store.addCursor({ itemId: item.id, offset: 0, isActive: true, userId: "local" });
+            input.value = "prefixsuffix";
+            input.setSelectionRange(6, 6);
+            input.focus();
+            await fireEvent.compositionStart(input, { data: "" });
+            expect(store.compositionOwner?.cursorId).toBe(primaryId);
+
+            // The native buffer has one insertion, while the real composition
+            // handler applies the reading to both carets in the Yjs item.
+            input.value = "prefixにほんsuffix";
+            input.setSelectionRange(9, 9);
+            await fireEvent.compositionUpdate(input, { data: "にほん" });
+            expect(item.text.toString()).toBe("にほんprefixにほんsuffix");
+            input.value = "prefix日本suffix";
+            input.setSelectionRange(8, 8);
+            await fireEvent.compositionEnd(input, { data: "日本" });
+            expect(item.text.toString()).toBe("日本prefix日本suffix");
+            expect(input.value).toBe("日本prefix日本suffix");
+            expect([input.selectionStart, input.selectionEnd]).toEqual([10, 10]);
+
+            // Firefox can deliver this final input after compositionend. Even
+            // if its native buffer is restored, no second canonical edit occurs.
+            input.value = "prefix日本suffix";
+            input.setSelectionRange(8, 8);
+            await fireEvent.input(input, { inputType: "insertCompositionText", data: "日本", isComposing: false });
+            expect(input.value).toBe("日本prefix日本suffix");
+            expect([input.selectionStart, input.selectionEnd]).toEqual([10, 10]);
+            expect(store.cursors[primaryId].offset).toBe(10);
+            expect(store.cursors[secondaryId].offset).toBe(2);
+            expect(store.getLocalCursorInstances().map(cursor => cursor.cursorId).sort())
+                .toEqual([primaryId, secondaryId].sort());
+            expect(item.text.toString()).toBe("日本prefix日本suffix");
+        } finally {
+            unmount();
+            store.clearCursorAndSelection();
+            generalStore.currentPage = undefined;
+            generalStore.project = undefined;
+            project.ydoc.destroy();
+            host.remove();
+        }
     });
 
     it("retires a removed composition so the next input session accepts independent keys", async () => {
