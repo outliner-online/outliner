@@ -13,10 +13,26 @@ describe("remote MCP Streamable HTTP endpoint", () => {
         }),
         getItem: (uid: string, projectId: string, itemId: string) => {
             Object.assign(calls, { uid, projectId, itemId });
-            return { id: itemId, kind: "text", text: "MCP item", childCount: 0, revision: "revision-1" };
+            return {
+                id: itemId,
+                pageId: itemId,
+                isPage: true,
+                kind: "text",
+                text: "MCP item",
+                childCount: 0,
+                revision: "revision-1",
+            };
         },
         getSubtree: () => ({
-            root: { id: "root", kind: "text", text: "Root", childCount: 0, revision: "revision-1" },
+            root: {
+                id: "root",
+                pageId: "root",
+                isPage: true,
+                kind: "text",
+                text: "Root",
+                childCount: 0,
+                revision: "revision-1",
+            },
             truncated: false,
         }),
         getAncestors: () => [],
@@ -119,7 +135,7 @@ describe("remote MCP Streamable HTTP endpoint", () => {
         expect(response.body).to.deep.equal({ error: "insufficient_scope" });
     });
 
-    it("advertises only the seven read-only tools", async () => {
+    it("advertises the core read-only tools", async () => {
         const listed = await authenticatedPost("tools/list").send(
             rpc("tools/list"),
         );
@@ -127,6 +143,8 @@ describe("remote MCP Streamable HTTP endpoint", () => {
         const tools = bodyOf(listed).result.tools;
         expect(tools.map((tool: { name: string; }) => tool.name)).to.deep.equal([
             "resolve_url",
+            "list_pages",
+            "list_children",
             "get_item",
             "get_subtree",
             "get_ancestors",
@@ -154,6 +172,8 @@ describe("remote MCP Streamable HTTP endpoint", () => {
         expect(calls).to.deep.equal({ uid: "firebase-user-1", projectId: "project-1", itemId: "item-1" });
         const expected = {
             id: "item-1",
+            pageId: "item-1",
+            isPage: true,
             kind: "text",
             text: "MCP item",
             childCount: 0,

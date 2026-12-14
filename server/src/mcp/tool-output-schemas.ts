@@ -95,22 +95,30 @@ const sourceDiagnostics = z.object({
     }),
 });
 const revision = z.string();
-const outlineNode: z.ZodType = z.lazy(() =>
-    z.looseObject({
-        id: z.string(),
-        kind: z.enum(["text", "grid", "calendar", "layout", "diagram", "kanban"]),
-        childCount: z.number().int().nonnegative(),
-        revision,
-        parentId: z.string().optional(),
-        text: z.string().optional(),
-        gridId: z.string().optional(),
-        calendarId: z.string().optional(),
-        diagramId: z.string().optional(),
-        kanbanId: z.string().optional(),
-        placementId: z.string().optional(),
-        children: z.array(outlineNode).optional(),
-    })
-);
+const itemId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const outlineEntry = z.strictObject({
+    id: itemId,
+    pageId: itemId,
+    isPage: z.boolean(),
+    kind: z.enum(["text", "grid", "calendar", "layout", "diagram", "kanban"]),
+    childCount: z.number().int().nonnegative(),
+    revision,
+    parentId: itemId.optional(),
+    text: z.string().optional(),
+    gridId: z.string().optional(),
+    calendarId: z.string().optional(),
+    diagramId: z.string().optional(),
+    kanbanId: z.string().optional(),
+    placementId: z.string().optional(),
+});
+const outlineNode: z.ZodType = z.lazy(() => outlineEntry.extend({ children: z.array(outlineNode).optional() }));
+const matches = z.strictObject({
+    items: z.array(outlineEntry),
+    returnedCount: z.number().int().nonnegative(),
+    totalCount: z.number().int().nonnegative(),
+    hasMore: z.boolean(),
+});
+const listing = matches.extend({ nextCursor: z.string().min(1).optional() });
 const diagnostic = z.looseObject({ message: z.string() });
 const validation = z.looseObject({
     accepted: z.boolean(),
@@ -251,7 +259,9 @@ export const toolOutputSchemas = {
     get_item: outlineNode,
     get_subtree: z.looseObject({ root: outlineNode, truncated: z.boolean() }),
     get_ancestors: z.array(outlineNode),
-    search_items: z.array(outlineNode),
+    search_items: matches,
+    list_pages: listing,
+    list_children: listing,
     list_kanbans: z.looseObject({
         projectId: z.string(),
         kanbans: z.array(z.object({ kanbanId: z.string(), name: z.string() })),

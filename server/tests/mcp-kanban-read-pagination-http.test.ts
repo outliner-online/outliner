@@ -70,7 +70,16 @@ describe("Kanban metadata ranges through production MCP HTTP", function() {
             expect(subtree.result.isError, JSON.stringify(subtree)).not.to.equal(true);
             expect(subtree.payload.root.children.map((item: { kind: string; }) => item.kind))
                 .to.deep.equal(["text", "layout"]);
-            const nested = subtree.payload.root.children[1].children;
+            const layout = subtree.payload.root.children[1];
+            const nested = layout.children;
+            const listed = await fixture.production.call("list_children", { projectId: PROJECT, parentId: layout.id });
+            expect(listed.payload.items).to.deep.equal(nested.map(({ children, ...node }: any) => node));
+            for (const item of listed.payload.items) {
+                expect(item).to.include({ parentId: layout.id, pageId, isPage: false, childCount: 0 });
+            }
+            expect(nested[0].gridId).to.equal("grid-1");
+            expect(nested[1].calendarId).to.equal("calendar-1");
+            expect(nested[2].diagramId).to.equal("diagram-1");
             expect(nested.map((item: { kind: string; }) => item.kind))
                 .to.deep.equal(["grid", "calendar", "diagram", "kanban", "kanban", "kanban"]);
             expect(

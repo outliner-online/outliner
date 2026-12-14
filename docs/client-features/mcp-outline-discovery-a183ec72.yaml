@@ -1,0 +1,13 @@
+id: MCP-a183ec72
+title: Discover pages and outline children through MCP
+title-ja: MCP でページとアウトラインの子項目を取得
+description: Read current pages and direct children in tree order with unique public item IDs.
+category: integration
+status: implemented
+acceptance:
+- An authenticated reader can find an undated line created in the editor by listing pages and then children.
+- Continuation reaches siblings beyond the subtree limit and reports stale anchors explicitly.
+- Ambiguous IDs and revoked access prevent disclosure.
+tests:
+- client/e2e/new/mcp-outline-discovery-a183ec72.spec.ts
+- server/tests/mcp-outline-http.test.ts

@@ -31,7 +31,12 @@ export function decode(response: request.Response) {
         ? response.body
         : JSON.parse(response.text.split("\n").find(line => line.startsWith("data: "))?.slice(6) ?? "{}");
 }
-export async function rpc(app: express.Express, method: string, params: Record<string, unknown>, bearer = token()) {
+export async function rpc(
+    app: Parameters<typeof request>[0],
+    method: string,
+    params: Record<string, unknown>,
+    bearer = token(),
+) {
     const call = request(app).post("/mcp").set("Authorization", `Bearer ${bearer}`)
         .set("MCP-Protocol-Version", "2026-07-28").set("MCP-Method", method)
         .set("Accept", "application/json, text/event-stream");
