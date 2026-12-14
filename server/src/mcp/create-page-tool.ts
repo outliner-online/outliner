@@ -1,5 +1,7 @@
 import type { Hocuspocus } from "@hocuspocus/server";
 import * as Y from "yjs";
+import { applyCheckboxChanges, checkboxChanges } from "../../../shared/src/checkboxRollup.js";
+import { nodeKindOf } from "../../../shared/src/services/outlineNodeKind.js";
 import type { DocumentStore } from "../persistence.js";
 import { Project } from "../schema/app-schema.js";
 import { releaseWithoutStore } from "./live-room.js";
@@ -7,7 +9,38 @@ import { McpEffectError, McpReadError } from "./mcp-error.js";
 import { IdempotencyCache } from "./mutation-contract.js";
 import { assertLiveOutline, OutlineIndex } from "./outliner-read-service.js";
 
-type Args = { projectId: string; title: string; operationId: string; dryRun?: boolean; };
+type ItemInput = {
+    text: string;
+    destination: {
+        parentId: string;
+        position: { kind: "first" | "last"; } | { kind: "before" | "after"; itemId: string; };
+    };
+};
+type Args = { projectId: string; operationId: string; dryRun?: boolean; } & ({ title: string; } | ItemInput);
+
+function planItem(index: OutlineIndex, { destination, text }: ItemInput) {
+    const { parentId, position } = destination;
+    const parent = index.resolve(parentId);
+    if (nodeKindOf(parent) !== "text") throw new McpReadError("kind_mismatch", "Expected a Text parent");
+    const { pageId } = index.serialize(parent);
+    const children = index.children.get(parent.key)!;
+    let offset = position.kind === "first" ? 0 : children.length;
+    if ("itemId" in position) {
+        const anchor = index.resolve(position.itemId);
+        if (index.parent(anchor) !== parent) {
+            throw new McpReadError("stale_revision", "Anchor is no longer a direct child", {
+                reason: "destination_changed",
+            });
+        }
+        offset = children.indexOf(anchor) + Number(position.kind === "after");
+    }
+    const changes = checkboxChanges(parent, text);
+    const rollup = changes.map(({ item, text }) => ({
+        itemId: index.resolve(item.id).id,
+        checked: text.startsWith("[x] "),
+    }));
+    return { parent, changes, placement: { parentId, pageId, index: offset, rollup } };
+}
 
 function candidates(title: string) {
     const names = [title.trim().toLowerCase()];
@@ -48,16 +81,25 @@ export class CreatePageTool {
     async create(uid: string, args: Args) {
         const { projectId, operationId, dryRun } = args;
         if (Buffer.byteLength(JSON.stringify(args)) > 32768) {
-            throw new McpReadError("size_limit", "Page arguments exceed 32 KiB");
+            throw new McpReadError("size_limit", "Creation arguments exceed 32 KiB");
         }
-        const title = validate(args.title);
+        if ("text" in args && /[\r\n\uD800-\uDFFF]/u.test(args.text)) {
+            throw new McpReadError("invalid_argument", "Expected one well-formed line");
+        }
+        const fingerprint = "title" in args ? validate(args.title) : JSON.stringify([args.destination, args.text]);
         await this.authorize(uid, projectId);
         const attempt = () => this.attempt(uid, args);
         if (dryRun) return attempt();
 
-        const key = JSON.stringify(["create_page", uid, projectId, operationId]);
-        const { result, replayed } = await this.replay.runChecked(key, title, attempt);
+        const key = JSON.stringify(["title" in args ? "create_page" : "create_item", uid, projectId, operationId]);
+        const { result, replayed } = await this.replay.runChecked(key, fingerprint, attempt);
         if (result.applied === null) {
+            if ("itemId" in result) {
+                throw new McpEffectError("internal_failure", "Insertion could not be confirmed", {
+                    ...result,
+                    replayed,
+                }, { applied: null, replayed, entity: `item:${result.itemId}` });
+            }
             const { pageId } = result;
             throw new McpEffectError("internal_failure", "Page creation could not be confirmed", {
                 applied: null,
@@ -77,14 +119,43 @@ export class CreatePageTool {
         try {
             await this.authorize(uid, args.projectId);
             assertLiveOutline(this.host, room, doc);
-            const title = validate(args.title);
-            const names = new Set(candidates(title));
             // Capture and validate synchronously. Publishing just the delta gives
             // us a candidate ID even if an observer throws during application.
             const draft = new Y.Doc();
             Y.applyUpdate(draft, Y.encodeStateAsUpdate(doc));
             const project = Project.fromDoc(draft);
             const index = new OutlineIndex(project);
+            const publish = async <T extends object, R extends object>(identity: T, captured: R) => {
+                const store = this.availableStore();
+                if (!store) throw new McpReadError("unavailable", "Persistence unavailable");
+                const update = Y.encodeStateAsUpdate(draft, Y.encodeStateVector(doc));
+                try {
+                    Y.applyUpdate(doc, update);
+                    await store(room, doc);
+                    return { applied: true, dryRun: false, ...identity, ...captured };
+                } catch {
+                    return { applied: null, ...identity };
+                }
+            };
+            if ("destination" in args) {
+                const { parent, changes, placement } = planItem(index, args);
+                if (args.dryRun) {
+                    return { applied: false, dryRun: true, replayed: false, wouldChange: true, ...placement };
+                }
+                const item = draft.transact(() => {
+                    const child = parent.items.addNode(uid, placement.index);
+                    child.updateText(args.text);
+                    applyCheckboxChanges(changes);
+                    return child;
+                });
+                const created = new OutlineIndex(project);
+                const node = created.serialize(created.resolve(item.id));
+                return await publish({ itemId: item.id, parentId: placement.parentId, pageId: placement.pageId }, {
+                    node,
+                });
+            }
+            const title = validate(args.title);
+            const names = new Set(candidates(title));
             for (const item of index.ordered) index.resolve(item.id);
             for (const page of index.children.get("root")!) {
                 if (candidates(page.text).some(name => names.has(name))) {
@@ -94,23 +165,11 @@ export class CreatePageTool {
                 }
             }
             if (args.dryRun) return { applied: false, dryRun: true, replayed: false, wouldChange: true, title };
-            const store = this.availableStore();
-            if (!store) throw new McpReadError("unavailable", "Persistence unavailable");
 
             const pageId = project.addPage(title, uid).id;
             const created = new OutlineIndex(project);
             const page = created.serialize(created.resolve(pageId));
-            const update = Y.encodeStateAsUpdate(draft, Y.encodeStateVector(doc));
-            try {
-                Y.applyUpdate(doc, update);
-                await store(room, doc);
-                // Acknowledgement establishes this creation's effect. A later
-                // room replacement cannot make it unknown; page is the creation
-                // snapshot, not a claim about the room's subsequent state.
-                return { applied: true, dryRun: false, pageId, title, page };
-            } catch {
-                return { applied: null, pageId };
-            }
+            return await publish({ pageId }, { title, page });
         } finally {
             // disconnect() would store even a preview or a missing project.
             try {

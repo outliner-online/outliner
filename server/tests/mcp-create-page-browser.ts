@@ -15,7 +15,15 @@ try {
             operationId: crypto.randomUUID(),
         });
         if (result.isError || !payload.applied || payload.title !== title) throw Error("Page creation failed");
-        pages.push({ title, pageId: payload.pageId });
+        const text = "Semantic insertion 日本語 📝";
+        const { payload: item } = await f.production.call("create_item", {
+            projectId: PROJECT,
+            destination: { parentId: payload.pageId, position: { kind: "last" } },
+            text,
+            operationId: crypto.randomUUID(),
+        });
+        if (!item.applied) throw Error(JSON.stringify(item));
+        pages.push({ title, pageId: payload.pageId, itemId: item.itemId, text });
     }
     const doc = await createDocumentLoader(f.server.persistence!)(`projects/${PROJECT}`);
     const state = Buffer.from(Y.encodeStateAsUpdate(doc!)).toString("base64");

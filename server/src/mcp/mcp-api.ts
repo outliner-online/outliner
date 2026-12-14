@@ -224,7 +224,7 @@ export function createMcpRouter(
             projectId: typeof typedArgs.projectId === "string" ? typedArgs.projectId : undefined,
             // create_table's entity is the Table it created, known only from
             // its result; an unsupported input field must never name one.
-            entity: name === "create_page" || name === "create_table" || name === "create_kanban"
+            entity: ["create_item", "create_page", "create_table", "create_kanban"].includes(name)
                 ? undefined
                 : typeof typedArgs.kanbanId === "string"
                 ? `kanban:${typedArgs.kanbanId}`
@@ -280,7 +280,9 @@ export function createMcpRouter(
                         establishedEffect = {
                             applied: typeof fields.applied === "boolean" ? fields.applied : null,
                             replayed: fields.replayed === true,
-                            ...(name === "create_page" && typeof fields.pageId === "string"
+                            ...(name === "create_item" && typeof fields.itemId === "string"
+                                ? { entity: `item:${fields.itemId}` }
+                                : name === "create_page" && typeof fields.pageId === "string"
                                 ? { entity: `page:${fields.pageId}` }
                                 : typeof fields.kanbanId === "string"
                                 ? { entity: `kanban:${fields.kanbanId}` }
@@ -296,7 +298,9 @@ export function createMcpRouter(
                             : {};
                         recordMcpAudit({
                             ...auditBase,
-                            entity: name === "create_grid" && typeof fields.gridId === "string"
+                            entity: name === "create_item" && typeof fields.itemId === "string"
+                                ? `item:${fields.itemId}`
+                                : name === "create_grid" && typeof fields.gridId === "string"
                                 ? `grid:${fields.gridId}`
                                 : name === "create_page" && typeof fields.pageId === "string"
                                 ? `page:${fields.pageId}`
@@ -457,6 +461,32 @@ export function createMcpRouter(
         );
         const outlineId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
         if (pages) {
+            tool("create_item",
+                "Insert one exact Text line (empty allowed, no CR/LF or malformed UTF-16, 32 KiB JSON limit). "
+                    + "Use public node IDs from list_pages/list_children. Follow the Text parent within the project. "
+                    + "Choose first/last or before/after a current direct child by itemId. Moved anchors fail. "
+                    + "Roll up [ ] and [x] prefixes through the page title while checkbox parents have checkbox children. Check only if all such children are checked. "
+                    + "Dry runs reserve nothing. Identical retries replay for five minutes after settlement in this process only, never across restart.",
+                {
+                    projectId: outlineId,
+                    destination: z.strictObject({
+                        parentId: outlineId,
+                        position: z.discriminatedUnion("kind", [
+                            z.strictObject({ kind: z.literal("first") }),
+                            z.strictObject({ kind: z.literal("last") }),
+                            z.strictObject({ kind: z.literal("before"), itemId: outlineId }),
+                            z.strictObject({ kind: z.literal("after"), itemId: outlineId }),
+                        ]),
+                    }),
+                    text: z.string(),
+                    operationId: z.string().max(200).regex(/\S/),
+                    dryRun: z.boolean().optional(),
+                }, args => pages.create(uid, args), {
+                strict: true,
+                mutating: true,
+                annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+                authorizeDisclosure: args => pages.authorize(uid, args.projectId),
+            });
             tool("create_page",
                 "Append an empty top-level Text page. Reject malformed UTF-16, CR, LF and '/'. "
                     + "Trim the title and reject blank or exactly '-', '.' or '..'. "
@@ -1192,7 +1222,8 @@ export function createMcpRouter(
                         return errorResponse(`Invalid ${name} arguments`, "invalid_argument", { requestId });
                     }
                     if (
-                        name === "create_page" || name === "create_grid" || name === "create_table"
+                        name === "create_item" || name === "create_page" || name === "create_grid"
+                        || name === "create_table"
                         || name === "update_grid_presentation"
                         || name === "create_kanban" || name === "update_kanban"
                     ) {
