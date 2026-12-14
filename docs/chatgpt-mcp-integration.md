@@ -26,6 +26,14 @@ Both lists accept `limit` (1–500, default 100) and an optional `cursor`. Compa
 
 `search_items` returns an object with `items`, `returnedCount`, `totalCount` and `hasMore`. When matches exceed the cap, narrow the query or walk the outline.
 
+## Create an empty page
+
+Call `create_page({projectId, title, operationId, dryRun?})` with both read and write scopes and current membership. Use a nonblank operation ID of at most 200 characters and at most 32 KiB of UTF-8 JSON arguments. The tool appends one childless Text page at the root and returns the stored title, public `pageId` and semantic `page` after storage confirms the write. Use that ID with `get_item` or `get_subtree`.
+
+Malformed UTF-16, CR, LF and slash are invalid. The title is trimmed for storage and must be nonempty and different from `-`, `.` and `..`. Compare each literal title and, when `decodeURIComponent` succeeds once, its decoded spelling, trimming and lowercasing each. Invalid escapes contribute only the literal spelling. Any overlap with an existing page returns `validation_failed` with reason `page_title_conflict`. No suffix, reuse, rename or overwrite occurs.
+
+A dry run returns the candidate title and `wouldChange` without reserving a name, ID or operation. Identical retries join pending work or replay its original result for five minutes after settlement in the same process. Changed input returns `operation_id_reused`. Replay ends on restart or expiry. An uncertain publication returns `internal_failure`, `applied: null` and a candidate ID. Inspect returned IDs and current state before choosing a new operation ID. Audit records identify the page and effect, omitting title and request body.
+
 ## Tool catalog
 
 All successful results are JSON in the MCP text result. All tools require `outliner.read`; mutation tools, including `update_kanban_card` and `move_kanban_card`, also require `outliner.write`.

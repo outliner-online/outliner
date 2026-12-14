@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { WriteStream } from "node:fs";
 import request from "supertest";
 import * as Y from "yjs";
+import { CreatePageTool } from "../src/mcp/create-page-tool.js";
 import { CreateTableTool } from "../src/mcp/create-table-tool.js";
 import { OutlinerKanbanCardMutationService } from "../src/mcp/kanban-card-mutations.js";
 import { KanbanDefinitionTools } from "../src/mcp/kanban-definition-tools.js";
@@ -205,6 +206,9 @@ export async function startMcpTestServer(options: {
             () => (seams.now ?? Date.now)(),
         ),
         lifecycle,
+        undefined,
+        undefined,
+        new CreatePageTool(server.hocuspocus, gatedAccess, () => store, () => (seams.now ?? Date.now)()),
     ));
     const mcp = rpcClient(app);
     return {

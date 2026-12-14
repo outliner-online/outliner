@@ -14,6 +14,7 @@ import { verifyAccessToken } from "../oauth/tokens.js";
 import type { VerifiedOAuthAccessToken } from "../oauth/types.js";
 import { mcpLogger as logger } from "../utils/log-manager.js";
 import { recordMcpAudit } from "./audit-log.js";
+import type { CreatePageTool } from "./create-page-tool.js";
 import type { CreateTableTool } from "./create-table-tool.js";
 import type { OutlinerKanbanCardMutationService } from "./kanban-card-mutations.js";
 import type { KanbanDefinitionTools } from "./kanban-definition-tools.js";
@@ -119,6 +120,7 @@ export function createMcpRouter(
     kanbanLifecycle?: KanbanLifecycleTools,
     notificationSettings?: NotificationSettingsService,
     notificationEvents?: NotificationEventsService,
+    pages?: CreatePageTool,
 ) {
     const router = express.Router();
     const issuer = () => configuredIssuer ?? getOAuthIssuer();
@@ -222,7 +224,7 @@ export function createMcpRouter(
             projectId: typeof typedArgs.projectId === "string" ? typedArgs.projectId : undefined,
             // create_table's entity is the Table it created, known only from
             // its result; an unsupported input field must never name one.
-            entity: name === "create_table" || name === "create_kanban"
+            entity: name === "create_page" || name === "create_table" || name === "create_kanban"
                 ? undefined
                 : typeof typedArgs.kanbanId === "string"
                 ? `kanban:${typedArgs.kanbanId}`
@@ -278,7 +280,9 @@ export function createMcpRouter(
                         establishedEffect = {
                             applied: typeof fields.applied === "boolean" ? fields.applied : null,
                             replayed: fields.replayed === true,
-                            ...(typeof fields.kanbanId === "string"
+                            ...(name === "create_page" && typeof fields.pageId === "string"
+                                ? { entity: `page:${fields.pageId}` }
+                                : typeof fields.kanbanId === "string"
                                 ? { entity: `kanban:${fields.kanbanId}` }
                                 : {}),
                         };
@@ -294,6 +298,8 @@ export function createMcpRouter(
                             ...auditBase,
                             entity: name === "create_grid" && typeof fields.gridId === "string"
                                 ? `grid:${fields.gridId}`
+                                : name === "create_page" && typeof fields.pageId === "string"
+                                ? `page:${fields.pageId}`
                                 : name === "create_table" && typeof fields.tableId === "string"
                                 ? `table:${fields.tableId}`
                                 : name === "create_kanban" && typeof fields.kanbanId === "string"
@@ -375,6 +381,14 @@ export function createMcpRouter(
                             ...(effect ?? {}),
                         });
                     }
+                    if (name === "create_page" && effect?.applied) {
+                        return errorResponse("Page created but response unavailable", "internal_failure", {
+                            requestId,
+                            applied: true,
+                            replayed: effect.replayed,
+                            pageId: effect.entity?.slice("page:".length),
+                        });
+                    }
                     // Never forward an unexpected internal exception's message to the
                     // client: it may reveal implementation detail. It is fully logged
                     // above (mcp_internal_error) for server-side diagnosis.
@@ -442,6 +456,26 @@ export function createMcpRouter(
             args => service.resolveUrl(uid, args.url),
         );
         const outlineId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+        if (pages) {
+            tool("create_page",
+                "Append an empty top-level Text page. Reject malformed UTF-16, CR, LF and '/'. "
+                    + "Trim the title and reject blank or exactly '-', '.' or '..'. "
+                    + "Compare trimmed lowercase literal and once URI-decoded titles (invalid escapes literal only). "
+                    + "Any overlap refuses with validation_failed/page_title_conflict without suffixing or reuse. "
+                    + "Dry runs reserve nothing. Retry identical input with the same operationId for five minutes after settlement "
+                    + "in this process only. Replay expires and cannot survive restart. After uncertainty inspect returned IDs "
+                    + "and current state before choosing a new operationId.", {
+                projectId: outlineId,
+                title: z.string(),
+                operationId: z.string().min(1).max(200).regex(/\S/),
+                dryRun: z.boolean().optional(),
+            }, args => pages.create(uid, args), {
+                strict: true,
+                mutating: true,
+                annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+                authorizeDisclosure: args => pages.authorize(uid, args.projectId),
+            });
+        }
         const listing = {
             projectId: outlineId,
             limit: z.number().int().min(1).max(500).default(100),
@@ -1158,7 +1192,8 @@ export function createMcpRouter(
                         return errorResponse(`Invalid ${name} arguments`, "invalid_argument", { requestId });
                     }
                     if (
-                        name === "create_grid" || name === "create_table" || name === "update_grid_presentation"
+                        name === "create_page" || name === "create_grid" || name === "create_table"
+                        || name === "update_grid_presentation"
                         || name === "create_kanban" || name === "update_kanban"
                     ) {
                         recordMcpAudit({

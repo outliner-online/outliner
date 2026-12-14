@@ -260,6 +260,21 @@ export const toolOutputSchemas = {
     get_subtree: z.looseObject({ root: outlineNode, truncated: z.boolean() }),
     get_ancestors: z.array(outlineNode),
     search_items: matches,
+    create_page: z.strictObject({
+        applied: z.boolean(),
+        dryRun: z.boolean(),
+        replayed: z.boolean(),
+        title: z.string(),
+        wouldChange: z.literal(true).optional(),
+        pageId: itemId.optional(),
+        page: outlineEntry.optional(),
+    }).refine(value =>
+        value.dryRun
+            ? !value.applied && !value.replayed && value.wouldChange && !value.pageId && !value.page
+            : value.applied && !value.wouldChange && value.page && value.page.id === value.pageId
+                && value.page.text === value.title && value.page.pageId === value.pageId && value.page.isPage
+                && value.page.kind === "text" && value.page.childCount === 0
+    ),
     list_pages: listing,
     list_children: listing,
     list_kanbans: z.looseObject({

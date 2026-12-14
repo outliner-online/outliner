@@ -16,6 +16,7 @@ import { createDemoRouter } from "./demo-api.js";
 import { isDemoProjectSlug } from "./demo-projects.js";
 import { firebaseReadyPromise, firebaseState } from "./firebase-init.js";
 import { logger as defaultLogger } from "./logger.js";
+import { CreatePageTool } from "./mcp/create-page-tool.js";
 import { CreateTableTool } from "./mcp/create-table-tool.js";
 import { OutlinerGridPresentationService } from "./mcp/grid-presentation.js";
 import { OutlinerKanbanCardMutationService } from "./mcp/kanban-card-mutations.js";
@@ -520,12 +521,12 @@ export async function startServer(
         checkContainerAccess,
         persistence ? createDocumentStore(persistence) : undefined,
     );
-    const kanbanStore = persistence ? createDocumentStore(persistence) : undefined;
+    const documentStore = persistence ? createDocumentStore(persistence) : undefined;
     const kanbanMutations = new OutlinerKanbanCardMutationService(
         hocuspocus,
         checkContainerAccess,
         kanbanObservations,
-        kanbanStore,
+        documentStore,
     );
     const mcpReads = new OutlinerReadService(
         hocuspocus,
@@ -617,6 +618,8 @@ export async function startServer(
         ),
         notificationSettings,
         notificationEvents,
+        new CreatePageTool(hocuspocus, checkContainerAccess,
+            () => persistence?.db?.open && !persistence.db.readonly ? documentStore : undefined),
     ));
 
     // Log rotation endpoint

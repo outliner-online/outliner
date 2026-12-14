@@ -1,0 +1,15 @@
+id: FTR-6155c0de
+title: Create a page through MCP
+title-ja: MCP でページを作成
+status: implemented
+description: >-
+  create_page appends one empty Text page and returns its public ID after storage confirms the write.
+  It rejects malformed UTF-16, CR, LF and slash. After trimming, blank names and the exact names "-", "." and ".." are invalid.
+  Each name contributes its literal spelling and, if decodeURIComponent succeeds once, its decoded spelling,
+  each trimmed and lowercased. Invalid escapes contribute only the literal spelling.
+  Any overlap returns validation_failed with page_title_conflict without suffixing or reusing a page.
+  A dry run reserves nothing. Identical retries replay for five minutes after settlement in this process only.
+  Replay ends on restart or expiry. After uncertainty inspect returned IDs and current state before choosing a new operation.
+tests:
+  - server/tests/mcp-create-page.test.ts
+  - client/e2e/onprem/mcp-create-page-6155c0de.spec.ts
