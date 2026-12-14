@@ -121,6 +121,7 @@ export function demoContentEn(): DemoLocaleContent {
                     "      Grandchild item",
                     "    Another child",
                     "Try reorganizing the tree above with Tab and Shift+Tab.",
+                    "Click this [[bold]] text to edit: formatting syntax becomes visible and the editing line uses a consistent typeface. Click another line to see the formatted result.",
                 ],
             },
             {

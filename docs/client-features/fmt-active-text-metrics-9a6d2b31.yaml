@@ -1,0 +1,14 @@
+id: FMT-9a6d2b31
+title: Active outline text uses uniform typography
+title-ja: 編集中のアウトライン本文は文字寸法を統一する
+category: formatting
+status: implemented
+tests:
+- client/e2e/core/fmt-active-text-metrics-9a6d2b31.spec.ts
+- client/e2e/core/fmt-active-text-wrap-9a6d2b31.spec.ts
+- client/e2e/core/clm-vertical-formatted-active-layout-5768.spec.ts
+acceptance:
+- Active Text items display their canonical raw formatting syntax with uniform font metrics and no descendant spacing, borders or block indentation.
+- Control-character color and search highlighting remain available while editing; inactive items retain bold, italic, code, link and quote presentation.
+- Active text wraps within its indented text region and continuation lines use the whole text width without modifying model text, selections or local carets.
+- The active typography remains the same before, during and after IME composition.
