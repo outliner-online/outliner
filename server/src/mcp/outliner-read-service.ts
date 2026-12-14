@@ -105,6 +105,20 @@ function parseResolvablePath(pathname: string): {
     });
 }
 
+/** Check before Project.fromDoc, which can initialize a missing tree. */
+export function assertLiveOutline(host: LiveRoomHost, room: string, doc: Y.Doc) {
+    if (!doc) throw new McpReadError("not_found", "Project not found");
+    if (doc.isDestroyed || !isLiveRoom(host, room, doc)) throw new McpReadError("unavailable", "Room replaced");
+    const map = doc.share.has("orderedTree") && doc.getMap<Y.Map<unknown>>("orderedTree");
+    if (!map || !map.size) throw new McpReadError("not_found", "Project not found");
+    if (
+        !(map.get("root")?.get("_parentHistory") instanceof Y.Map) || doc.store.pendingStructs
+        || doc.store.pendingDs
+    ) {
+        throw new McpReadError("unavailable", "Incomplete outline");
+    }
+}
+
 /** One synchronous tree capture. Never retain this index across an await. */
 export class OutlineIndex {
     readonly children = new Map<string, Item[]>();
@@ -262,18 +276,7 @@ export class OutlinerReadService {
             await this.authorize(uid, projectId);
             try {
                 const doc = connection.document as unknown as Y.Doc;
-                if (outline) {
-                    if (!doc) throw new McpReadError("not_found", "Project not found");
-                    if (!isLiveRoom(this.hocuspocus, room, doc)) throw new McpReadError("unavailable", "Room replaced");
-                    const map = doc.share.has("orderedTree") && doc.getMap<Y.Map<unknown>>("orderedTree");
-                    if (!map || !map.size) throw new McpReadError("not_found", "Project not found");
-                    if (
-                        !(map.get("root")?.get("_parentHistory") instanceof Y.Map) || doc.store.pendingStructs
-                        || doc.store.pendingDs
-                    ) {
-                        throw new McpReadError("unavailable", "Incomplete outline");
-                    }
-                }
+                if (outline) assertLiveOutline(this.hocuspocus, room, doc);
                 result = await read(Project.fromDoc(doc));
             } catch (error) {
                 readFailed = true;
