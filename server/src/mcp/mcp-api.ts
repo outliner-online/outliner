@@ -224,7 +224,9 @@ export function createMcpRouter(
             projectId: typeof typedArgs.projectId === "string" ? typedArgs.projectId : undefined,
             // create_table's entity is the Table it created, known only from
             // its result; an unsupported input field must never name one.
-            entity: ["create_item", "create_page", "create_table", "create_kanban"].includes(name)
+            entity: name === "edit_item_text"
+                ? (typeof typedArgs.itemId === "string" ? `item:${typedArgs.itemId}` : undefined)
+                : ["create_item", "create_page", "create_table", "create_kanban"].includes(name)
                 ? undefined
                 : typeof typedArgs.kanbanId === "string"
                 ? `kanban:${typedArgs.kanbanId}`
@@ -461,6 +463,21 @@ export function createMcpRouter(
         );
         const outlineId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
         if (pages) {
+            tool("edit_item_text",
+                "Edit ordinary page body text by public item ID. Match unique, disjoint literals against one current snapshot. "
+                    + "Return one line. Preview with dryRun. Retry identical operations within five minutes in the same process.",
+                {
+                    projectId: outlineId,
+                    itemId: outlineId,
+                    edits: z.array(z.strictObject({ oldText: z.string(), newText: z.string() })).min(1).max(100),
+                    operationId: z.string().max(200).regex(/\S/),
+                    dryRun: z.boolean().optional(),
+                }, args => pages.edit(uid, args), {
+                strict: true,
+                mutating: true,
+                annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+                authorizeDisclosure: args => pages.authorize(uid, args.projectId),
+            });
             tool("create_item",
                 "Insert one exact Text line (empty allowed, no CR/LF or malformed UTF-16, 32 KiB JSON limit). "
                     + "Use public node IDs from list_pages/list_children. Follow the Text parent within the project. "
@@ -519,7 +536,7 @@ export function createMcpRouter(
             strict: true,
         });
         tool("list_children",
-            "List direct children by page or item ID. Use the node id for edits. Grid, Table, Calendar, Diagram and Kanban IDs reference objects."
+            "List direct children by page or item ID. Use edit_item_text for ordinary page text. Grid, Table, Calendar, Diagram and Kanban IDs reference objects."
                 + continuation, { ...listing, parentId: outlineId },
             args => service.listOutline(uid, args.projectId, args.parentId, args.limit, args.cursor), { strict: true });
         tool(
@@ -1216,13 +1233,23 @@ export function createMcpRouter(
                         insufficientScopeMeta(message, "outliner.write"),
                     );
                 }
+                if (name === "edit_item_text" && Buffer.byteLength(JSON.stringify(typedArgs)) > 32768) {
+                    recordMcpAudit({
+                        ...buildAuditBase(name, typedArgs),
+                        outcome: "size_limit",
+                        applied: false,
+                        replayed: false,
+                    });
+                    return errorResponse("Edit arguments exceed 32 KiB", "size_limit", { requestId });
+                }
                 const parsed = entry.inputSchema.safeParse(typedArgs);
                 if (!parsed.success) {
                     if (name === "list_pages" || name === "list_children") {
                         return errorResponse(`Invalid ${name} arguments`, "invalid_argument", { requestId });
                     }
                     if (
-                        name === "create_item" || name === "create_page" || name === "create_grid"
+                        name === "edit_item_text" || name === "create_item" || name === "create_page"
+                        || name === "create_grid"
                         || name === "create_table"
                         || name === "update_grid_presentation"
                         || name === "create_kanban" || name === "update_kanban"

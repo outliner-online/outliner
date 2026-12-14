@@ -26,6 +26,27 @@ Both lists accept `limit` (1–500, default 100) and an optional `cursor`. Compa
 
 `search_items` returns an object with `items`, `returnedCount`, `totalCount` and `hasMore`. When matches exceed the cap, narrow the query or walk the outline.
 
+## Edit ordinary page text
+
+Use `edit_item_text` for a body Text item. With both scopes and current project access, read its public ID from `list_children`, then read, edit and check the result. For a line reading “Meet Ada on Monday”, for example,
+
+```js
+get_item({ projectId, itemId });
+edit_item_text({
+    projectId,
+    itemId,
+    operationId: "meeting-42",
+    edits: [{ oldText: "Ada", newText: "Lin" }, { oldText: "Monday", newText: "Friday" }],
+});
+get_item({ projectId, itemId }); // Meet Lin on Friday
+```
+
+Send 1–100 edits within 32 KiB of UTF-8 JSON and a nonblank operation ID of at most 200 characters. All selectors match the same current line at application time, exactly once each, including case, spaces and Unicode. Use disjoint spans. Empty replacement deletes, and a single empty selector fills an empty item. The result must contain no CR or LF. A change rolls up checkbox prefixes through the page as for insertion below.
+
+Preview with `dryRun: true` to see proposed text and `wouldChange` without reserving anything. On missing, ambiguous or overlapping selectors, reread and choose unique context. Matching gives no original-character history guarantee. Unsynchronized overlapping edits converge through native Yjs rules without a guarantee of conflict-free semantic resolution.
+
+Identical retries join pending work and replay the captured text and revision or unknown outcome for five minutes after settlement in this process only. After `applied: null` (`publication_unknown`), retry identical input with the same ID within that window and reconcile with a fresh read before issuing a new operation. Restart or expiry ends deduplication.
+
 ## Insert one outline item
 
 Call `create_item({projectId, destination, text, operationId, dryRun?})` with both scopes and current project membership. Use a nonblank operation ID of up to 200 characters and at most 32 KiB of UTF-8 JSON arguments.
