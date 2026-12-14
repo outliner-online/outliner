@@ -26,9 +26,10 @@ test("private page navigation opens the public ID returned by create_page", asyn
     try {
         await stack.seedProjectDocument(projectId, "Private", doc);
         await login(page, stack);
-        for (const { title, pageId } of pages) {
+        for (const { title, pageId, itemId, text } of pages) {
             await page.goto(`${stack.origin}/Private/${encodeURIComponent(title)}`);
             await expect(page.getByTestId("outliner-base").locator(`[data-item-id="${pageId}"]`)).toContainText(title);
+            await expect(page.getByTestId("outliner-base").locator(`[data-item-id="${itemId}"]`)).toContainText(text);
         }
     } finally {
         await stack.stop();

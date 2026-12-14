@@ -26,6 +26,16 @@ Both lists accept `limit` (1–500, default 100) and an optional `cursor`. Compa
 
 `search_items` returns an object with `items`, `returnedCount`, `totalCount` and `hasMore`. When matches exceed the cap, narrow the query or walk the outline.
 
+## Insert one outline item
+
+Call `create_item({projectId, destination, text, operationId, dryRun?})` with both scopes and current project membership. Use a nonblank operation ID of up to 200 characters and at most 32 KiB of UTF-8 JSON arguments.
+
+Use public node IDs from `list_pages` or `list_children`. Set `destination` to `{parentId, position}`. The Text page or Text container follows moves within the project. Use `{kind:"first"}`, `{kind:"last"}`, `{kind:"before", itemId}` or `{kind:"after", itemId}` in current child order. A reparented anchor returns `destination_changed` and a deleted anchor returns `not_found`.
+
+Text is exact, including spaces and empty strings. CR, LF and malformed UTF-16 are invalid. Starting at the parent and including the page title, each checkbox with direct checkbox children becomes checked only when all of them are checked. Only exact `[ ] ` and `[x] ` prefixes count. Stop at the first other parent or one without checkbox children.
+
+A dry run reports the current index and checkbox changes without reserving an ID or position. After storage acknowledgement, use the returned `itemId`, `parentId`, `pageId` and `node`. Identical retries join pending work and replay for five minutes after settlement in the same process. Changed input under that ID is refused. For `applied: null`, reconcile by item ID before trying another operation. Restart or expiry ends replay protection.
+
 ## Create an empty page
 
 Call `create_page({projectId, title, operationId, dryRun?})` with both read and write scopes and current membership. Use a nonblank operation ID of at most 200 characters and at most 32 KiB of UTF-8 JSON arguments. The tool appends one childless Text page at the root and returns the stored title, public `pageId` and semantic `page` after storage confirms the write. Use that ID with `get_item` or `get_subtree`.

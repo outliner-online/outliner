@@ -1,0 +1,15 @@
+id: FTR-f0161ace
+title: Insert a Text item through MCP
+title-ja: MCP でテキスト項目を挿入
+status: implemented
+description: >-
+  create_item uses public IDs from list_pages or list_children. Follow the Text parent
+  within the project and place first, last, before or after a current direct child.
+  Reparented or missing anchors fail. Preserve exact single-line text including empty text.
+  Roll up exact '[ ] ' and '[x] ' prefixes through the page title while each checkbox
+  has direct checkbox children. Check it if and only if all such children are checked.
+  Dry runs reserve nothing. Identical retries replay for five minutes after settlement
+  in the same process only. Restart or expiry ends replay protection.
+tests:
+  - server/tests/mcp-create-item.test.ts
+  - client/e2e/onprem/mcp-create-page-6155c0de.spec.ts
