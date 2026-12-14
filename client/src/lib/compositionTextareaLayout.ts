@@ -122,7 +122,9 @@ export function layoutCompositionTextarea(
     // Preserve the final empty line when the native value ends in a newline.
     // The sentinel belongs only to this measurement surface.
     const measuredText = `${textarea.value}\u200b`;
-    if (mirror.textContent !== measuredText) mirror.textContent = measuredText;
+    // Svelte owns this mirror text. Wait for its render rather than measuring a
+    // stale value or mutating live markup underneath the component.
+    if (mirror.textContent !== measuredText) return undefined;
     const mirrorRect = mirror.getBoundingClientRect();
     const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
     setStyle(textarea, "height", `${Math.max(mirrorRect.height, lineHeight)}px`);

@@ -32,7 +32,6 @@ function clearCompositionPresentation() {
     compositionResizeObserver?.disconnect();
     observedCompositionElement = undefined;
     store.clearCompositionPresentation();
-    if (compositionMeasureRef) compositionMeasureRef.textContent = "";
     restoreCompositionTextStyle?.();
     restoreCompositionTextStyle = undefined;
     if (textareaRef) {
@@ -67,7 +66,7 @@ function updateOutlineCompositionLayout() {
 }
 
 async function scheduleCompositionLayout() {
-    if (!outlineCompositionSession || !store.compositionOwner || compositionLayoutScheduled) return;
+    if (!outlineCompositionSession || !store.isComposing || compositionLayoutScheduled) return;
     compositionLayoutScheduled = true;
     const epoch = compositionEpoch;
     await tick();
@@ -449,7 +448,7 @@ function handleBlur(event: FocusEvent) {
     }}
     onblur={handleBlur}
 ></textarea>
-<div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true"></div>
+<div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true">{store.compositionNativeValue === undefined ? "" : `${store.compositionNativeValue}\u200b`}</div>
 
 <style>
 .global-textarea {

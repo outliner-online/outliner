@@ -11,6 +11,7 @@ tests:
 - client/e2e/core/ime-composition-key-ownership-7d2c6a91.spec.ts
 - client/e2e/core/ime-composition-editing-results-7d2c6a91.spec.ts
 - client/e2e/core/ime-composition-range-results-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-cross-item-range-7d2c6a91.spec.ts
 - client/e2e/core/ime-composition-same-item-cursors-7d2c6a91.spec.ts
 - scripts/native-ime-regression/ubuntu/regression.py
 - scripts/native-ime-regression/ubuntu/test_verdict.py
@@ -23,3 +24,4 @@ acceptance:
 - Confirm, cancel, blur and teardown retire composition geometry and observers; later sessions use their current item and width.
 - Browser CDP tests verify production layout, native input ownership and exact editing results; OS candidate behavior is verified separately with native input on Ubuntu Firefox/Fcitx5 and Windows Firefox/Microsoft Japanese IME (docs/native-ime-regression.md).
 - Native Ubuntu evidence compares right-edge wrapped composition with an ordinary textarea using matching content, width, typography and selection; candidate placement remains an OS responsibility and is checked against its active native line.
+- Replacing a range across Text items keeps the surviving first item, native input and final caret consistent in either selection direction; cancelling discards preedit after the native range replacement.

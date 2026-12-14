@@ -181,6 +181,7 @@ export class EditorOverlayStore {
     compositionSelection = $state({ start: 0, end: 0, direction: "none" });
     compositionGeometryVersion = $state(0);
     private compositionLayoutUpdater: (() => CompositionCaretGeometry | undefined) | undefined;
+    private pendingCompositionItemId: string | undefined;
     // Holds the textarea element of GlobalTextArea
     textareaRef: HTMLTextAreaElement | null = null;
     suppressSelectionResync = false;
@@ -924,36 +925,54 @@ export class EditorOverlayStore {
         this.notifyChange();
     }
 
+    private resolveNativeCompositionOwner(expectedItemId?: string): { itemId: string; cursorId: string; } | undefined {
+        const activeId = this.getActiveItem();
+        const textarea = this.textareaRef;
+        const nativeOffset = textarea?.selectionDirection === "backward"
+            ? textarea.selectionStart
+            : textarea?.selectionEnd;
+        // Adding a secondary caret can change activeItemId without replacing
+        // the native buffer. Match the buffer before choosing an active caret.
+        const candidates = Object.values(this.cursors).filter(cursor =>
+            (cursor.userId ?? "local") === "local"
+            && (!expectedItemId || cursor.itemId === expectedItemId)
+            && textarea?.value === this.getItemMirrorText(cursor.itemId)
+        );
+        const cursor = candidates.find(candidate => candidate.itemId === activeId && candidate.offset === nativeOffset)
+            ?? candidates.find(candidate => candidate.offset === nativeOffset)
+            ?? candidates.find(candidate => candidate.itemId === activeId)
+            ?? candidates.find(candidate => candidate.isActive)
+            ?? candidates.at(-1);
+        const row = cursor && typeof document !== "undefined"
+            ? document.querySelector(`.outliner-item[data-item-id="${escapeId(cursor.itemId)}"]`)
+            : undefined;
+        const isDiagram = cursor && this.cursorInstances.get(cursor.cursorId)?.isOnDiagramOccurrence();
+        // Capture Text ownership even if its host disappears. Missing Text
+        // geometry must not fall back to the unrelated Diagram bridge.
+        return cursor && !isDiagram && row?.getAttribute("data-text-editable") !== "false"
+            ? { itemId: cursor.itemId, cursorId: cursor.cursorId }
+            : undefined;
+    }
+
     setIsComposing(value: boolean) {
         if (value) {
-            const activeId = this.getActiveItem();
+            this.compositionOwner = this.resolveNativeCompositionOwner();
             const textarea = this.textareaRef;
-            const nativeOffset = textarea?.selectionDirection === "backward"
-                ? textarea.selectionStart
-                : textarea?.selectionEnd;
-            // Adding a secondary caret can change activeItemId without replacing
-            // the native buffer. Capture the item actually mirrored by that buffer
-            // before composition edits either the native text or the model.
-            const candidates = Object.values(this.cursors).filter(cursor =>
-                (cursor.userId ?? "local") === "local"
-                && textarea?.value === this.getItemMirrorText(cursor.itemId)
-            );
-            const cursor =
-                candidates.find(candidate => candidate.itemId === activeId && candidate.offset === nativeOffset)
-                    ?? candidates.find(candidate => candidate.offset === nativeOffset)
-                    ?? candidates.find(candidate => candidate.itemId === activeId)
-                    ?? candidates.find(candidate => candidate.isActive)
-                    ?? candidates.at(-1);
-            const row = cursor && typeof document !== "undefined"
-                ? document.querySelector(`.outliner-item[data-item-id="${escapeId(cursor.itemId)}"]`)
+            const first = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionStart) : undefined;
+            const last = textarea ? this.resolveMirrorOffset(textarea.value, textarea.selectionEnd) : undefined;
+            // The native composition starts before a cross-item replacement is
+            // applied. Its buffer still joins the old items with newlines, and
+            // deleting the range may replace the logical cursor itself.
+            const survivingText = first && typeof document !== "undefined"
+                ? document.querySelector(
+                    `.outliner-item[data-item-id="${escapeId(first.itemId)}"][data-text-editable="true"]`,
+                )
                 : undefined;
-            const isDiagram = cursor && this.cursorInstances.get(cursor.cursorId)?.isOnDiagramOccurrence();
-            // Capture Text ownership even if its host disappears. Missing Text
-            // geometry must not fall back to the unrelated Diagram bridge.
-            this.compositionOwner = cursor && !isDiagram && row?.getAttribute("data-text-editable") !== "false"
-                ? { itemId: cursor.itemId, cursorId: cursor.cursorId }
+            this.pendingCompositionItemId = !this.compositionOwner && first && last
+                    && first.itemId !== last.itemId && survivingText
+                ? first.itemId
                 : undefined;
-            this.compositionStartOffset = this.textareaRef?.selectionStart ?? 0;
+            this.compositionStartOffset = textarea?.selectionStart ?? 0;
         }
         this.isComposing = value;
         if (value) {
@@ -967,7 +986,15 @@ export class EditorOverlayStore {
 
     /** Read native state for display and geometry without changing model carets. */
     observeNativeComposition() {
-        if (!this.isComposing || !this.compositionOwner || !this.textareaRef) return;
+        if (!this.isComposing || !this.textareaRef) return;
+        if (!this.compositionOwner && this.pendingCompositionItemId) {
+            const owner = this.resolveNativeCompositionOwner(this.pendingCompositionItemId);
+            if (owner) {
+                this.compositionOwner = owner;
+                this.pendingCompositionItemId = undefined;
+            }
+        }
+        if (!this.compositionOwner) return;
         const textarea = this.textareaRef;
         this.compositionNativeValue = textarea.value;
         const selection = {
@@ -987,6 +1014,7 @@ export class EditorOverlayStore {
     /** Drop view ownership only; native/model finalization still owns compositionend. */
     clearCompositionPresentation() {
         this.compositionOwner = undefined;
+        this.pendingCompositionItemId = undefined;
         this.compositionNativeValue = undefined;
         this.compositionStartOffset = 0;
         this.compositionSelection = { start: 0, end: 0, direction: "none" };
@@ -2090,7 +2118,7 @@ export class EditorOverlayStore {
                     this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd);
                 } else {
                     // end is before start
-                    this.applyTextareaSelectionRange(textarea, selectionEnd, selectionStart, "backward");
+                    this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd, "backward");
                 }
             } else {
                 // Use ViewModel for order
@@ -2153,7 +2181,7 @@ export class EditorOverlayStore {
                     this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd);
                 } else {
                     // end is before start
-                    this.applyTextareaSelectionRange(textarea, selectionEnd, selectionStart, "backward");
+                    this.applyTextareaSelectionRange(textarea, selectionStart, selectionEnd, "backward");
                 }
             }
         }
