@@ -42,7 +42,9 @@ describe("MCP create_page unconfirmed boundaries", function() {
         let intercepted = 0;
         let acknowledged = 0;
         let replacementAcknowledged = false;
-        f.seams.afterStore = () => { acknowledged++; };
+        f.seams.afterStore = () => {
+            acknowledged++;
+        };
         // Interpose at the adapter readback, but perform BOTH writes and the
         // read through production persistence. The replacement wins before
         // DocumentStore can acknowledge the candidate's exact bytes.

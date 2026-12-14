@@ -18,9 +18,10 @@ export async function pageRoomFixture() {
     const replacement = replacementPin.document!;
     expect(replacement).not.to.equal(original);
     const load = createDocumentLoader(f.server.persistence!);
-    const bytes = () => Buffer.from((f.server.persistence!.db!.prepare(
-        "SELECT data FROM documents WHERE name = ?",
-    ).get(room) as { data: Uint8Array; }).data);
+    const bytes = () =>
+        Buffer.from((f.server.persistence!.db!.prepare(
+            "SELECT data FROM documents WHERE name = ?",
+        ).get(room) as { data: Uint8Array; }).data);
     return {
         f,
         room,
