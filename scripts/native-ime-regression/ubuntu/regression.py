@@ -168,9 +168,49 @@ def ink(region):
     return sum(1 for pixel in region.convert("L").getdata() if pixel < 140)
 
 
+def reading_paint_barrier(selector, label):
+    """Wait for native state and two rendering frames, never for a passing screenshot."""
+    current = wait(lambda: when(state(selector), lambda s: s["composing"] and s["focused"]
+                               and bool(s["preedit"]) and s["value"].endswith(s["preedit"])),
+                   f"{label}: native value contains the complete reading")
+    observation = driver.execute_async_script("""
+      const selector = arguments[0], done = arguments[arguments.length - 1];
+      const snapshot = () => {
+        const el = document.querySelector(selector), probe = window.__nativeImeProbe;
+        return {value: el.value, preedit: probe.preedit, compositions: probe.compositions,
+          composing: probe.composing, focused: document.hasFocus() && document.activeElement === el,
+          selectionStart: el.selectionStart, selectionEnd: el.selectionEnd};
+      };
+      const before = snapshot(), frames = [];
+      let completed = false;
+      const finish = value => {
+        if (completed) return;
+        completed = true;
+        clearTimeout(deadline);
+        done(value);
+      };
+      const deadline = setTimeout(() => finish({before, frames, error: "Rendering frames timed out"}), 2000);
+      requestAnimationFrame(time => {
+        frames.push(time);
+        requestAnimationFrame(time => {
+          frames.push(time);
+          finish({before, after: snapshot(), frames});
+        });
+      });
+    """, selector)
+    fields = ("value", "preedit", "compositions", "composing", "focused", "selectionStart", "selectionEnd")
+    expected = {field: current[field] for field in fields}
+    frames = observation.get("frames", [])
+    record(f"{label}-native-reading-stable-through-paint",
+           not observation.get("error") and len(frames) == 2 and frames[1] > frames[0]
+           and observation.get("before") == expected and observation.get("after") == expected,
+           expected=expected, observation=observation)
+    return current, observation
+
+
 def reading_visibility(selector, label, line_of, require_readable=True):
     """Retain real native reading pixels and reject a solid background as a glyph."""
-    current = state(selector)
+    current, paint = reading_paint_barrier(selector, label)
     line = wait(lambda: line_of(current["preedit"], dict(start=0, end=len(current["preedit"]))),
                 f"{label}: complete native reading layout")
     path = capture(f"{label}-reading")
@@ -193,7 +233,7 @@ def reading_visibility(selector, label, line_of, require_readable=True):
         low, high = image.crop(box).getextrema() if not excluded else (0, 0)
         glyphs.append(dict(rect=rect, interior=box, excluded=excluded, contrast=high - low))
     verdict = glyph_visibility_verdict(glyphs)
-    evidence = dict(screenshot=path.name, preedit=current["preedit"], glyphs=glyphs, verdict=verdict)
+    evidence = dict(screenshot=path.name, preedit=current["preedit"], paint=paint, glyphs=glyphs, verdict=verdict)
     save(f"{label}-reading-visibility", evidence)
     if require_readable:
         record(f"{label}-every-visible-reading-glyph-has-strokes", verdict["ok"], **verdict)
@@ -654,11 +694,19 @@ def new_app_item(label, prefix):
 def matched_pair(label, prefix, end, mutation=None, expect_failure=None):
     attempts = []
     edge = prefix is None
-    driver.set_window_rect(x=40, y=40, width=640 if edge else 1450, height=880)
+    # A deliberately displaced receiver must remain inside the browser viewport.
+    # Otherwise Firefox scrolls the page to it and invalidates the matched screen geometry.
+    driver.set_window_rect(x=40, y=40, width=640 if edge else 1450, height=1100 if mutation else 880)
     for attempt in range(1, 4):
         trial = f"{label}-attempt-{attempt}"
         start = new_app_item(trial, prefix)
         actual_prefix = start["prefix"]
+        if mutation:
+            viewport_height = driver.execute_script("return innerHeight")
+            displaced_bottom = start["top"] + float(start["font"]["lineHeight"].removesuffix("px")) + 60
+            record(f"{trial}-displaced-input-has-viewport-room",
+                   displaced_bottom + 80 <= viewport_height,
+                   displaced_bottom=displaced_bottom, viewport_height=viewport_height, margin=80)
         if edge:
             remaining = start["left"] + start["width"] - start["glyphLeft"]
             record(f"{trial}-starts-with-one-to-two-glyph-widths",

@@ -73,6 +73,9 @@ text, focus, receiver geometry or application CSS.
     be visible; an arbitrarily long composition need not fit the viewport entirely.
 - **Native reading visibility.** Every short/long/shrunk stage also captures the real
   kana reading before conversion, for both application and opaque native reference.
+  Before one screenshot, native value and preedit must agree and remain unchanged
+  across two rendering frames (bounded to two seconds). This read-only paint barrier
+  does not retry screenshots until visibility passes; its before/after state is retained.
   Each glyph inside the viewport and unobscured by an owned native candidate panel
   must have at least 48/255 luminance contrast in its interior. The outer fifth is
   excluded so native underlines or borders alone cannot pass as a visible glyph.
@@ -104,7 +107,9 @@ text, focus, receiver geometry or application CSS.
   - Reject Latin input without a panel, even with forced active flags, and a foreign
     window copying all public candidate properties and `_NET_WM_PID`.
   - Shift the receiver 60px right: only horizontal correspondence fails. Shift it
-    60px down: only vertical correspondence fails.
+    60px down: only vertical correspondence fails. These placement controls use a
+    1100px-tall native browser window and verify 80px of viewport room below the
+    input plus the injected 60px shift, preventing unrelated browser auto-scroll.
   - Shift it up 1.25em: current-line overlap and vertical correspondence both fail,
     while horizontal correspondence remains valid. These defective styles exist
     only in their negative runs and are verified removed afterwards.
