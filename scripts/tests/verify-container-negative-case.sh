@@ -64,10 +64,20 @@ case "$case_name" in
         }
         ;;
     missing)
-        grep -Fq 'Unable to locate package outliner-package-that-does-not-exist' "$log" || {
-            echo "Missing-package control lacks the expected APT failure." >&2
+        # docker run propagates the installer status directly. Require its
+        # complete failure sequence after admission, excluding setup output.
+        if [[ $build_status != 1 ]] || ! awk '
+            /^MISSING_ADMITTED$/ { admitted++; stage = 1 }
+            stage == 1 && /^APT package installation attempt: primary host / { stage = 2 }
+            stage == 2 && $0 == "E: Unable to locate package outliner-package-that-does-not-exist" { stage = 3 }
+            stage == 3 && /^APT package installation failure: primary host / { stage = 4 }
+            /^INSTALLER_EXIT_STATUS=/ { receipts++ }
+            /exceeded its .* aggregate budget/ { expired = 1 }
+            END { exit !(admitted == 1 && stage == 4 && !expired && receipts == 1 && $0 == "INSTALLER_EXIT_STATUS=1") }
+        ' "$log"; then
+            echo "Missing-package execution failed to establish the native APT refusal." >&2
             exit 1
-        }
+        fi
         ;;
     *)
         echo "Unknown negative case: ${case_name}" >&2
