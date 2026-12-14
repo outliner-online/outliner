@@ -23,6 +23,9 @@ text, focus, receiver geometry or application CSS.
 
 - **Calibration.** Real X11 pointer positions must match Firefox's trusted mouse events
   within 1px using `mozInnerScreenX/Y`. Both tabs share the same window and screen origin.
+  After focus clicks and before baseline geometry, the OS pointer is parked on neutral
+  desktop space. The harness records hovered rows and their comment-button heights and
+  requires no outline hover, so mobile hover controls cannot shift one tab's text region.
 - **Six positive scenarios.** Empty item, after-existing-text and right-edge item,
   each with confirmation and cancellation. Ordinary OS clicks, End/Enter and typing
   create the items.

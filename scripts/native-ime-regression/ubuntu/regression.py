@@ -143,8 +143,36 @@ def state(selector):
     """, selector)
 
 
+def park_pointer(label):
+    """Keep both tabs free of pointer-driven layout changes before measuring input."""
+    def hovered_rows():
+        return driver.execute_script("""
+          return [...document.querySelectorAll(".outliner-item:hover")].map(row => {
+            const box = row.getBoundingClientRect();
+            const button = [...row.querySelectorAll(".comment-button")]
+              .find(button => button.closest(".outliner-item") === row);
+            return {id: row.dataset.itemId, active: row.dataset.active,
+              top: box.top, height: box.height, buttonHeight: button?.getBoundingClientRect().height ?? 0};
+          });
+        """)
+    before = hovered_rows()
+    geometry = desktop.root.get_geometry()
+    point = [geometry.width - 10, geometry.height - 10]
+    # On mobile, hovering a non-active row displays its comment button and adds
+    # a whole flex row. Moving to the reference then removes that height again.
+    # Use a real OS pointer movement, leaving application CSS and focus untouched.
+    command("xdotool", "mousemove", *map(str, point))
+    wait(lambda: not hovered_rows(), f"{label}: pointer leaves outline hover layout")
+    pointer = desktop.root.query_pointer()
+    after = hovered_rows()
+    record(f"{label}-pointer-outside-outline-hover",
+           [pointer.root_x, pointer.root_y] == point and not after,
+           point=point, before=before, after=after)
+
+
 def os_click(x, y):
     command("xdotool", "mousemove", str(round(x)), str(round(y)), "click", "1")
+    park_pointer("os-click")
 
 
 def capture(label):
@@ -688,6 +716,7 @@ def new_app_item(label, prefix):
     last_item["id"] = item["id"]
     record(f"{label}-baseline-caret", item["cursors"] == [dict(itemId=item["id"], offset=utf16_length(prefix),
                                                                 isActive=True)], cursors=item["cursors"])
+    park_pointer(f"{label}-baseline")
     return app_start_geometry(item["id"], prefix)
 
 
