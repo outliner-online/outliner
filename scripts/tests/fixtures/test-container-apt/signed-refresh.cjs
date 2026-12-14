@@ -310,6 +310,17 @@ async function main() {
     const servers = [];
     try {
         prepareRepositories();
+        if (process.argv[2] === "prepare-missing") {
+            // The installer discards cached lists, so retain the signed repository itself.
+            configure();
+            for (const [url, data] of responses) write("/srv" + url, data);
+            write(source, "deb [signed-by=" + keyring + "] file:/srv/ubuntu jammy main\n");
+            execFileSync("apt-get", ["-o", "APT::Update::Error-Mode=any", "update"], { stdio: "inherit" });
+            const catalog = execFileSync("apt-cache", ["dumpavail"], { encoding: "utf8" });
+            assert.deepEqual(catalog.match(/^Package: .*$/gm), ["Package: " + dependency]);
+            execFileSync("apt-get", ["--simulate", "install", dependency], { stdio: "inherit" });
+            return;
+        }
         for (const endpoint of [primary, fallback, security]) servers.push(await listen(endpoint));
         await exercise();
         console.log("SIGNED_APT_REFRESH_REGRESSION_PASSED");

@@ -40,8 +40,6 @@ RUN case "$CASE" in \
           APT_FALLBACK_HOST=127.0.0.1:18081 \
           /usr/local/bin/install-test-container-os-packages lsof; \
         status=$?; echo "INSTALLER_EXIT_STATUS=$status"; exit "$status" ;; \
-      missing) set +e; /usr/local/bin/install-test-container-os-packages outliner-package-that-does-not-exist; \
-        status=$?; echo "INSTALLER_EXIT_STATUS=$status"; exit "$status" ;; \
       *) exit 64 ;; \
     esac
 EOF_DOCKER
@@ -122,7 +120,7 @@ timeout "$fixture_setup_timeout_seconds" docker build --no-cache \
 timeout "$negative_case_setup_timeout_seconds" docker build --no-cache \
     -f "$fixture/Dockerfile.unavailable" -t outliner-apt-regression:unavailable "$fixture"
 
-for negative_case in unavailable slow missing; do
+for negative_case in unavailable slow; do
     log="$fixture/${negative_case}.log"
     if [[ $negative_case != unavailable ]]; then
         set +e
@@ -149,3 +147,5 @@ for negative_case in unavailable slow missing; do
         exit 1
     fi
 done
+
+bash "$repo_root/scripts/tests/fixtures/test-container-apt/missing.sh" outliner-apt-regression:fixture
