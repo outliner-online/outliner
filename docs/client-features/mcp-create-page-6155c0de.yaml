@@ -12,4 +12,6 @@ description: >-
   Replay ends on restart or expiry. After uncertainty inspect returned IDs and current state before choosing a new operation.
 tests:
   - server/tests/mcp-create-page.test.ts
+  - server/tests/mcp-create-page-ack.test.ts
+  - server/tests/mcp-create-page-boundaries.test.ts
   - client/e2e/onprem/mcp-create-page-6155c0de.spec.ts

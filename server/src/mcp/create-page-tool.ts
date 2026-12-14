@@ -2,7 +2,7 @@ import type { Hocuspocus } from "@hocuspocus/server";
 import * as Y from "yjs";
 import type { DocumentStore } from "../persistence.js";
 import { Project } from "../schema/app-schema.js";
-import { isLiveRoom, releaseWithoutStore } from "./live-room.js";
+import { releaseWithoutStore } from "./live-room.js";
 import { McpEffectError, McpReadError } from "./mcp-error.js";
 import { IdempotencyCache } from "./mutation-contract.js";
 import { assertLiveOutline, OutlineIndex } from "./outliner-read-service.js";
@@ -104,7 +104,9 @@ export class CreatePageTool {
             try {
                 Y.applyUpdate(doc, update);
                 await store(room, doc);
-                if (!isLiveRoom(this.host, room, doc)) return { applied: null, pageId };
+                // Acknowledgement establishes this creation's effect. A later
+                // room replacement cannot make it unknown; page is the creation
+                // snapshot, not a claim about the room's subsequent state.
                 return { applied: true, dryRun: false, pageId, title, page };
             } catch {
                 return { applied: null, pageId };
