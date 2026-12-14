@@ -152,6 +152,7 @@ export async function startMcpTestServer(options: {
     app.use(express.json());
     app.use((req, _res, next) => context.run(req.header("x-request-id") ?? "", next));
     const readHost = {
+        documents: server.hocuspocus.documents,
         openDirectConnection: async (...args: Parameters<typeof server.hocuspocus.openDirectConnection>) => {
             const connection = await server.hocuspocus.openDirectConnection(...args);
             const disconnect = connection.disconnect.bind(connection);

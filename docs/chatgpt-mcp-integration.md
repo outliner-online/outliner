@@ -16,6 +16,16 @@ The proxy must preserve HTTPS host/protocol forwarding headers and route `/mcp`,
 
 Do not commit secrets. Keep the short access-token lifetime and persistent refresh-token store. Refresh tokens retain their original scope and cannot upgrade a read-only grant. The consent page states whether access is read-only or read/write; request `outliner.write` only for a workflow that will mutate data. Google is the only supported sign-in provider.
 
+## Discover outline IDs for semantic edits
+
+Start with `list_pages({projectId})`. Pass a page's `id` as `parentId` to `list_children({projectId, parentId})` and repeat for nested items. Both tools follow tree order and include undated text. The `outline_items` projection used by `query_sql` omits undated text and cannot enumerate every page.
+
+Use `get_item` to check an item's current content and revision. Use `get_subtree` for an ordered preview. If truncated, expand each incomplete parent with `list_children`. Use the node's public `id` for outline operations. Grid, Table, Calendar, Diagram and Kanban IDs identify referenced objects. A Kanban's separate `placementId` is specific to Kanban operations.
+
+Both lists accept `limit` (1–500, default 100) and an optional `cursor`. Compare `returnedCount` with `totalCount` and follow `nextCursor` while `hasMore` is true. Keep the project and parent unchanged. Each call resumes after the last item in current sibling order. Changes can cause repeats or omissions. Restart without a cursor after `stale_cursor` or whenever you need a full current enumeration. For a consistent result, enumerate while the outline is unchanged.
+
+`search_items` returns an object with `items`, `returnedCount`, `totalCount` and `hasMore`. When matches exceed the cap, narrow the query or walk the outline.
+
 ## Tool catalog
 
 All successful results are JSON in the MCP text result. All tools require `outliner.read`; mutation tools, including `update_kanban_card` and `move_kanban_card`, also require `outliner.write`.

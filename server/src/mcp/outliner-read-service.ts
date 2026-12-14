@@ -1,12 +1,12 @@
-import type { Hocuspocus } from "@hocuspocus/server";
 import * as Y from "yjs";
 import { nodeKindOf, type OutlineNodeKind } from "../../../shared/src/services/outlineNodeKind.js";
 import { readSqlCatalog } from "../../../shared/src/services/sqlCatalog.js";
 import { unavailableViewSources } from "../../../shared/src/services/viewSourceDiagnostics.js";
 import { type ProjectDescriptor, ProjectDirectoryError } from "../project-directory.js";
-import { type Item, type Items, Project } from "../schema/app-schema.js";
+import { Item, Project } from "../schema/app-schema.js";
 import { readGridPresentation } from "./grid-presentation.js";
 import { gridColumnsWithVisibility, mcpGridComponents } from "./grid-visibility.js";
+import { isLiveRoom, type LiveRoomHost, releaseWithoutStore } from "./live-room.js";
 import { type McpErrorCode, McpReadError } from "./mcp-error.js";
 import { outlineItemRevision, revisionOf } from "./mutation-contract.js";
 
@@ -16,6 +16,8 @@ export { McpReadError };
 export interface OutlineNodeRead {
     id: string;
     kind: OutlineNodeKind;
+    pageId: string;
+    isPage: boolean;
     parentId?: string;
     childCount: number;
     text?: string;
@@ -103,50 +105,109 @@ function parseResolvablePath(pathname: string): {
     });
 }
 
-function allItems(items: Items): Item[] {
-    const result: Item[] = [];
-    for (const item of items) {
-        result.push(item, ...allItems(item.items));
+/** One synchronous tree capture. Never retain this index across an await. */
+export class OutlineIndex {
+    readonly children = new Map<string, Item[]>();
+    readonly ordered: Item[] = [];
+    private readonly ids = new Map<string, Item | undefined>();
+    private readonly parents = new Map<Item, Item>();
+    private readonly pages = new Map<Item, Item>();
+
+    constructor(project: Project) {
+        const { tree, ydoc } = project;
+        const stack: Item[] = [];
+        const expand = (parent?: Item) => {
+            const key = parent?.key ?? "root";
+            // Items catches tree errors for rendering. Discovery must fail closed.
+            if (this.children.has(key)) throw new Error("Repeated outline node");
+            const keys = tree.sortChildrenByOrder(tree.getNodeChildrenFromKey(key), key);
+            const items = keys.map(child => new Item(ydoc, tree, child));
+            this.children.set(key, items);
+            for (let i = items.length - 1; i >= 0; i--) {
+                const item = items[i];
+                if (parent) this.parents.set(item, parent);
+                this.pages.set(item, parent ? this.pages.get(parent)! : item);
+                stack.push(item);
+            }
+        };
+        expand();
+        while (stack.length) {
+            const item = stack.pop()!;
+            this.ordered.push(item);
+            this.ids.set(item.id, this.ids.has(item.id) ? undefined : item);
+            expand(item);
+        }
+        if (this.children.size !== ydoc.getMap("orderedTree").size) throw new Error("Incomplete outline");
     }
-    return result;
-}
 
-function findItem(project: Project, itemId: string): Item {
-    const item = allItems(project.items).find(candidate => candidate.id === itemId);
-    if (!item) throw new McpReadError("not_found", "Item not found");
-    return item;
-}
-
-function parentId(item: Item): string | undefined {
-    const key = item.parent?.parentKey;
-    if (!key || key === "root") return undefined;
-    const parent = allItems(Project.fromDoc(item.ydoc).items).find(candidate => candidate.key === key);
-    return parent?.id;
-}
-
-export function serializeItem(item: Item): OutlineNodeRead {
-    const kind = nodeKindOf(item);
-    const value: OutlineNodeRead = {
-        id: item.id,
-        kind,
-        parentId: parentId(item),
-        childCount: item.items.length,
-        revision: outlineItemRevision(item),
-    };
-    if (kind === "text") value.text = item.text;
-    if (kind === "grid") value.gridId = item.yjsGridId;
-    if (kind === "calendar") value.calendarId = item.calendarId;
-    if (kind === "diagram") value.diagramId = item.diagramId;
-    if (kind === "kanban") {
-        value.kanbanId = item.kanbanId;
-        value.placementId = item.key;
+    resolve(id: string): Item {
+        if (typeof id !== "string" || !ID.test(id)) {
+            throw new McpReadError("validation_failed", "Invalid item ID", { reason: "invalid_item_id" });
+        }
+        if (!this.ids.has(id)) throw new McpReadError("not_found", "Item not found");
+        const item = this.ids.get(id);
+        if (!item) throw new McpReadError("validation_failed", "Ambiguous item ID", { reason: "ambiguous_item_id" });
+        return item;
     }
-    return value;
+
+    parent(item: Item) {
+        return this.parents.get(item);
+    }
+
+    serialize(item: Item): OutlineNodeRead {
+        const parent = this.parent(item);
+        const kind = nodeKindOf(item);
+        const value: OutlineNodeRead = {
+            id: this.resolve(item.id).id,
+            pageId: this.resolve(this.pages.get(item)!.id).id,
+            isPage: !parent,
+            kind,
+            childCount: this.children.get(item.key)!.length,
+            revision: outlineItemRevision(item),
+        };
+        if (parent) value.parentId = this.resolve(parent.id).id;
+        if (kind === "text") value.text = item.text;
+        if (kind === "grid") value.gridId = item.yjsGridId;
+        if (kind === "calendar") value.calendarId = item.calendarId;
+        if (kind === "diagram") value.diagramId = item.diagramId;
+        if (kind === "kanban") {
+            value.kanbanId = item.kanbanId;
+            value.placementId = item.key;
+        }
+        return value;
+    }
+
+    list(projectId: string, parentId: string | undefined, limit: number, cursor?: string) {
+        const encode = (id: string) => Buffer.from(JSON.stringify([1, projectId, parentId, id])).toString("base64url");
+        const siblings = this.children.get(parentId === undefined ? "root" : this.resolve(parentId).key)!;
+        let start = 0;
+        if (cursor !== undefined) {
+            let id: string;
+            try {
+                id = JSON.parse(Buffer.from(cursor, "base64url").toString())[3];
+                if (typeof id !== "string" || !ID.test(id) || encode(id) !== cursor) throw new Error();
+            } catch {
+                throw new McpReadError("invalid_argument", "Invalid outline cursor");
+            }
+            const anchor = this.ids.get(id);
+            start = anchor ? siblings.indexOf(anchor) + 1 : 0;
+            if (!start) throw new McpReadError("stale_revision", "Restart enumeration", { reason: "stale_cursor" });
+        }
+        const items = siblings.slice(start, start + limit).map(item => this.serialize(item));
+        const hasMore = start + items.length < siblings.length;
+        return {
+            items,
+            returnedCount: items.length,
+            totalCount: siblings.length,
+            hasMore,
+            ...(hasMore && { nextCursor: encode(items[items.length - 1].id) }),
+        };
+    }
 }
 
 export class OutlinerReadService {
     constructor(
-        private readonly hocuspocus: Pick<Hocuspocus, "openDirectConnection">,
+        private readonly hocuspocus: LiveRoomHost,
         private readonly canAccess: (uid: string, projectId: string) => Promise<boolean>,
         private readonly accessibleProjects: (uid: string) => Promise<ProjectDescriptor[]>,
     ) {}
@@ -169,10 +230,12 @@ export class OutlinerReadService {
         uid: string,
         projectId: string,
         read: (project: Project) => T | Promise<T>,
+        outline = false,
     ): Promise<T> {
         assertId(projectId, "project ID");
         await this.authorize(uid, projectId);
-        const connection = await this.hocuspocus.openDirectConnection(`projects/${projectId}`, { context: { uid } });
+        const room = `projects/${projectId}`;
+        const connection = await this.hocuspocus.openDirectConnection(room, { context: { uid } });
         let result: T | undefined;
         let readError: unknown;
         let readFailed = false;
@@ -183,16 +246,29 @@ export class OutlinerReadService {
             // while the open was pending must not reach the read.
             await this.authorize(uid, projectId);
             try {
-                result = await read(
-                    Project.fromDoc(connection.document as unknown as Parameters<typeof Project.fromDoc>[0]),
-                );
+                const doc = connection.document as unknown as Y.Doc;
+                if (outline) {
+                    if (!doc) throw new McpReadError("not_found", "Project not found");
+                    if (!isLiveRoom(this.hocuspocus, room, doc)) throw new McpReadError("unavailable", "Room replaced");
+                    const map = doc.share.has("orderedTree") && doc.getMap<Y.Map<unknown>>("orderedTree");
+                    if (!map || !map.size) throw new McpReadError("not_found", "Project not found");
+                    if (
+                        !(map.get("root")?.get("_parentHistory") instanceof Y.Map) || doc.store.pendingStructs
+                        || doc.store.pendingDs
+                    ) {
+                        throw new McpReadError("unavailable", "Incomplete outline");
+                    }
+                }
+                result = await read(Project.fromDoc(doc));
             } catch (error) {
                 readFailed = true;
                 readError = error;
             }
         } finally {
             try {
-                await connection.disconnect();
+                if (outline && connection.document && !isLiveRoom(this.hocuspocus, room, connection.document)) {
+                    releaseWithoutStore(connection);
+                } else await connection.disconnect();
             } catch (error) {
                 cleanupFailed = true;
                 cleanupError = error;
@@ -310,7 +386,8 @@ export class OutlinerReadService {
                     };
                 }
                 if (!pageTitle) return { projectId, kind: "project" as const };
-                const page = Array.from(project.items).find(item => item.text === pageTitle);
+                const index = new OutlineIndex(project);
+                const page = index.children.get("root")!.find(item => item.text === pageTitle);
                 if (!page) {
                     throw new McpReadError("not_found", "Page not found", {
                         ...resolutionDebug,
@@ -319,8 +396,8 @@ export class OutlinerReadService {
                         requestedPageTitle: pageTitle,
                     });
                 }
-                return { projectId, pageId: page.id, kind: "page" as const };
-            });
+                return { projectId, pageId: index.resolve(page.id).id, kind: "page" as const };
+            }, !!pageTitle);
             if (resolved) return resolved;
         }
 
@@ -339,9 +416,17 @@ export class OutlinerReadService {
         });
     }
 
+    private withOutline<T>(uid: string, projectId: string, read: (index: OutlineIndex) => T) {
+        return this.withProject(uid, projectId, project => read(new OutlineIndex(project)), true);
+    }
+
+    listOutline(uid: string, projectId: string, parentId?: string, limit = 100, cursor?: string) {
+        return this.withOutline(uid, projectId, index => index.list(projectId, parentId, limit, cursor));
+    }
+
     getItem(uid: string, projectId: string, itemId: string): Promise<OutlineNodeRead> {
         assertId(itemId, "item ID");
-        return this.withProject(uid, projectId, project => serializeItem(findItem(project, itemId)));
+        return this.withOutline(uid, projectId, index => index.serialize(index.resolve(itemId)));
     }
 
     getSubtree(
@@ -356,16 +441,17 @@ export class OutlinerReadService {
         ) {
             throw new McpReadError("invalid_argument", "depth must be 0..10 and limit must be 1..500");
         }
-        return this.withProject(uid, projectId, project => {
+        assertId(itemId, "item ID");
+        return this.withOutline(uid, projectId, index => {
             let count = 0;
             let truncated = false;
             const visit = (item: Item, remaining: number): OutlineNodeRead => {
                 count++;
-                const output = serializeItem(item);
-                if (remaining === 0 && item.items.length > 0) truncated = true;
+                const output = index.serialize(item);
+                if (remaining === 0 && output.childCount > 0) truncated = true;
                 else if (remaining > 0) {
                     output.children = [];
-                    for (const child of item.items) {
+                    for (const child of index.children.get(item.key)!) {
                         if (count >= limit) {
                             truncated = true;
                             break;
@@ -375,35 +461,41 @@ export class OutlinerReadService {
                 }
                 return output;
             };
-            return { root: visit(findItem(project, itemId), depth), truncated };
+            return { root: visit(index.resolve(itemId), depth), truncated };
         });
     }
 
     getAncestors(uid: string, projectId: string, itemId: string): Promise<OutlineNodeRead[]> {
-        return this.withProject(uid, projectId, project => {
-            let item = findItem(project, itemId);
-            const chain = [serializeItem(item)];
-            while (parentId(item)) {
-                item = findItem(project, parentId(item)!);
-                chain.push(serializeItem(item));
+        assertId(itemId, "item ID");
+        return this.withOutline(uid, projectId, index => {
+            const chain: OutlineNodeRead[] = [];
+            for (let item: Item | undefined = index.resolve(itemId); item; item = index.parent(item)) {
+                chain.push(index.serialize(item));
             }
             return chain.reverse();
         });
     }
 
-    searchItems(uid: string, projectId: string, query: string, limit = 20): Promise<OutlineNodeRead[]> {
+    searchItems(uid: string, projectId: string, query: string, limit = 20) {
         if (!query.trim() || query.length > 200 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
             throw new McpReadError(
                 "invalid_argument",
                 "query is required (max 200 characters) and limit must be 1..100",
             );
         }
-        return this.withProject(uid, projectId, project =>
-            allItems(project.items)
+        return this.withOutline(uid, projectId, index => {
+            const matches = index.ordered
                 .filter(item =>
                     nodeKindOf(item) === "text" && item.text.toLocaleLowerCase().includes(query.toLocaleLowerCase())
-                )
-                .slice(0, limit).map(serializeItem));
+                );
+            const items = matches.slice(0, limit).map(item => index.serialize(item));
+            return {
+                items,
+                returnedCount: items.length,
+                totalCount: matches.length,
+                hasMore: items.length < matches.length,
+            };
+        });
     }
 
     getGrid(uid: string, projectId: string, gridId: string): Promise<Record<string, unknown>> {

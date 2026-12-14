@@ -441,22 +441,41 @@ export function createMcpRouter(
             { url: z.string() },
             args => service.resolveUrl(uid, args.url),
         );
+        const outlineId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+        const listing = {
+            projectId: outlineId,
+            limit: z.number().int().min(1).max(500).default(100),
+            cursor: z.string().min(1).max(1024).optional(),
+        };
+        const continuation =
+            " Follow nextCursor in current order. Restart without a cursor for a full current listing.";
+        tool("list_pages",
+            "Discover page IDs for semantic edits. query_sql over outline_items omits undated text." + continuation,
+            listing, args => service.listOutline(uid, args.projectId, undefined, args.limit, args.cursor), {
+            strict: true,
+        });
+        tool("list_children",
+            "List direct children by page or item ID. Use the node id for edits. Grid, Table, Calendar, Diagram and Kanban IDs reference objects."
+                + continuation, { ...listing, parentId: outlineId },
+            args => service.listOutline(uid, args.projectId, args.parentId, args.limit, args.cursor), { strict: true });
         tool(
             "get_item",
-            "Read one semantic outline node.",
-            { projectId: z.string(), itemId: z.string() },
+            "Inspect a placement by id from list_pages or list_children and check its revision before semantic edits.",
+            { projectId: z.string(), itemId: outlineId },
             args => service.getItem(uid, args.projectId, args.itemId),
         );
-        tool("get_subtree", "Read an ordered, bounded semantic subtree.", {
-            projectId: z.string(),
-            itemId: z.string(),
-            depth: z.number().int().optional(),
-            limit: z.number().int().optional(),
-        }, args => service.getSubtree(uid, args.projectId, args.itemId, args.depth, args.limit));
+        tool("get_subtree",
+            "Discover ordered descendant IDs for edits. Expand truncated branches with list_children using the parent node id.",
+            {
+                projectId: z.string(),
+                itemId: outlineId,
+                depth: z.number().int().optional(),
+                limit: z.number().int().optional(),
+            }, args => service.getSubtree(uid, args.projectId, args.itemId, args.depth, args.limit));
         tool(
             "get_ancestors",
             "Read ancestors in root-to-target order.",
-            { projectId: z.string(), itemId: z.string() },
+            { projectId: z.string(), itemId: outlineId },
             args => service.getAncestors(uid, args.projectId, args.itemId),
         );
         tool("search_items", "Search text nodes within one authorized project.", {
@@ -1135,6 +1154,9 @@ export function createMcpRouter(
                 }
                 const parsed = entry.inputSchema.safeParse(typedArgs);
                 if (!parsed.success) {
+                    if (name === "list_pages" || name === "list_children") {
+                        return errorResponse(`Invalid ${name} arguments`, "invalid_argument", { requestId });
+                    }
                     if (
                         name === "create_grid" || name === "create_table" || name === "update_grid_presentation"
                         || name === "create_kanban" || name === "update_kanban"

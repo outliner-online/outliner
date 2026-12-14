@@ -39,6 +39,7 @@ describe("Outliner MCP read service", () => {
         let disconnects = 0;
         const service = new OutlinerReadService(
             {
+                documents: new Map([["projects/project-1", project.ydoc]]),
                 openDirectConnection: async () => ({
                     document: project.ydoc,
                     disconnect: async () => {
