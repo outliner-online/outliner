@@ -5,6 +5,7 @@ const logger = getLogger("GlobalTextArea");
 import {
     onDestroy,
     onMount,
+    tick,
 } from "svelte";
 import { KeyEventHandler } from "../lib/KeyEventHandler";
 import { editorOverlayStore as store } from "../stores/EditorOverlayStore.svelte";
@@ -13,8 +14,71 @@ import { aliasPickerStore } from "../stores/AliasPickerStore.svelte";
 import { commandPaletteStore } from "../stores/CommandPaletteStore.svelte";
 import { keepsEditorFocus } from "../lib/editorFocus";
 import { diagramComposition } from "../services/diagram/diagramComposition.svelte";
+import { layoutCompositionTextarea, preserveCompositionTextareaStyle } from "../lib/compositionTextareaLayout";
+import { escapeId } from "../utils/domUtils";
 
 let textareaRef: HTMLTextAreaElement;
+let compositionMeasureRef: HTMLDivElement;
+let outlineCompositionSession = false;
+let compositionEpoch = 0;
+let compositionLayoutScheduled = false;
+let compositionResizeObserver: ResizeObserver | undefined;
+let observedCompositionElement: HTMLElement | undefined;
+let restoreCompositionTextStyle: (() => void) | undefined;
+
+function clearCompositionPresentation() {
+    compositionEpoch++;
+    compositionLayoutScheduled = false;
+    compositionResizeObserver?.disconnect();
+    observedCompositionElement = undefined;
+    store.clearCompositionPresentation();
+    if (compositionMeasureRef) compositionMeasureRef.textContent = "";
+    restoreCompositionTextStyle?.();
+    restoreCompositionTextStyle = undefined;
+    if (textareaRef) {
+        textareaRef.classList.remove("ime-input");
+        textareaRef.style.opacity = "0";
+        textareaRef.style.width = "1px";
+        textareaRef.style.height = "1px";
+    }
+}
+
+function updateOutlineCompositionLayout() {
+    const owner = store.compositionOwner;
+    if (!outlineCompositionSession || !store.isComposing || !owner || !compositionMeasureRef) return;
+    const textElement = document.querySelector(
+        `.outliner-item[data-item-id="${escapeId(owner.itemId)}"] .item-text`,
+    ) as HTMLElement | null;
+    if (!textElement?.isConnected || !store.cursors[owner.cursorId]) {
+        // Losing the captured host retires its presentation; it does not turn a
+        // Text composition into the unrelated Diagram input bridge.
+        clearCompositionPresentation();
+        return;
+    }
+    if (observedCompositionElement !== textElement) {
+        compositionResizeObserver?.disconnect();
+        observedCompositionElement = textElement;
+        compositionResizeObserver?.observe(textElement);
+    }
+    return layoutCompositionTextarea(
+        textareaRef, textElement, compositionMeasureRef,
+        store.compositionStartOffset, store.compositionLength,
+    );
+}
+
+async function scheduleCompositionLayout() {
+    if (!outlineCompositionSession || !store.compositionOwner || compositionLayoutScheduled) return;
+    compositionLayoutScheduled = true;
+    const epoch = compositionEpoch;
+    await tick();
+    if (epoch !== compositionEpoch) return;
+    // compositionupdate may precede the browser writing its new native value.
+    store.observeNativeComposition();
+    await tick();
+    if (epoch !== compositionEpoch) return;
+    compositionLayoutScheduled = false;
+    updateOutlineCompositionLayout();
+}
 
 let measureCanvas: HTMLCanvasElement | null = null;
 let measureCtx: CanvasRenderingContext2D | null = null;
@@ -30,7 +94,11 @@ let selectionSyncRafId: number | null = null;
 function handleSelectionChange() {
     if (typeof document === 'undefined') return;
     if (document.activeElement !== textareaRef) return;
-    if (store.isComposing) return;
+    if (store.isComposing) {
+        store.observeNativeComposition();
+        void scheduleCompositionLayout();
+        return;
+    }
     if (aliasPickerStore.isVisible) return;
     if (commandPaletteStore.isVisible) return;
     if (store.suppressSelectionResync) return;
@@ -47,6 +115,14 @@ function handleSelectionChange() {
 // Register global textarea to the store
 onMount(() => {
     document.addEventListener("selectionchange", handleSelectionChange);
+    store.setCompositionLayoutUpdater(updateOutlineCompositionLayout);
+    if (typeof ResizeObserver !== "undefined") {
+        compositionResizeObserver = new ResizeObserver(() => {
+            store.invalidateCompositionGeometry();
+            void scheduleCompositionLayout();
+        });
+    }
+    // The non-Text input bridge retains its existing single-row measurement.
     // Initialize measurement canvas on client only
     // Since the Canvas API may not be supported in Node.js test environments,
     // check for existence before initialization.
@@ -83,6 +159,12 @@ onMount(() => {
 onDestroy(() => {
     // Tearing down the editing session invalidates a pending Diagram composition (#5311).
     diagramComposition.cancel("unavailable");
+    // Removal can end native focus without compositionend. Retain the text
+    // already applied to the model, but never leave a later input session locked.
+    store.setIsComposing(false);
+    clearCompositionPresentation();
+    store.setCompositionLayoutUpdater(undefined);
+    if (selectionSyncRafId !== null) cancelAnimationFrame(selectionSyncRafId);
     if (typeof document !== "undefined") {
         document.removeEventListener("selectionchange", handleSelectionChange);
     }
@@ -125,29 +207,41 @@ function updateCompositionWidth(text: string) {
 }
 
 function handleCompositionStart(event: CompositionEvent) {
-
+    compositionEpoch++;
+    compositionLayoutScheduled = false;
+    const activeTextTarget = store.getLocalCursorInstances().some(cursor =>
+        cursor.itemId === store.getActiveItem() && !cursor.isOnDiagramOccurrence()
+    );
     store.setIsComposing(true);
+    outlineCompositionSession = !!store.compositionOwner || activeTextTarget;
     if (textareaRef) {
+        if (outlineCompositionSession) restoreCompositionTextStyle = preserveCompositionTextareaStyle(textareaRef);
         textareaRef.classList.add("ime-input");
         textareaRef.style.opacity = "1";
-
-        // Retrieve active item style details from store/overlay
-        const activeId = store.getActiveItem();
-        if (activeId) {
-            const itemEl = document.querySelector(`[data-item-id="${activeId}"] .item-text`);
+        // Non-Text editors retain their existing input bridge. An unavailable
+        // captured Text host never falls back into this unrelated path.
+        if (!outlineCompositionSession) {
+            const activeId = store.getActiveItem();
+            const itemEl = activeId
+                ? document.querySelector(`[data-item-id="${escapeId(activeId)}"] .item-text`)
+                : undefined;
             if (itemEl) {
-                const style = window.getComputedStyle(itemEl);
+                const style = getComputedStyle(itemEl);
                 textareaRef.style.fontFamily = style.fontFamily;
                 textareaRef.style.fontSize = style.fontSize;
                 textareaRef.style.fontWeight = style.fontWeight;
                 textareaRef.style.lineHeight = style.lineHeight;
-                textareaRef.style.height = style.lineHeight; // Sets height to ~20-24px instead of 1px
+                textareaRef.style.height = style.lineHeight;
             }
         }
     }
     compositionStartOffset = textareaRef?.selectionStart ?? 0;
-    updateCompositionWidth(event.data || "");
+    if (!outlineCompositionSession) updateCompositionWidth(event.data || "");
     KeyEventHandler.handleCompositionStart(event);
+    if (outlineCompositionSession) {
+        store.observeNativeComposition();
+        void scheduleCompositionLayout();
+    }
 }
 
 // Delegate keydown event to KeyEventHandler
@@ -175,8 +269,14 @@ function handleInput(event: Event) {
 
 
     KeyEventHandler.handleInput(event);
-    // The composition text has now been written into the mirror; keep its start at the edge.
-    if (store.isComposing) alignCompositionStart();
+    if (store.isComposing) {
+        if (outlineCompositionSession) {
+            store.observeNativeComposition();
+            void scheduleCompositionLayout();
+        } else {
+            alignCompositionStart();
+        }
+    }
 }
 function handleBeforeInput(event: Event) {
     KeyEventHandler.handleBeforeInput(event);
@@ -186,25 +286,26 @@ function handleBeforeInput(event: Event) {
 // Delegate CompositionEnd event to KeyEventHandler
 function handleCompositionEnd(event: CompositionEvent) {
     KeyEventHandler.handleCompositionEnd(event);
-
     store.setIsComposing(false);
     if (textareaRef) {
-        // The model already placed every local caret. Re-applying the mirror's own range arms
-        // the selection-resync suppression, so the browser's post-commit selectionchange is not
-        // read back as a single caret that would drop the other local carets (#5501, REQ-005).
+        // Preserve every logical local caret when the browser reports its final
+        // single native selection after confirmation or cancellation.
         store.applyTextareaSelectionRange(textareaRef, textareaRef.selectionStart, textareaRef.selectionEnd);
-        textareaRef.classList.remove("ime-input");
-        textareaRef.style.opacity = "0";
-        textareaRef.style.width = "1px";
-        textareaRef.style.height = "1px"; // Restore tiny size
     }
+    clearCompositionPresentation();
+    outlineCompositionSession = false;
 }
 
 // Delegate CompositionUpdate event to KeyEventHandler
 function handleCompositionUpdate(event: CompositionEvent) {
-    updateCompositionWidth(event.data || "");
+    if (!outlineCompositionSession) updateCompositionWidth(event.data || "");
     KeyEventHandler.handleCompositionUpdate(event);
-    alignCompositionStart();
+    if (outlineCompositionSession) {
+        store.observeNativeComposition();
+        void scheduleCompositionLayout();
+    } else {
+        alignCompositionStart();
+    }
 }
 
 // Delegate copy event to KeyEventHandler
@@ -229,6 +330,7 @@ async function handlePaste(event: ClipboardEvent) {
 
 // Add processing for focus loss
 function handleBlur(event: FocusEvent) {
+    if (outlineCompositionSession) clearCompositionPresentation();
     const activeItemId = store.getActiveItem();
     // Do not restore focus while alias picker is visible
     if (aliasPickerStore.isVisible) {
@@ -302,15 +404,13 @@ function handleBlur(event: FocusEvent) {
 }
 </script>
 
-<!--
-    wrap="off": the textarea is only an input proxy; the rendered item does the visual wrapping.
-    Soft wrapping inside the proxy makes Firefox + Fcitx5 (GTK IM module) compute the native
-    candidate anchor from a wrapped internal line, displacing it or covering inline preedit (#5501).
--->
+<!-- The persistent native input shares the captured Text item's full wrapping
+     region during composition. Other editor bridges keep their existing layout. -->
 <textarea
     bind:this={textareaRef}
     class="global-textarea"
-    wrap="off"
+    class:wrapped-ime={!!store.compositionOwner}
+    wrap={store.compositionOwner ? "soft" : "off"}
     aria-label="Edit item text"
     role={commandPaletteStore.isVisible ? "combobox" : undefined}
     aria-expanded={commandPaletteStore.isVisible ? "true" : undefined}
@@ -330,6 +430,7 @@ function handleBlur(event: FocusEvent) {
     oncompositionstart={handleCompositionStart}
     oncompositionupdate={handleCompositionUpdate}
     oncompositionend={handleCompositionEnd}
+    onselect={handleSelectionChange}
     oncopy={handleCopy}
     oncut={handleCut}
     onpaste={async event => {
@@ -348,6 +449,7 @@ function handleBlur(event: FocusEvent) {
     }}
     onblur={handleBlur}
 ></textarea>
+<div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true"></div>
 
 <style>
 .global-textarea {
@@ -358,14 +460,38 @@ function handleBlur(event: FocusEvent) {
     height: 1px;
     opacity: 0;
     pointer-events: none;
+    resize: none;
+    overflow: hidden;
     /* The native IME anchors its candidate window to the caret inside this textarea. Without
        left/top padding or a border, that caret starts exactly at the left/top where
        EditorOverlay places the textarea, i.e. at the displayed composition start (#5501).
        The right padding leaves room for the caret after the composition. */
     padding: 0 4px 0 0;
     border: 0;
+    outline: none;
     /* Prevent the hidden textarea from extending the document width and causing horizontal scrollbars */
     contain: layout;
+}
+.global-textarea.wrapped-ime {
+    box-sizing: border-box;
+    padding: 0;
+    /* The layout helper reveals native paint only in the preedit's line boxes.
+       Outside preedit the item retains its syntax and search colors. */
+    clip-path: inset(0 0 100% 0);
+}
+.composition-measure {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: auto;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: -1;
 }
 :global(.ime-input) {
     z-index: 10;

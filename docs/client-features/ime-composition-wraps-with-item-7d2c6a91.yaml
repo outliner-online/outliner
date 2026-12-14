@@ -1,0 +1,25 @@
+id: IME-7d2c6a91
+title: Native Japanese composition wraps with the active Text item
+title-ja: 日本語の未確定入力を編集中のテキスト項目と同じ幅で折り返す
+category: input-method
+status: implemented
+tests:
+- client/e2e/core/ime-composition-wrap-layout-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-wrap-lifecycle-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-wrap-viewport-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-native-selection-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-key-ownership-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-editing-results-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-range-results-7d2c6a91.spec.ts
+- client/e2e/core/ime-composition-same-item-cursors-7d2c6a91.spec.ts
+- scripts/native-ime-regression/ubuntu/regression.py
+- scripts/native-ime-regression/ubuntu/test_verdict.py
+acceptance:
+- The persistent native textarea uses the full active Text item's width, raw text layout and uniform metrics from FMT-9a6d2b31 while composing; continuation rows use the full width after indentation.
+- Native preedit glyphs and clause/caret decoration remain readable as composition grows or shrinks near the right edge; wrapping adds no model newlines or outline items and does not expand the page horizontally.
+- Resizing and scrolling keep the primary native selection visible without remounting the input, changing focus, or writing its value or selection during composition; earlier selected clauses are followed instead of always following the preedit end.
+- IME-owned Space, Enter, Escape, Tab and arrow keys do not trigger outline operations or command menus; independent keys resume normal editing after confirmation.
+- Confirm and cancel preserve exact canonical text, ranges and local cursor offsets for middle insertion, selection replacement, multiple items and multiple carets in one item; only the primary input needs native clause decoration.
+- Confirm, cancel, blur and teardown retire composition geometry and observers; later sessions use their current item and width.
+- Browser CDP tests verify production layout, native input ownership and exact editing results; OS candidate behavior is verified separately with native input on Ubuntu Firefox/Fcitx5 and Windows Firefox/Microsoft Japanese IME (docs/native-ime-regression.md).
+- Native Ubuntu evidence compares right-edge wrapped composition with an ordinary textarea using matching content, width, typography and selection; candidate placement remains an OS responsibility and is checked against its active native line.

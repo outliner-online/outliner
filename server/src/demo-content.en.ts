@@ -122,6 +122,7 @@ export function demoContentEn(): DemoLocaleContent {
                     "    Another child",
                     "Try reorganizing the tree above with Tab and Shift+Tab.",
                     "Click this [[bold]] text to edit: formatting syntax becomes visible and the editing line uses a consistent typeface. Click another line to see the formatted result.",
+                    "Try entering Japanese near the right edge. Unconfirmed text wraps to the next line at the full item width, and the active input stays visible. Prediction and conversion candidates are provided by your operating system; Tab follows your IME settings while composing.",
                 ],
             },
             {

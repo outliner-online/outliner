@@ -77,6 +77,9 @@ let measureCtx: CanvasRenderingContext2D | null = null;
 
 let lastScrolledCursorId = '';
 let lastScrolledOffset = -1;
+let lastScrolledCompositionTop = Number.NaN;
+let lastScrolledCompositionValue: string | undefined;
+let lastCompositionGeometryVersion = -1;
 let forceScrollNext = false;
 let userScrollActive = false;
 
@@ -227,118 +230,85 @@ function resolveTreeContainer(): HTMLElement | null {
 // Helper function to update textarea position
 function updateTextareaPosition() {
     try {
-        if (aliasPickerStore.isVisible) return; // avoid churn while alias picker open
+        if (aliasPickerStore.isVisible && !store.compositionOwner) return;
         const textareaRef = store.getTextareaRef();
-        // Allow dynamic position update even during composition
         if (!textareaRef || !overlayRef) return;
-        const lastCursor = store.getLastActiveCursor();
+        const owner = store.compositionOwner;
+        const nativeCaret = owner ? store.refreshCompositionLayout() : undefined;
+        if (owner && !nativeCaret) return;
+        const lastCursor = owner ? store.cursors[owner.cursorId] : store.getLastActiveCursor();
         if (!lastCursor) return;
 
-        // Always update position map to ensure it's current before calculations
-        // This is especially important in test environments and after DOM changes
         updatePositionMap();
-
         const itemInfo = positionMap[lastCursor.itemId];
         if (!itemInfo) {
             debouncedUpdatePositionMap();
             return;
         }
-
-        // During IME composition the cursor sits at the end of the in-progress
-        // composition text, while the OS anchors the candidate window to the
-        // caret inside the textarea (also at the end of the composed text).
-        // Anchor the textarea at the composition start so the candidate window
-        // does not drift right as characters are typed.
-        const anchorOffset = store.isComposing
-            ? Math.max(0, lastCursor.offset - store.compositionLength)
-            : lastCursor.offset;
-        const pos = calculateCursorPixelPosition(lastCursor.itemId, anchorOffset);
-        if (!pos) {
-            debouncedUpdatePositionMap();
-            return;
-        }
-
-        // Get the tree container's position relative to the viewport
         const treeContainer = resolveTreeContainer();
         if (!treeContainer) return;
         const treeContainerRect = treeContainer.getBoundingClientRect();
 
-        // Position the textarea using viewport coordinates. Its line must coincide with the
-        // displayed line holding the anchor: the native IME places its candidate window from
-        // the caret inside the textarea, so any vertical offset between the two lines moves the
-        // window onto or away from the displayed composition (#5501).
-        const lineTop = caretLineTop(itemInfo, anchorOffset);
-        textareaRef.style.setProperty('left', `${treeContainerRect.left + pos.left + window.scrollX}px`, 'important');
-        textareaRef.style.setProperty('top', `${(lineTop ?? treeContainerRect.top + pos.top) + window.scrollY}px`, 'important');
-
-        // Scroll the cursor into view if it moved. Unlike the textarea position
-        // above (anchored at composition start to keep the candidate window
-        // still), scrolling must always track the real, current cursor offset
-        // (end of composition). Otherwise, typing enough characters to wrap to
-        // a new line during composition leaves the newly typed text below the
-        // viewport since the anchor position never moves.
-        if (lastScrolledCursorId !== lastCursor.itemId || lastScrolledOffset !== lastCursor.offset) {
-            userScrollActive = false;
+        // The captured Text owner is laid out by GlobalTextArea as a complete
+        // native surface. Idle input and unrelated editor bridges keep their
+        // existing positioning path.
+        const anchorOffset = store.isComposing && !owner
+            ? Math.max(0, lastCursor.offset - store.compositionLength)
+            : lastCursor.offset;
+        const pos = calculateCursorPixelPosition(lastCursor.itemId, anchorOffset);
+        if (!pos) return;
+        if (!owner) {
+            const lineTop = caretLineTop(itemInfo, anchorOffset);
+            textareaRef.style.setProperty('left', `${treeContainerRect.left + pos.left + window.scrollX}px`, 'important');
+            textareaRef.style.setProperty('top', `${(lineTop ?? treeContainerRect.top + pos.top) + window.scrollY}px`, 'important');
         }
 
-        if (!userScrollActive && (forceScrollNext || lastScrolledCursorId !== lastCursor.itemId || lastScrolledOffset !== lastCursor.offset)) {
+        // Native selection can move to an earlier clause without changing any
+        // logical caret. Follow its focus, never the canonical composition end.
+        const scrollOffset = nativeCaret?.offset ?? lastCursor.offset;
+        const nativeValue = owner ? store.compositionNativeValue : undefined;
+        const inputChanged = lastScrolledCursorId !== lastCursor.itemId
+            || lastScrolledOffset !== scrollOffset
+            || nativeValue !== lastScrolledCompositionValue;
+        if (inputChanged) userScrollActive = false;
+        if (owner && lastCompositionGeometryVersion !== store.compositionGeometryVersion) {
+            lastCompositionGeometryVersion = store.compositionGeometryVersion;
+            forceScrollNext = true;
+            userScrollActive = false;
+        }
+        const nativeLineMoved = !!nativeCaret && nativeCaret.top !== lastScrolledCompositionTop;
+        if (!userScrollActive && (forceScrollNext || inputChanged || nativeLineMoved)) {
             forceScrollNext = false;
             lastScrolledCursorId = lastCursor.itemId;
-            lastScrolledOffset = lastCursor.offset;
-
-            const scrollPos = store.isComposing
+            lastScrolledOffset = scrollOffset;
+            lastScrolledCompositionValue = nativeValue;
+            lastScrolledCompositionTop = nativeCaret?.top ?? Number.NaN;
+            const scrollPos = store.isComposing && !owner
                 ? (calculateCursorPixelPosition(lastCursor.itemId, lastCursor.offset) || pos)
                 : pos;
-            // treeContainerRect.top and scrollPos.top are both viewport-relative, so their
-            // sum is viewport-relative too. Add window.scrollY to convert to an absolute
-            // document position, matching the textarea positioning above (line 190) — the
-            // comparisons below subtract window.scrollY back out, and window.scrollTo()
-            // expects an absolute target, so without this the calculation silently
-            // under-counts by exactly the current scroll offset and never triggers once
-            // the page has already scrolled any meaningful distance.
-            const viewportTop = treeContainerRect.top + scrollPos.top + window.scrollY;
-            const cursorHeight = itemInfo.lineHeight ? parseInt(String(itemInfo.lineHeight)) : 20;
+            const viewportTop = (nativeCaret?.top ?? treeContainerRect.top + scrollPos.top) + window.scrollY;
+            const cursorHeight = nativeCaret?.height ?? (itemInfo.lineHeight || 20);
             const viewportBottom = viewportTop + cursorHeight;
 
             let stickyHeaderHeight = 80;
-            const computedHeaderHeight = typeof document !== 'undefined' ?
-                parseInt(getComputedStyle(document.documentElement).getPropertyValue('--toolbar-height')) : NaN;
-            if (!isNaN(computedHeaderHeight) && computedHeaderHeight > 0) {
-                stickyHeaderHeight = computedHeaderHeight;
-            }
-
-            const margin = 20;
-
-            // Get keyboard-aware viewport height (visualViewport) or fallback to window.innerHeight
-            const vv = typeof window !== 'undefined' ? window.visualViewport : null;
-            const isVisualViewportReduced = vv ? vv.height < window.innerHeight : false;
-
+            const computedHeaderHeight = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--toolbar-height'));
+            if (Number.isFinite(computedHeaderHeight) && computedHeaderHeight > 0) stickyHeaderHeight = computedHeaderHeight;
+            const vv = window.visualViewport;
             const vvHeight = vv?.height ?? (window.innerHeight || document.documentElement.clientHeight);
             const vvOffsetTop = vv?.offsetTop ?? 0;
-
-            // Calculate visible band top and bottom in absolute document coordinates
-            // Account for mobile toolbar which reduces the usable area at the bottom
-            let mobileToolbarHeight = 0;
-            if (typeof window !== 'undefined' && window.innerWidth <= 768) {
-                // Approximate total height of mobile action toolbar
-                mobileToolbarHeight = 50;
-            }
-
+            const mobileToolbarHeight = window.innerWidth <= 768 ? 50 : 0;
             const bandTop = window.scrollY + vvOffsetTop + stickyHeaderHeight;
             const bandBottom = window.scrollY + vvOffsetTop + vvHeight - mobileToolbarHeight;
-
-            const scrollBehavior = isVisualViewportReduced ? "auto" : "smooth";
-
+            const margin = 20;
+            const scrollBehavior = owner || (vv && vv.height < window.innerHeight) ? "auto" : "smooth";
             if (viewportTop < bandTop) {
-                // Scroll up
                 window.scrollTo({ top: viewportTop - vvOffsetTop - stickyHeaderHeight - margin, behavior: scrollBehavior });
             } else if (viewportBottom > bandBottom) {
-                // Scroll down
                 window.scrollTo({ top: viewportBottom - vvHeight + mobileToolbarHeight - vvOffsetTop + margin, behavior: scrollBehavior });
             }
         }
-    } catch (e) {
-          logger.error({ error: e }, "Error in updateTextareaPosition");
+    } catch (error) {
+        logger.error({ error }, "Error in updateTextareaPosition");
     }
 }
 
@@ -353,6 +323,11 @@ $effect(() => {
     // Track store.cursors and store.selections reactively
     void store.cursors;
     void store.selections;
+    void store.isComposing;
+    void store.compositionOwner;
+    void store.compositionNativeValue;
+    void store.compositionSelection;
+    void store.compositionGeometryVersion;
 
     // Ensure update logic runs after microtask to let other state settle,
     // avoiding synchronous tracking that might loop
@@ -1777,6 +1752,7 @@ function handlePaste(event: ClipboardEvent) {
             <div
                 class="cursor"
                 class:active={isActive}
+                class:native-composition={store.compositionOwner?.cursorId === cursor.cursorId}
                 class:page-title-cursor={isPageTitle}
                 data-offset={cursor.offset}
                 data-cursor-id={cursor.cursorId}
@@ -1868,6 +1844,11 @@ function handlePaste(event: ClipboardEvent) {
 
 .page-title-cursor {
     width: 3px;
+}
+
+/* The primary native caret also represents clause navigation during composition. */
+.cursor.native-composition {
+    visibility: hidden;
 }
 
 .cursor.active {

@@ -74,7 +74,7 @@ test("served revision: disabling retry recovery is detected", async () => {
     assert.equal(result.attempts.length, 1);
 });
 
-for (const mode of ["matching", "reset", "hang", "hang-body", "wrong", "dirty"]) {
+for (const mode of ["matching", "reset", "hang", "hang-body", "wrong", "wrong-layout-helper", "dirty"]) {
     test(`served revision: ${mode}`, async () => {
         const { result } = await runFixture(mode);
         assert.equal(result.verified, mode === "matching");

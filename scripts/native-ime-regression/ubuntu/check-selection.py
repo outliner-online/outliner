@@ -22,9 +22,10 @@ def main():
         r.handles["reference"] = r.driver.current_window_handle
         r.driver.get(r.REFERENCE_URL)
         r.tab("reference")
-        r.place_reference(dict(left=120, glyphTop=120, glyphHeight=23, lineHeight=24,
+        r.place_reference(dict(left=120, top=120, width=800,
                                font=dict(fontFamily="Noto Sans CJK JP", fontSize="16px", fontWeight="400",
-                                         fontStyle="normal", letterSpacing="normal")))
+                                         fontStyle="normal", letterSpacing="normal", lineHeight="24px",
+                                         whiteSpace="pre-wrap", overflowWrap="anywhere", wordBreak="normal")))
         r.native_selection_controls(controls)
         # Also exercise all three sizes in a single composition and cancellation.
         r.tab("reference")

@@ -9,7 +9,12 @@ import { verifyServedRevision } from "./verify-served-revision.mjs";
 export const paths = [
     "client/src/components/GlobalTextArea.svelte",
     "client/src/lib/KeyEventHandler.ts",
+    "client/src/lib/Cursor.ts",
+    "client/src/lib/cursor/CursorTextUtils.ts",
     "client/src/components/EditorOverlay.svelte",
+    "client/src/components/OutlinerItem.svelte",
+    "client/src/lib/compositionTextareaLayout.ts",
+    "client/src/stores/EditorOverlayStore.svelte.ts",
 ];
 export const committedByPath = Object.fromEntries(paths.map(path => [path, `committed ${path}\n`]));
 
@@ -38,7 +43,8 @@ export async function runFixture(mode, maxAttempts = 3) {
             return;
         }
         const committed = committedByPath[path];
-        response.end(`export default ${JSON.stringify(mode === "wrong" ? "wrong" : committed)};\n`);
+        const wrongLayout = mode === "wrong-layout-helper" && path === "client/src/lib/compositionTextareaLayout.ts";
+        response.end(`export default ${JSON.stringify(mode === "wrong" || wrongLayout ? "wrong" : committed)};\n`);
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     try {

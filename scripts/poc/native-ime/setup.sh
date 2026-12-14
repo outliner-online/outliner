@@ -70,7 +70,7 @@ dpkg-query -L firefox | grep -Fx "$firefox_executable"
 record_firefox_state after
 stage=python-and-geckodriver
 python3 -m venv --system-site-packages "$ROOT/work/native-ime/venv"
-"$ROOT/work/native-ime/venv/bin/pip" install 'selenium==4.29.0' 'Pillow==11.1.0'
+"$ROOT/work/native-ime/venv/bin/pip" install 'selenium==4.29.0' 'Pillow==11.1.0' 'loguru==0.7.3'
 curl -fsSL https://github.com/mozilla/geckodriver/releases/download/v0.36.0/geckodriver-v0.36.0-linux64.tar.gz \
   -o "$ROOT/work/native-ime/geckodriver.tar.gz"
 tar -xzf "$ROOT/work/native-ime/geckodriver.tar.gz" -C "$ROOT/work/native-ime"

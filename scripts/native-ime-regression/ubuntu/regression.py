@@ -10,11 +10,13 @@ which is removed and verified absent afterwards.
 import json
 import os
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
 
 from PIL import Image
+from loguru import logger
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.firefox.options import Options
@@ -22,12 +24,16 @@ from selenium.webdriver.firefox.service import Service
 
 from identity import NativeDesktop, native_candidates, require_native_candidate
 from selection import selection, selection_changed, matches_preedit, matches_commit
-from verdict import (HORIZONTAL_TOLERANCE_PX, OVERLAP_TOLERANCE_PX, CALIBRATION_LIMIT_PX, ROOM_BELOW_MARGIN_PX,
-                     calibration_verdict, failed_checks, placement_verdict, utf16_length)
+from verdict import (HORIZONTAL_TOLERANCE_PX, VERTICAL_TOLERANCE_PX, OVERLAP_TOLERANCE_PX, CALIBRATION_LIMIT_PX, ROOM_BELOW_MARGIN_PX,
+                     calibration_verdict, failed_checks, placement_verdict, utf16_length, glyph_visibility_verdict)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 OUT = Path(os.environ["IME_ARTIFACTS"])
+OUT.mkdir(parents=True, exist_ok=True)
+logger.remove()
+logger.add(sys.stdout, format="{time:HH:mm:ss} {level} {message}")
+logger.add(OUT / "native-regression.log", encoding="utf-8", format="{time} {level} {message}")
 FCITX_PID = int(os.environ["IME_FCITX_PID"])
 APP_URL = os.environ.get("IME_APP_URL", "http://127.0.0.1:7090/demo/Welcome")
 REFERENCE_URL = os.environ.get("IME_REFERENCE_URL", "http://127.0.0.1:8765/reference.html")
@@ -35,7 +41,8 @@ REFERENCE_URL = os.environ.get("IME_REFERENCE_URL", "http://127.0.0.1:8765/refer
 # panel, changes its selection and samples placement.
 STAGES = [("short", "a" * 5, 0), ("long", "a" * 35, 0), ("shrunk", "", 30)]
 RUNS = [("empty-confirm", "", "confirm"), ("empty-cancel", "", "cancel"),
-        ("after-text-confirm", "prefix", "confirm"), ("after-text-cancel", "prefix", "cancel")]
+        ("after-text-confirm", "prefix", "confirm"), ("after-text-cancel", "prefix", "cancel"),
+        ("right-edge-confirm", None, "confirm"), ("right-edge-cancel", None, "cancel")]
 NEGATIVE_STYLE_ID = "native-ime-negative-control"
 
 driver = desktop = None
@@ -65,7 +72,7 @@ def record(name, passed, **measured):
     entry = dict(name=name, passed=bool(passed), **measured)
     assertions.append(entry)
     detail = json.dumps(measured, ensure_ascii=False, default=str)
-    print(f"PASS {name}" if passed else f"FAIL {name} {detail[:3000]}", flush=True)
+    logger.info("PASS {}", name) if passed else logger.error("FAIL {} {}", name, detail[:3000])
     if not passed:
         raise Failed(f"{name}: {json.dumps(measured, ensure_ascii=False)[:2000]}")
     return entry
@@ -116,6 +123,7 @@ def ime(on):
 def tab(name):
     driver.switch_to.window(handles[name])
     driver.execute_script((HERE / "probe.js").read_text())
+    driver.execute_script((HERE / "layout.js").read_text())
 
 
 def screen():
@@ -128,6 +136,8 @@ def state(selector):
       return {focused: document.hasFocus() && document.activeElement === el, composing: p.composing,
               preedit: p.preedit, compositions: p.compositions, events: p.events.length,
               value: el ? el.value : null, wrap: el ? el.getAttribute('wrap') : null,
+              selectionStart: el ? el.selectionStart : null, selectionEnd: el ? el.selectionEnd : null,
+              documentWidth: document.documentElement.scrollWidth,
               className: el ? el.className : null, style: el ? el.getAttribute('style') : null,
               minWidth: el ? getComputedStyle(el).minWidth : null};
     """, selector)
@@ -156,6 +166,38 @@ def crop(path, rect, label):
 def ink(region):
     """Dark (text) pixels in an RGB region."""
     return sum(1 for pixel in region.convert("L").getdata() if pixel < 140)
+
+
+def reading_visibility(selector, label, line_of, require_readable=True):
+    """Retain real native reading pixels and reject a solid background as a glyph."""
+    current = state(selector)
+    line = wait(lambda: line_of(current["preedit"], dict(start=0, end=len(current["preedit"]))),
+                f"{label}: complete native reading layout")
+    path = capture(f"{label}-reading")
+    image = Image.open(path).convert("L")
+    panels = native_candidates(desktop.windows(), FCITX_PID)
+    glyphs = []
+    for rect in line["glyphRects"]:
+        viewport = line["viewport"]
+        outside = (rect["left"] < viewport["left"] or rect["right"] > viewport["right"]
+                   or rect["top"] < viewport["top"] or rect["bottom"] > viewport["bottom"])
+        covered = any(min(rect["right"], panel["x"] + panel["width"]) > max(rect["left"], panel["x"])
+                      and min(rect["bottom"], panel["y"] + panel["height"]) > max(rect["top"], panel["y"])
+                      for panel in panels)
+        # Exclude the outer fifth, including the native underline, so a border or
+        # selection background alone cannot stand in for a kana's actual strokes.
+        width, height = rect["right"] - rect["left"], rect["bottom"] - rect["top"]
+        box = tuple(round(value) for value in (rect["left"] + width * .2, rect["top"] + height * .2,
+                                               rect["right"] - width * .2, rect["bottom"] - height * .2))
+        excluded = "outside-viewport" if outside else "native-panel" if covered else None
+        low, high = image.crop(box).getextrema() if not excluded else (0, 0)
+        glyphs.append(dict(rect=rect, interior=box, excluded=excluded, contrast=high - low))
+    verdict = glyph_visibility_verdict(glyphs)
+    evidence = dict(screenshot=path.name, preedit=current["preedit"], glyphs=glyphs, verdict=verdict)
+    save(f"{label}-reading-visibility", evidence)
+    if require_readable:
+        record(f"{label}-every-visible-reading-glyph-has-strokes", verdict["ok"], **verdict)
+    return evidence
 
 
 # --- Calibration --------------------------------------------------------------------------
@@ -208,12 +250,7 @@ def app_item():
 
 
 def app_start_geometry(item_id, prefix):
-    """The application's actual composing-glyph box at the composition start.
-
-    A throwaway one-kana preedit (OS keystroke "a") is rendered inline and measured, then
-    cancelled with Escape before any conversion, so Mozc learns nothing from it and the item
-    text is restored. The reference textarea is then placed so its glyph box coincides.
-    """
+    """Measure the full text region using one real kana, then cancel without learning."""
     start = utf16_length(prefix)
     before = app_state()["compositions"]
     ime(True)
@@ -221,74 +258,54 @@ def app_start_geometry(item_id, prefix):
     wait(lambda: when(app_state(), lambda s: s["composing"] and s["preedit"] == "あ"
                       and s["compositions"] == before + 1), "start probe: one-kana inline preedit")
     line = wait(lambda: app_line(item_id, start, 1), "start probe: composing glyph rendered inline")
-    style = driver.execute_script("""
-      const el = document.querySelector(`.outliner-item[data-item-id="${arguments[0]}"] .item-text`);
-      const s = getComputedStyle(el);
-      return {lineHeight: parseFloat(s.lineHeight), font: {fontFamily: s.fontFamily, fontSize: s.fontSize,
-              fontWeight: s.fontWeight, fontStyle: s.fontStyle, letterSpacing: s.letterSpacing}};
-    """, item_id)
     key("Escape")
     wait(lambda: when(app_state(), lambda s: not s["composing"]), "start probe: preedit cancelled")
     wait(lambda: app_item()["canonical"] == prefix, "start probe: item text restored")
     ime(False)
     wait(lambda: not native_candidates(desktop.windows(), FCITX_PID), "start probe: native panel closes")
-    glyph = line["rects"][0]
-    origin = screen()
+    glyph, region, origin = line["rects"][0], line["region"], screen()
     record("start-probe-glyph-measured", glyph["bottom"] > glyph["top"], glyph=glyph)
-    return dict(left=glyph["left"] - origin["x"], glyphTop=glyph["top"] - origin["y"],
-                glyphHeight=glyph["bottom"] - glyph["top"], lineHeight=style["lineHeight"], font=style["font"])
+    return dict(left=region["left"] - origin["x"], top=region["top"] - origin["y"],
+                width=region["right"] - region["left"], font=line["font"], prefix=prefix,
+                glyphLeft=glyph["left"] - origin["x"], glyphWidth=glyph["right"] - glyph["left"])
 
 
 def font_key(font):
-    return f"{font['fontStyle']} {font['fontWeight']} {font['fontSize']} {font['fontFamily']} ls={font['letterSpacing']}"
+    return json.dumps(font, sort_keys=True)
 
 
-def app_line(item_id, start, length):
-    """Screen rectangles of the displayed composing glyphs in the rendered item."""
+def app_line(item_id, start, length, segment=None):
+    """Read the intended composing layout; the production input is never repositioned."""
     return driver.execute_script("""
-      const [id, start, length] = arguments;
-      const el = document.querySelector(`.outliner-item[data-item-id="${id}"] .item-text`);
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = [];
-      for (let n; (n = walker.nextNode());) nodes.push(n);
-      const point = offset => { let rest = offset; for (const n of nodes) { if (rest <= n.length) return [n, rest]; rest -= n.length; }
-        throw Error('Composing text is not rendered inline'); };
-      const range = document.createRange(); range.setStart(...point(start)); range.setEnd(...point(start + length));
-      const rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0)
-        .map(r => ({left: mozInnerScreenX + r.left, top: mozInnerScreenY + r.top, right: mozInnerScreenX + r.right,
-                    bottom: mozInnerScreenY + r.bottom}));
-      const s = getComputedStyle(el);
-      return {rects, text: el.textContent, font: {fontFamily: s.fontFamily, fontSize: s.fontSize,
-              fontWeight: s.fontWeight, fontStyle: s.fontStyle, letterSpacing: s.letterSpacing}};
-    """, item_id, start, length)
+      const [id, start, length, observed] = arguments;
+      const el = document.querySelector('.outliner-item[data-item-id="' + id + '"] .item-text');
+      const segment = observed || {start: 0, end: [...el.textContent.slice(start, start + length)].length};
+      return window.__nativeImeLayout.measure(el, start, length, segment);
+    """, item_id, start, length, segment)
 
 
-def reference_line(preedit):
+def reference_line(preedit, segment=None):
+    """Measure the ordinary textarea's whole value with the same native wrapping rules."""
     return driver.execute_script("""
-      const ta = document.getElementById('reference'), m = document.getElementById('measure');
-      const s = getComputedStyle(ta), r = ta.getBoundingClientRect();
-      for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight']) m.style[p] = s[p];
-      m.textContent = arguments[0];
-      const g = m.getBoundingClientRect(), lineHeight = parseFloat(s.lineHeight);
-      const top = mozInnerScreenY + r.top + (lineHeight - g.height) / 2;
-      const left = mozInnerScreenX + r.left + Number(ta.dataset.prefixWidth || 0);
-      return {rects: [{left, top, right: left + g.width, bottom: top + g.height}],
-              font: {fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight,
-                     fontStyle: s.fontStyle, letterSpacing: s.letterSpacing}};
-    """, preedit)
+      const [preedit, observed] = arguments;
+      const ta = document.getElementById('reference'), mirror = document.getElementById('measure');
+      const box = ta.getBoundingClientRect(), layout = window.__nativeImeLayout;
+      Object.assign(mirror.style, layout.typography(ta),
+        {left: box.left + 'px', top: box.top + 'px', width: box.width + 'px'});
+      mirror.textContent = ta.value;
+      const start = (ta.dataset.prefix || '').length;
+      return layout.measure(mirror, start, preedit.length,
+        observed || {start: 0, end: [...preedit].length}, box);
+    """, preedit, segment)
 
 
 def place_reference(start, prefix=""):
     driver.execute_script("""
-      const [g, prefix] = arguments, ta = document.getElementById('reference'), m = document.getElementById('measure');
-      Object.assign(m.style, g.font);
-      m.textContent = prefix;
-      const prefixWidth = m.getBoundingClientRect().width;
-      ta.dataset.prefixWidth = String(prefixWidth);
+      const [geometry, prefix] = arguments, ta = document.getElementById('reference');
+      ta.dataset.prefix = prefix;
       ta.value = prefix;
-      // Half-leading: a glyph box of height h sits (lineHeight - h) / 2 below its line top.
-      const top = g.glyphTop - (g.lineHeight - g.glyphHeight) / 2;
-      Object.assign(ta.style, {left: (g.left - prefixWidth) + 'px', top: top + 'px', lineHeight: g.lineHeight + 'px',
-                               height: g.lineHeight + 'px', ...g.font});
+      Object.assign(ta.style, geometry.font, {left: geometry.left + 'px', top: geometry.top + 'px',
+        width: geometry.width + 'px', height: (parseFloat(geometry.font.lineHeight) * 6) + 'px'});
     """, start, prefix)
 
 
@@ -318,7 +335,7 @@ def panel_snapshot(selector, label):
     return panel, region, path
 
 
-def stage(env, selector, label, line_of, prefix=""):
+def stage(env, selector, label, line_of, prefix="", validate_visibility=True):
     """Convert, open the native panel, change its selection and sample placement."""
     reading = state(selector)["preedit"]
     sequence = native_raw().get("sequence", 0)
@@ -338,10 +355,14 @@ def stage(env, selector, label, line_of, prefix=""):
     record(f"{label}-native-selection-matches-preedit", matches_preedit(native, selected["preedit"]), native=native,
            preedit=selected["preedit"])
     record(f"{label}-one-ongoing-composition", selected["composing"], compositions=selected["compositions"])
-    line = line_of(selected["preedit"])
+    record(f"{label}-native-input-soft-wraps", selected["wrap"] == "soft", wrap=selected["wrap"])
+    record(f"{label}-native-value-matches-preedit", selected["value"] == prefix + selected["preedit"],
+           value=selected["value"], prefix=prefix, preedit=selected["preedit"])
+    line = wait(lambda: line_of(selected["preedit"], native["segment"]), f"{label}: selected native layout")
     visible = sum(ink(Image.open(path).crop(tuple(round(v) for v in (r["left"], r["top"], r["right"], r["bottom"]))))
                   for r in line["rects"])
-    record(f"{label}-composing-text-visible-inline", visible >= 20, dark_pixels=visible)
+    if validate_visibility:
+        record(f"{label}-composing-text-visible-inline", visible >= 20, dark_pixels=visible)
     receiver = driver.execute_script(
         "const r=document.querySelector(arguments[0]).getBoundingClientRect();"
         "return {left:mozInnerScreenX+r.left,top:mozInnerScreenY+r.top,right:mozInnerScreenX+r.right,"
@@ -349,10 +370,11 @@ def stage(env, selector, label, line_of, prefix=""):
     return dict(env=env, receiver_rect=receiver, text=selected["preedit"], reading=reading, prefix=prefix,
                 keys=["space", "space", "Down"], before_selection=first, selection=native, font=font_key(line["font"]),
                 glyph_left=line["rects"][0]["left"], line_rects=line["rects"], panel=panel,
-                screenshot=path.name, compositions=selected["compositions"])
+                segment_rects=line["segmentRects"], region=line["region"], viewport=line["viewport"],
+                screenshot=path.name, compositions=selected["compositions"], document_width=selected["documentWidth"])
 
 
-def compose(env, selector, label, line_of, end, prefix):
+def compose(env, selector, label, line_of, end, prefix, validate_visibility=True):
     """One composition: short -> long -> shrunk, sampling at each stage, then end it."""
     before = state(selector)
     # The editor receiver is transient and may already be cleared after typing.
@@ -372,7 +394,11 @@ def compose(env, selector, label, line_of, end, prefix):
         expected = (before["compositions"] + 1)
         wait(lambda: (s := state(selector))["composing"] and s["compositions"] == expected
              and s["preedit"] == "あ" * kana, f"{label}-{name}: trusted Japanese preedit in one ongoing composition")
-        samples.append(stage(env, selector, f"{label}-{name}", line_of, actual_prefix))
+        visibility = reading_visibility(selector, f"{label}-{name}", line_of, validate_visibility)
+        sample = stage(env, selector, f"{label}-{name}", line_of, actual_prefix, validate_visibility)
+        sample["reading_visibility"] = visibility["verdict"]
+        sample["reading_screenshot"] = visibility["screenshot"]
+        samples.append(sample)
         if index < len(STAGES) - 1:
             key("Escape")  # Mozc: leave conversion; the same composition continues as its reading.
             wait(lambda: (s := state(selector))["composing"] and s["preedit"] == samples[-1]["reading"],
@@ -455,7 +481,7 @@ def commit_control(results, native, committed, label):
 
 def native_selection_controls(results):
     tab("reference")
-    driver.execute_script("const ta=document.getElementById('reference');ta.value='';ta.dataset.prefixWidth='0'")
+    driver.execute_script("const ta=document.getElementById('reference');ta.value='';ta.dataset.prefix=''")
     rect = driver.execute_script("const r=document.getElementById('reference').getBoundingClientRect();"
                                  "return [mozInnerScreenX+r.left+20,mozInnerScreenY+r.top+r.height/2]")
     ime(False)
@@ -464,6 +490,13 @@ def native_selection_controls(results):
     ime(True)
     type_text("aaaaa")
     wait(lambda: state("#reference")["preedit"] == "あ" * 5, "selection controls: native reading")
+    reading = reading_visibility("#reference", "selection-controls", reference_line)
+    corrupted = [dict(glyph) for glyph in reading["glyphs"]]
+    next(glyph for glyph in corrupted if not glyph["excluded"])["contrast"] = 0
+    rejected = not glyph_visibility_verdict(corrupted)["ok"]
+    record("selection-controls-hidden-reading-glyph-rejected", rejected)
+    results.append(dict(name="control-unreadable-native-glyph", rejected=rejected,
+                        failed=["every-visible-reading-glyph-has-strokes"], actual=reading, corrupted=corrupted))
     sample = stage("reference", "#reference", "selection-controls", reference_line)
     native = sample["selection"]
     selection_controls(results, "#reference", native, sample["panel"], "selection-controls")
@@ -480,10 +513,13 @@ def reference_run(label, start, keys_end="cancel", prefix=""):
     tab("reference")
     place_reference(start, prefix)
     rect = driver.execute_script("const r=document.getElementById('reference').getBoundingClientRect();"
-                                 "return [mozInnerScreenX+r.left+Number(document.getElementById('reference').dataset.prefixWidth || 0)+20, mozInnerScreenY+r.top+r.height/2]")
+                                 "return [mozInnerScreenX+r.left+Math.min(20,r.width/2), mozInnerScreenY+r.top+10]")
     ime(False)
     os_click(*rect)
     wait(lambda: state("#reference")["focused"], f"{label}: OS click focuses the reference textarea")
+    key("End")
+    record(f"{label}-reference-starts-after-prefix",
+           state("#reference")["selectionStart"] == utf16_length(prefix), prefix=prefix)
     samples, _, after = compose("reference", "#reference", label, reference_line, keys_end, prefix)
     record(f"{label}-reference-cancel-restores-prefix", after["value"] == prefix, value=after["value"], prefix=prefix)
     return samples
@@ -492,10 +528,8 @@ def reference_run(label, start, keys_end="cancel", prefix=""):
 def application_run(label, prefix, end, matched, mutation=None, expect_failure=None):
     tab("application")
     current = refocus_application(label, prefix)
-    record(f"{label}-production-receiver", current["className"].split()[0] == "global-textarea"
-           and current["wrap"] == "off", className=current["className"], wrap=current["wrap"])
-    record(f"{label}-normal-proxy-sizing", "min-width" not in (current["style"] or "")
-           and current["minWidth"] in ("0px", "auto"), style=current["style"], minWidth=current["minWidth"])
+    record(f"{label}-production-receiver", current["className"].split()[0] == "global-textarea",
+           className=current["className"])
     item = app_item()
     if mutation:
         driver.execute_script(
@@ -504,7 +538,8 @@ def application_run(label, prefix, end, matched, mutation=None, expect_failure=N
     try:
         start = utf16_length(prefix)
         samples, selected, after = compose("application", APP_RECEIVER, label,
-                                           lambda preedit: app_line(item["id"], start, utf16_length(preedit)), end, prefix)
+                                           lambda preedit, segment: app_line(item["id"], start, utf16_length(preedit), segment),
+                                           end, prefix, validate_visibility=expect_failure is None)
     finally:
         if mutation:
             driver.execute_script("document.getElementById(arguments[0])?.remove()", NEGATIVE_STYLE_ID)
@@ -525,12 +560,24 @@ def application_run(label, prefix, end, matched, mutation=None, expect_failure=N
         record(f"{label}-caret-after-result", outcome["cursors"] == [dict(itemId=item["id"],
                offset=utf16_length(expected_text), isActive=True)] and outcome["selections"] == 0,
                cursors=outcome["cursors"], selections=outcome["selections"])
-        record(f"{label}-receiver-still-production", after["wrap"] == "off" and after["focused"], state=after)
+        record(f"{label}-receiver-still-production", after["className"].split()[0] == "global-textarea"
+               and after["focused"], state=after)
+        record(f"{label}-document-width-does-not-grow",
+               max([after["documentWidth"]] + [sample["document_width"] for sample in samples])
+               <= current["documentWidth"] + HORIZONTAL_TOLERANCE_PX,
+               before=current["documentWidth"], after=after["documentWidth"],
+               composing=[sample["document_width"] for sample in samples])
+        for sample in samples:
+            record(f"{label}-full-item-native-width",
+                   abs((sample["receiver_rect"]["right"] - sample["receiver_rect"]["left"])
+                       - (sample["region"]["right"] - sample["region"]["left"])) <= HORIZONTAL_TOLERANCE_PX,
+                   receiver=sample["receiver_rect"], region=sample["region"])
     incomparable = False
     for entry in verdicts:
         failures = failed_checks(entry["verdict"])
         incomparable |= "matched-reference-native-selection" in failures
-        other = [f for f in failures if f not in ("matched-reference-native-selection", expect_failure)]
+        allowed = ["matched-reference-native-selection"] + (expect_failure or [])
+        other = [f for f in failures if f not in allowed]
         record(f"{label}-placement-checks-before-reference-match", not other, failed=other)
     if incomparable:
         save(f"{label}-unmatched-reference", result)
@@ -539,6 +586,7 @@ def application_run(label, prefix, end, matched, mutation=None, expect_failure=N
         for index, entry in enumerate(verdicts):
             record(f"{label}-{STAGES[index][0]}-placement", entry["verdict"]["ok"],
                    failed=failed_checks(entry["verdict"]), displacement_px=entry["verdict"]["displacement_px"],
+                   vertical_displacement_px=entry["verdict"]["vertical_displacement_px"],
                    covered=entry["verdict"]["covered"],
                    checks=[c for c in entry["verdict"]["checks"] if not c["passed"]],
                    application_receiver=entry["application"]["receiver_rect"],
@@ -584,6 +632,16 @@ def new_app_item(label, prefix):
     key("Return")
     wait(lambda: (s := app_item())["canonical"] == "" and s["rendered"] == "" and app_state()["value"] == "",
          f"{label}: ordinary Enter creates an empty item")
+    if prefix is None:
+        prefix = driver.execute_script("""
+          const id = arguments[0], el = document.querySelector('.outliner-item[data-item-id="' + id + '"] .item-text');
+          const style = getComputedStyle(el), canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+          context.font = style.font;
+          const available = el.getBoundingClientRect().width, kana = context.measureText('あ').width;
+          const count = Math.floor((available - 1.5 * kana) / context.measureText('x').width);
+          if (count < 1) throw Error('The real test window leaves no usable outline text region');
+          return 'x'.repeat(count);
+        """, app_item()["id"])
     type_text(prefix)
     wait(lambda: app_item()["canonical"] == prefix, f"{label}: ordinary typing writes the existing text")
     item = app_item()
@@ -595,17 +653,31 @@ def new_app_item(label, prefix):
 
 def matched_pair(label, prefix, end, mutation=None, expect_failure=None):
     attempts = []
+    edge = prefix is None
+    driver.set_window_rect(x=40, y=40, width=640 if edge else 1450, height=880)
     for attempt in range(1, 4):
         trial = f"{label}-attempt-{attempt}"
         start = new_app_item(trial, prefix)
-        reference = reference_run(f"{trial}-reference", start, prefix=prefix)
+        actual_prefix = start["prefix"]
+        if edge:
+            remaining = start["left"] + start["width"] - start["glyphLeft"]
+            record(f"{trial}-starts-with-one-to-two-glyph-widths",
+                   start["glyphWidth"] - HORIZONTAL_TOLERANCE_PX <= remaining
+                   <= 2 * start["glyphWidth"] + HORIZONTAL_TOLERANCE_PX,
+                   remaining=remaining, glyph_width=start["glyphWidth"], region_width=start["width"])
+        reference = reference_run(f"{trial}-reference", start, prefix=actual_prefix)
         try:
-            result = application_run(f"{trial}-application", prefix, end, reference, mutation, expect_failure)
+            result = application_run(f"{trial}-application", actual_prefix, end, reference, mutation, expect_failure)
         except ReferenceMismatch as mismatch:
             attempts.append(mismatch.result)
-            print(f"RETRY {label}: incomparable native selection (attempt {attempt}/3)", flush=True)
+            logger.warning("RETRY {}: incomparable native selection (attempt {}/3)", label, attempt)
             continue
         result["label"] = f"{label}-application"
+        if edge:
+            counts = [len(sample["application"]["line_rects"]) for sample in result["samples"]]
+            record(f"{label}-native-composition-actually-wraps", len(counts) == 3 and counts[1] >= 2,
+                   line_counts=counts)
+            result["wrapped"] = dict(verified=True, line_counts=counts, remaining_width=remaining)
         result["unmatched_attempts"] = attempts
         record(f"{label}-native-reference-matched", True, attempts=attempt)
         return result
@@ -619,6 +691,7 @@ def enter_application():
     tab("application")
     driver.get(APP_URL)
     driver.execute_script((HERE / "probe.js").read_text())
+    driver.execute_script((HERE / "layout.js").read_text())
     items = wait(lambda: (f if len(f := driver.find_elements(By.CSS_SELECTOR, ".outliner-item .item-content")) >= 2
                           else None), "ordinary editor items", 120)
     rect = driver.execute_script("const r=arguments[0].getBoundingClientRect();"
@@ -681,8 +754,8 @@ def placement_control(results, name, mutation, expected_check, magnitude):
     defect = magnitude(verdict)
     results.append(dict(name=name, kind="placement", mutation=mutation, expected=expected_check,
                         failed=failures, defect_px=defect, result=result))
-    record(f"{name}-rejected-for-expected-reason-only", failures == [expected_check], failed=failures)
-    tolerance = HORIZONTAL_TOLERANCE_PX if "horizontal" in expected_check else OVERLAP_TOLERANCE_PX
+    record(f"{name}-rejected-for-expected-reasons-only", failures == expected_check, failed=failures)
+    tolerance = HORIZONTAL_TOLERANCE_PX
     record(f"{name}-defect-outside-tolerance", defect > tolerance, defect_px=defect, tolerance_px=tolerance)
 
 
@@ -716,11 +789,15 @@ def run():
     isolated(errors, "control-horizontal", lambda: placement_control(
         controls, "control-horizontal-displacement-without-overlap",
         "textarea.global-textarea{margin-left:60px!important}",
-        "no-additional-horizontal-displacement", lambda verdict: abs(verdict["displacement_px"])))
+        ["no-additional-horizontal-displacement"], lambda verdict: abs(verdict["displacement_px"])))
+    isolated(errors, "control-vertical", lambda: placement_control(
+        controls, "control-vertical-displacement-without-overlap",
+        "textarea.global-textarea{margin-top:60px!important}",
+        ["no-additional-vertical-displacement"], lambda verdict: abs(verdict["vertical_displacement_px"])))
     isolated(errors, "control-overlap", lambda: placement_control(
         controls, "control-overlap-without-horizontal-displacement",
         "textarea.global-textarea{margin-top:-1.25em!important}",
-        "application-panel-does-not-cover-composing-line",
+        ["application-panel-does-not-cover-composing-line", "no-additional-vertical-displacement"],
         lambda verdict: min(verdict["covered"]["width"], verdict["covered"]["height"])))
     return dict(calibration=calibration, scenarios=scenarios, negative_controls=controls, scenario_errors=errors)
 
@@ -732,7 +809,7 @@ def isolated(errors, name, action):
     except Exception:
         errors.append(dict(scenario=name, error=traceback.format_exc()))
         assertions.append(dict(name=f"{name}-completed", passed=False))
-        print(f"SCENARIO FAILED {name}\n{traceback.format_exc()[-3000:]}", flush=True)
+        logger.error("SCENARIO FAILED {}\n{}", name, traceback.format_exc()[-3000:])
         try:
             capture(f"{name}-failure")
             for selector in ("#reference", APP_RECEIVER):
@@ -757,7 +834,7 @@ def main():
     except Exception:
         failure = traceback.format_exc()
         (OUT / "failure.txt").write_text(failure)
-        print(failure, flush=True)
+        logger.error("{}", failure)
         try:
             capture("failure")
         except Exception:
@@ -774,7 +851,8 @@ def main():
             harness=dict(sha=subprocess.check_output(["git", "-C", str(HERE), "rev-parse", "HEAD"], text=True).strip(),
                          path=str(HERE.relative_to(ROOT))),
             run=dict(url=os.environ.get("IME_RUN_URL"), github_hosted=os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"),
-            tolerances=dict(horizontal_px=HORIZONTAL_TOLERANCE_PX, overlap_px=OVERLAP_TOLERANCE_PX,
+            tolerances=dict(horizontal_px=HORIZONTAL_TOLERANCE_PX, vertical_px=VERTICAL_TOLERANCE_PX,
+                            overlap_px=OVERLAP_TOLERANCE_PX,
                             calibration_px=CALIBRATION_LIMIT_PX, room_below_margin_px=ROOM_BELOW_MARGIN_PX),
             assertions=assertions,
             **payload))

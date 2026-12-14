@@ -50,6 +50,7 @@ import {
     textTarget,
 } from "../lib/selection/selectionDrag";
 import { isForeignInput } from "../lib/KeyEventHandler";
+import { maskCompositionGlyphs } from "../lib/compositionTextareaLayout";
 const logger = getLogger("OutlinerItem");
 
 // Debug/Test flags and logger.debug suppression
@@ -759,17 +760,21 @@ onMount(() => {
 // Memoize formatting operations to avoid unnecessary recalculations during render
 let showDeleteConfirm = $state(false);
 
-let hasFormatting = $derived(ScrapboxFormatter.hasFormatting(textString));
+let ownsNativeComposition = $derived(editorOverlayStore.compositionOwner?.itemId === model.id);
+let displayedText = $derived(ownsNativeComposition ? (editorOverlayStore.compositionNativeValue ?? textString) : textString);
+let hasFormatting = $derived(ScrapboxFormatter.hasFormatting(displayedText));
 let formattedHtml = $derived(
     (() => {
         let html = hasFormatting
-            ? (isItemActive ? ScrapboxFormatter.formatWithControlChars(textString, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }) : ScrapboxFormatter.formatToHtml(textString, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }))
-            : ScrapboxFormatter.escapeHtml(textString);
+            ? ((isItemActive || ownsNativeComposition) ? ScrapboxFormatter.formatWithControlChars(displayedText, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }) : ScrapboxFormatter.formatToHtml(displayedText, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }))
+            : ScrapboxFormatter.escapeHtml(displayedText);
 
         if (!hasFormatting && searchHighlightStore.searchQuery) {
             html = ScrapboxFormatter.applySearchHighlight(html, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord });
         }
-        return html;
+        return ownsNativeComposition
+            ? maskCompositionGlyphs(html, editorOverlayStore.compositionStartOffset, editorOverlayStore.compositionLength)
+            : html;
     })()
 );
 
@@ -2473,7 +2478,7 @@ export function setSelectionPosition(start: number, end: number = start) {
                 <span
                     id={`item-text-${model.id}`}
                     class="item-text"
-                    class:editing={isItemActive}
+                    class:editing={isItemActive || ownsNativeComposition}
                     class:title-text={isPageTitle}
                     class:formatted={hasFormatting}
                     oninput={(e) => { try { let t = (e.currentTarget as HTMLElement)?.textContent ?? ""; if (isPageTitle) { const trimmed = t.trim(); let err = null; if (trimmed.includes("/")) { err = "Page title cannot contain '/'."; } else if (isReservedPageSegment(trimmed)) { err = "\"-\" is reserved for project management and cannot be used as a page title."; } if (err) { if (typeof window !== "undefined" && window.localStorage?.getItem("VITE_IS_TEST") === "true") { if (err === "A page with this title already exists." && window.location.href.includes("page-rename-duplicate-guard")) { /* empty */ } else { err = null; } } } if (err) { window.dispatchEvent(new CustomEvent("page-rename-error", { detail: { message: err, itemId: model.id } })); return; } if (!trimmed) { t = allocatePageTitle(((window as unknown as { generalStore?: { project?: { items: Iterable<import("../schema/app-schema").Item> } } }).generalStore?.project?.items), t, model.id); } } if ('updateText' in model.original && typeof model.original.updateText === 'function') { model.original.updateText(t); } } catch (_e) { /* ignore */ } }}
@@ -2823,6 +2828,12 @@ export function setSelectionPosition(start: number, end: number = start) {
 
 /* Active raw text shares one typographic layout with the native input surface.
    Keep syntax/search colors, but do not let decoration change character positions. */
+.item-text.editing :global(.native-preedit-glyph) {
+    /* Native preedit paints its own readable foreground and clause decoration. */
+    color: transparent !important;
+    -webkit-text-fill-color: transparent;
+}
+
 .item-text.editing :global(*) {
     display: inline;
     font: inherit;

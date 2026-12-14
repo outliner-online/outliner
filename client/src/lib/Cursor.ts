@@ -169,6 +169,11 @@ export class Cursor implements CursorEditingContext, CursorNavigationContext {
         return this._offset;
     }
 
+    /** Resolve edits from another local composition caret before the next operation. */
+    rebaseOffsetFromAnchor(): void {
+        this.resolveCaretAnchor();
+    }
+
     set offset(value: number) {
         this._offset = value;
         this.bindCaretAnchor();

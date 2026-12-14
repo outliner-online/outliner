@@ -29,20 +29,43 @@ def ubuntu(directory):
         for index, sample in enumerate(scenario["samples"]):
             verdict = sample["verdict"]
             native = sample["application"].get("selection") or {}
+            horizontal = verdict.get("displacement_px")
+            vertical = verdict.get("vertical_displacement_px")
+            covered = verdict.get("covered")
+            measured = lambda value: "unavailable" if value is None else f"{value:.2f}"
             rows.append(f"| {scenario['label']} | {index + 1} | `{native.get('text')}` | `{native.get('segment')}` | "
-                        f"{verdict['displacement_px']:.2f} | {min(verdict['covered'].values()):.2f} | "
+                        f"{measured(horizontal)} | {measured(vertical)} | "
+                        f"{measured(min(covered.values()) if covered else None)} | "
                         f"{'PASS' if verdict['ok'] else 'FAIL'} |")
     controls = [f"| {c['name']} | {', '.join(c.get('failed') or [r['control'] for r in c.get('rejections', [])])} | "
                 f"{c.get('defect_px', '-') if 'defect_px' in c else '-'} |" for c in results.get("negative_controls") or []]
     scenarios = {s["label"] for s in results.get("scenarios") or []}
     required = {"empty-confirm-application", "empty-cancel-application", "after-text-confirm-application",
-                "after-text-cancel-application"}
+                "after-text-cancel-application", "right-edge-confirm-application", "right-edge-cancel-application"}
+    wrapped = {scenario["label"] for scenario in results.get("scenarios", [])
+               if scenario.get("wrapped", {}).get("verified") is True
+               and len(scenario["wrapped"].get("line_counts", [])) == 3
+               and scenario["wrapped"]["line_counts"][1] >= 2}
+    wrapped_required = {"right-edge-confirm-application", "right-edge-cancel-application"}
+    placements_complete = all(
+        len(scenario.get("samples", [])) == 3 and all(
+            sample.get("verdict", {}).get("ok") is True
+            and sample["verdict"].get("displacement_px") is not None
+            and sample["verdict"].get("vertical_displacement_px") is not None
+            and sample["verdict"].get("anchor_index") is not None
+            and all(sample.get(surface, {}).get("reading_visibility", {}).get("ok") is True
+                    and sample[surface]["reading_visibility"].get("checked_glyphs", 0) > 0
+                    for surface in ("application", "reference"))
+            for sample in scenario["samples"])
+        for scenario in results.get("scenarios", []))
     control_names = {c["name"] for c in results.get("negative_controls") or []}
     required_controls = {"control-missing-and-foreign", "control-horizontal-displacement-without-overlap",
                          "control-overlap-without-horizontal-displacement", "control-redraw-without-selection-change",
-                         "control-native-selection-preedit-mismatch", "control-native-selection-commit-mismatch"}
+                         "control-native-selection-preedit-mismatch", "control-native-selection-commit-mismatch",
+                         "control-vertical-displacement-without-overlap", "control-unreadable-native-glyph"}
     ok = (results.get("status") == "PASSED" and identity.get("verified") is True and bool(assertions) and not failed
-          and required <= scenarios and required_controls <= control_names)
+          and required <= scenarios and required_controls <= control_names
+          and wrapped_required <= wrapped and placements_complete)
     lines = ["## Ubuntu/X11 Firefox + Fcitx5 native IME regression", "",
              f"**Verdict: {'PASSED' if ok else 'FAILED'}**", "",
              f"- Application SHA (served, verified={identity.get('verified')}): `{identity.get('sha')}`",
@@ -53,8 +76,8 @@ def ubuntu(directory):
              f"- Calibration: `{json.dumps((results.get('calibration') or {}))[:300]}`", ""]
     if failed:
         lines += ["Failed assertions:", ""] + [f"- `{name}`" for name in failed[:40]] + [""]
-    lines += ["| Scenario | Stage | Native selected candidate | Focused segment | Horizontal displacement px | Coverage px | Verdict |",
-              "| --- | --- | --- | --- | --- | --- | --- |"] + rows + ["",
+    lines += ["| Scenario | Stage | Native selected candidate | Focused segment | Horizontal displacement px | Vertical displacement px | Anchor coverage px | Verdict |",
+              "| --- | --- | --- | --- | --- | --- | --- | --- |"] + rows + ["",
               "| Negative control | Rejected by | Defect px |", "| --- | --- | --- |"] + controls
     versions = directory / "versions.txt"
     if versions.exists():

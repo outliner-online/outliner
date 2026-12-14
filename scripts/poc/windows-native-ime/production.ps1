@@ -52,7 +52,7 @@ foreach ($count in @(1,2)) {
         }
         $baseline = Production-Command 'baseline' @{count=$count; targets=$targets}
         Assert-That ($baseline.receiver -match 'global-textarea' -and $baseline.focused -and $baseline.documentFocused) 'App-created production receiver is not focused'
-        $results.J = @{status='PROVEN'; evidence='application-revision/readiness, production authentication and before snapshots; ordinary app-created global-textarea, wrap=off, normal handlers and sizing'}
+        $results.J = @{status='PROVEN'; evidence='application-revision/readiness, production authentication and before snapshots; ordinary app-created global-textarea, native composition, normal handlers and sizing'}
         Send-Key 0x16
         Send-Key 0xF2
         Send-Romaji 'nihon'

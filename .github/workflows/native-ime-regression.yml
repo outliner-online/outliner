@@ -15,7 +15,11 @@ on:
       - 'scripts/poc/windows-linux-backend/**'
       - 'client/src/components/GlobalTextArea.svelte'
       - 'client/src/components/EditorOverlay.svelte'
+      - 'client/src/components/OutlinerItem.svelte'
+      - 'client/src/lib/compositionTextareaLayout.ts'
       - 'client/src/lib/KeyEventHandler.ts'
+      - 'client/src/lib/Cursor.ts'
+      - 'client/src/lib/cursor/CursorTextUtils.ts'
       - 'client/src/stores/EditorOverlayStore.svelte.ts'
 
 permissions:
