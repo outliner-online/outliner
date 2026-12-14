@@ -34,7 +34,7 @@
         "@hocuspocus/server": "^4.2.0",
         "@modelcontextprotocol/node": "2.1.2",
         "@modelcontextprotocol/sdk": "1.32.2",
-        "@modelcontextprotocol/server": "2.4.0",
+        "@modelcontextprotocol/server": "2.5.0",
         "@sentry/node": "^11.24.0",
         "better-sqlite3": "^13.2.0",
         "cors": "^2.8.6",
