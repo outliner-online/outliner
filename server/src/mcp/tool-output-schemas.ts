@@ -260,6 +260,16 @@ export const toolOutputSchemas = {
     get_subtree: z.looseObject({ root: outlineNode, truncated: z.boolean() }),
     get_ancestors: z.array(outlineNode),
     search_items: matches,
+    edit_item_text: z.strictObject({
+        projectId: z.string(),
+        itemId,
+        text: z.string(),
+        revision: z.string().optional(),
+        applied: z.boolean(),
+        replayed: z.boolean(),
+        dryRun: z.boolean(),
+        wouldChange: z.boolean().optional(),
+    }).refine(v => v.dryRun ? !v.applied && !v.replayed && v.wouldChange !== undefined : !!v.revision),
     create_item: z.strictObject({
         applied: z.boolean(),
         dryRun: z.boolean(),

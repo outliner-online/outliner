@@ -1,0 +1,11 @@
+id: FTR-a63bd107
+title: Edit one outline item with localized MCP replacements
+title-ja: MCP でアウトライン項目の一部を置換
+status: implemented
+description: >-
+  edit_item_text matches unique literals in one current body line, preserves
+  untouched characters and updates checkbox ancestors. Preview before applying
+  and retry identical operations with the same operation ID.
+tests:
+  - server/tests/mcp-edit-item-text.test.ts
+  - server/tests/mcp-edit-item-delivery.test.ts

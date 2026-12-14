@@ -4,6 +4,7 @@ import { applyCheckboxChanges, checkboxChanges } from "../../../shared/src/check
 import { nodeKindOf } from "../../../shared/src/services/outlineNodeKind.js";
 import type { DocumentStore } from "../persistence.js";
 import { Project } from "../schema/app-schema.js";
+import { type EditArgs, editItemText } from "./edit-item-text.js";
 import { releaseWithoutStore } from "./live-room.js";
 import { McpEffectError, McpReadError } from "./mcp-error.js";
 import { IdempotencyCache } from "./mutation-contract.js";
@@ -110,15 +111,28 @@ export class CreatePageTool {
         return { ...result, replayed };
     }
 
+    async edit(uid: string, args: EditArgs) {
+        const { projectId, itemId, operationId, edits } = args;
+        if (edits.some(e => /[\uD800-\uDFFF]/u.test(e.oldText) || /[\uD800-\uDFFF]/u.test(e.newText))) {
+            throw new McpReadError("invalid_argument", "Malformed UTF-16");
+        }
+        await this.authorize(uid, projectId);
+        const key = JSON.stringify(["edit_item_text", uid, projectId, operationId]);
+        const fingerprint = JSON.stringify([itemId, edits.map(e => [e.oldText, e.newText])]);
+        const { result, replayed } = await this.replay.runChecked(args.dryRun ? undefined : key, fingerprint,
+            () =>
+                this.withRoom(uid, args, (room, doc) => editItemText(this.host, room, doc, this.availableStore, args)));
+        if (result.applied === null) {
+            throw new McpEffectError("internal_failure", "Edit could not be confirmed", { ...result, replayed }, {
+                applied: null,
+                replayed,
+            });
+        }
+        return { ...result, replayed };
+    }
+
     private async attempt(uid: string, args: Args) {
-        const room = `projects/${args.projectId}`;
-        const connection = await this.host.openDirectConnection(room, { context: { uid } });
-        const document = connection.document;
-        if (!document) throw new McpReadError("not_found", "Project not found");
-        const doc = document as unknown as Y.Doc;
-        try {
-            await this.authorize(uid, args.projectId);
-            assertLiveOutline(this.host, room, doc);
+        return this.withRoom(uid, args, async (room, doc) => {
             // Capture and validate synchronously. Publishing just the delta gives
             // us a candidate ID even if an observer throws during application.
             const draft = new Y.Doc();
@@ -170,6 +184,23 @@ export class CreatePageTool {
             const created = new OutlineIndex(project);
             const page = created.serialize(created.resolve(pageId));
             return await publish({ pageId }, { title, page });
+        });
+    }
+
+    private async withRoom<T>(
+        uid: string,
+        args: { projectId: string; },
+        run: (room: string, doc: Y.Doc) => Promise<T>,
+    ) {
+        const room = `projects/${args.projectId}`;
+        const connection = await this.host.openDirectConnection(room, { context: { uid } });
+        const document = connection.document;
+        if (!document) throw new McpReadError("not_found", "Project not found");
+        const doc = document as unknown as Y.Doc;
+        try {
+            await this.authorize(uid, args.projectId);
+            assertLiveOutline(this.host, room, doc);
+            return await run(room, doc);
         } finally {
             // disconnect() would store even a preview or a missing project.
             try {

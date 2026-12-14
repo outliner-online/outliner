@@ -42,6 +42,10 @@ export async function pageRoomFixture() {
             // No normal disconnect of an orphan: teardown must not store it.
             f.seams.afterStore = undefined;
             f.server.hocuspocus.documents.set(room, original);
+            // Discard pending fixture updates before closing the SQLite handles.
+            for (const host of [f.server.hocuspocus, copy.server.hocuspocus]) {
+                host.debouncer.cancel(`onStoreDocument-${room}`);
+            }
             releaseWithoutStore(originalPin);
             releaseWithoutStore(replacementPin);
             await f.stop();
