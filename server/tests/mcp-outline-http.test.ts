@@ -88,6 +88,7 @@ describe("live outline discovery over MCP", function() {
         });
         await setLater(parentId);
         expect(await read("get_item", { itemId: "public" })).to.include(ambiguous);
+        expect(await read("list_children", { ...args, cursor })).to.include(ambiguous);
         await setLater("bad/id");
         expect(await read("list_children", { parentId })).to.include({
             code: "validation_failed",
@@ -95,7 +96,7 @@ describe("live outline discovery over MCP", function() {
         });
     });
 
-    it("continues past subtree and search caps, then detects moved and deleted anchors", async () => {
+    it("continues past subtree and search caps and survives an unrelated edit", async () => {
         const { ids, parentId } = await withRoom(f.server.hocuspocus, room, doc => {
             const page = Project.fromDoc(doc).addPage("Long", UID);
             const ids = Array.from({ length: 503 }, (_, i) => {
@@ -130,17 +131,60 @@ describe("live outline discovery over MCP", function() {
             expect(result.hasMore).to.equal(!!cursor);
         } while (cursor);
         expect(seen).to.deep.equal(ids);
-        const anchor = (await read("list_children", { ...args, limit: 1 })).nextCursor;
-        const resume = () => read("list_children", { ...args, cursor: anchor, limit: 1 });
-        const edit = (fn: (project: Project) => void) =>
-            withRoom(f.server.hocuspocus, room, doc => fn(Project.fromDoc(doc)));
-        await edit(p => p.items.at(0)!.updateText("Edited"));
-        expect((await resume()).items[0].id).to.equal(ids[1]);
-        await edit(p => p.tree.moveChildToParent(ids[0], p.items.at(0)!.key));
-        const stale = { code: "stale_revision", reason: "stale_cursor" };
-        expect(await resume()).to.include(stale);
-        await edit(p => p.tree.deleteNodeAndDescendants(ids[0]));
-        expect(await resume()).to.include(stale);
+        const first = await read("list_children", { ...args, limit: 1 });
+        expect(first.nextCursor).to.be.a("string").and.not.be.empty;
+        await withRoom(f.server.hocuspocus, room, doc => Project.fromDoc(doc).items.at(0)!.updateText("Edited"));
+        const resumed = await read("list_children", { ...args, cursor: first.nextCursor, limit: 1 });
+        expect(resumed.items[0].id).to.equal(ids[1]);
+    });
+
+    for (const change of ["parent deletion", "anchor deletion", "anchor reparenting"] as const) {
+        it(`reports a stale child cursor after ${change}`, async () => {
+            const { parentId, anchorId, nextId } = await withRoom(f.server.hocuspocus, room, doc => {
+                const parent = Project.fromDoc(doc).addPage("Cursor parent", UID);
+                return {
+                    parentId: parent.id,
+                    anchorId: parent.items.addNode(UID).id,
+                    nextId: parent.items.addNode(UID).id,
+                };
+            });
+            const args = { parentId, limit: 1 };
+            const first = await read("list_children", args);
+            expect(first.items.map((item: { id: string; }) => item.id)).to.deep.equal([anchorId]);
+            expect(first).to.include({ returnedCount: 1, totalCount: 2, hasMore: true });
+            const cursor = first.nextCursor;
+            expect(cursor).to.be.a("string").and.not.be.empty;
+            expect((await read("list_children", { ...args, cursor })).items[0].id).to.equal(nextId);
+
+            await withRoom(f.server.hocuspocus, room, doc => {
+                const project = Project.fromDoc(doc);
+                const parent = project.items.at(1)!;
+                const anchor = parent.items.at(0)!;
+                if (change === "parent deletion") parent.delete();
+                else if (change === "anchor deletion") anchor.delete();
+                else project.tree.moveChildToParent(anchor.key, project.items.at(0)!.key);
+            });
+            const result = await read("list_children", { ...args, cursor });
+            expect(result).to.include({ code: "stale_revision", reason: "stale_cursor" });
+            expect(result).not.to.have.any.keys("items", "totalCount", "returnedCount", "nextCursor");
+        });
+    }
+
+    it("rejects malformed and wrong-target cursors for a missing parent", async () => {
+        const parentId = await withRoom(f.server.hocuspocus, room, doc => {
+            return Project.fromDoc(doc).addPage("Deleted parent", UID).id;
+        });
+        const { nextCursor } = await read("list_pages", { limit: 1 });
+        expect(nextCursor).to.be.a("string").and.not.be.empty;
+        await withRoom(f.server.hocuspocus, room, doc => Project.fromDoc(doc).items.at(1)!.delete());
+        const cursorless = await read("list_children", { parentId });
+        const malformed = await read("list_children", { parentId, cursor: "bad" });
+        const wrongTarget = await read("list_children", { parentId, cursor: nextCursor });
+        expect([cursorless.code, malformed.code, wrongTarget.code]).to.deep.equal([
+            "not_found",
+            "invalid_argument",
+            "invalid_argument",
+        ]);
     });
 
     it("fails closed during acquisition and release, leaving absent projects uninitialized", async () => {

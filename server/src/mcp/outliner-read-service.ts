@@ -179,19 +179,34 @@ export class OutlineIndex {
 
     list(projectId: string, parentId: string | undefined, limit: number, cursor?: string) {
         const encode = (id: string) => Buffer.from(JSON.stringify([1, projectId, parentId, id])).toString("base64url");
-        const siblings = this.children.get(parentId === undefined ? "root" : this.resolve(parentId).key)!;
-        let start = 0;
+        const staleCursor = () => new McpReadError("stale_revision", "Restart enumeration", { reason: "stale_cursor" });
+        let anchorId: string | undefined;
         if (cursor !== undefined) {
-            let id: string;
             try {
-                id = JSON.parse(Buffer.from(cursor, "base64url").toString())[3];
+                const id = JSON.parse(Buffer.from(cursor, "base64url").toString())[3];
                 if (typeof id !== "string" || !ID.test(id) || encode(id) !== cursor) throw new Error();
+                anchorId = id;
             } catch {
                 throw new McpReadError("invalid_argument", "Invalid outline cursor");
             }
-            const anchor = this.ids.get(id);
+        }
+        let parentKey = "root";
+        if (parentId !== undefined) {
+            try {
+                parentKey = this.resolve(parentId).key;
+            } catch (error) {
+                if (anchorId !== undefined && error instanceof McpReadError && error.code === "not_found") {
+                    throw staleCursor();
+                }
+                throw error;
+            }
+        }
+        const siblings = this.children.get(parentKey)!;
+        let start = 0;
+        if (anchorId !== undefined) {
+            const anchor = this.ids.get(anchorId);
             start = anchor ? siblings.indexOf(anchor) + 1 : 0;
-            if (!start) throw new McpReadError("stale_revision", "Restart enumeration", { reason: "stale_cursor" });
+            if (!start) throw staleCursor();
         }
         const items = siblings.slice(start, start + limit).map(item => this.serialize(item));
         const hasMore = start + items.length < siblings.length;
