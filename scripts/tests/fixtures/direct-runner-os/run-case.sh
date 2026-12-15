@@ -81,12 +81,31 @@ warm_observed_control() {
 }
 
 warm_microsoft_control() {
-  # The warm-up is fixture provisioning, not the behavior under test. Use the
-  # authenticated Ubuntu endpoints here so a transient/plain-HTTP egress
-  # restriction cannot consume the scenario's production acquisition budget.
-  sed -i 's#http://archive.ubuntu.com/#https://archive.ubuntu.com/#g; s#http://security.ubuntu.com/#https://security.ubuntu.com/#g' \
-    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-  E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
+  local snapshot=/fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs
+  local index=/prepared/lists/archive.ubuntu.com_ubuntu_dists_resolute_main_binary-amd64_Packages.gz
+  local -a freshness=()
+  export PLAYWRIGHT_BROWSERS_PATH=/prepared/browsers
+  echo "MICROSOFT_PROVISIONING_BEGIN case=$1"
+  test "$(ls /sys/class/net)" = lo
+  case "$1" in
+    microsoft-input-missing) rm "$index" ;;
+    microsoft-input-corrupt) printf x | dd of="$index" conv=notrunc status=none ;;
+    # Exercise APT expiry with untouched signed bytes and a stricter lifetime.
+    microsoft-input-expired) freshness=(-o Acquire::Max-ValidTime=1) ;;
+  esac
+  node "$snapshot" capture
+  node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs verify
+  start_ubuntu_index_replay
+  # Start with empty lists. Let native APT check signatures, freshness, and
+  # both index and package hashes over the same paths used by setup.
+  apt-get -o APT::Update::Error-Mode=any -o Acquire::Check-Date=true \
+    -o Acquire::Check-Valid-Until=true "${freshness[@]}" update
+  python3 -c 'import sys; sys.path.insert(0, "/fixture/scripts/ci"); import ubuntu_mirror_download as m; print(*m.required("firefox"), sep="\n")' \
+    > /tmp/firefox-packages
+  mapfile -t packages < /tmp/firefox-packages
+  node "$snapshot" packages "${packages[@]}"
+  DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "${packages[@]}"
+  test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
   dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
   ! dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'
   # Capture the native resolver evidence while the signed Ubuntu indices are
@@ -127,7 +146,7 @@ pathlib.Path('/tmp/microsoft-provider-preconditions').write_text(
     f'LEADING_VIRTUAL {virtual}\nINSTALLED_SELECTED_PROVIDER {concrete}\n'
     f'PROVIDER_ABSENT_FROM_TRANSACTION {concrete}\nUNRELATED_TRANSACTION {rows[0]}\n')
 PY
-  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs capture
+  echo UBUNTU_SIGNED_SNAPSHOT_PREPARED
   rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* /var/cache/apt/archives/*.deb
 }
 
@@ -350,7 +369,7 @@ PY
   : > /tmp/microsoft-source.log
   python3 -u /tmp/microsoft-403.py >>/tmp/microsoft-source.log 2>&1 &
   microsoft_pid=$!
-  trap 'cat /tmp/microsoft-source.log; kill "$microsoft_pid" 2>/dev/null || true' EXIT
+  trap 'cat /tmp/microsoft-source.log /tmp/ubuntu-snapshot.log; kill "$microsoft_pid" "$snapshot_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log && break; sleep .05; done
   grep -q MICROSOFT_SOURCE_LISTENING /tmp/microsoft-source.log
   printf '%s\n' 'deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main' > /etc/apt/sources.list.d/microsoft-prod.list
@@ -374,9 +393,9 @@ start_ubuntu_index_replay() {
     -addext 'subjectAltName=DNS:archive.ubuntu.com,DNS:security.ubuntu.com' \
     -keyout /tmp/ubuntu-snapshot.key -out /usr/local/share/ca-certificates/ubuntu-snapshot.crt >/dev/null 2>&1
   update-ca-certificates >/dev/null
-  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs serve > /tmp/ubuntu-snapshot.log 2>&1 &
+  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs serve >> /tmp/ubuntu-snapshot.log 2>&1 &
   snapshot_pid=$!
-  trap 'cat /tmp/microsoft-source.log /tmp/ubuntu-snapshot.log; kill "$microsoft_pid" "$snapshot_pid" 2>/dev/null || true' EXIT
+  trap 'cat /tmp/ubuntu-snapshot.log; kill "$snapshot_pid" 2>/dev/null || true' EXIT
   for _ in {1..100}; do
     if curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null; then break; fi
     sleep .05
@@ -578,13 +597,17 @@ EOF
     if grep -q 'Direct-runner stage: ready' /tmp/install-failure.log; then exit 1; fi
     echo "UNRELATED_INSTALL_FAILURE_VERIFIED exit=$status"
     ;;
-  microsoft-unrelated-403)
+  microsoft-unrelated-403|microsoft-input-missing|microsoft-input-corrupt|microsoft-input-expired)
+    trap 'echo "FIXTURE_PROVISIONING_FAILURE Microsoft Ubuntu admission exit=$?" >&2; exit 80' ERR
+    set -E
+    warm_microsoft_control "$1"
+    trap - ERR
+    test "$1" = microsoft-unrelated-403
+    echo MICROSOFT_BEHAVIOR_BEGIN
     run_microsoft_phase_oracle_controls
-    warm_microsoft_control
     # Reuse this provisioned container for the overlap and stale-catalog
     # controls before the successful unrelated-source acquisition.
     start_microsoft_refusal
-    start_ubuntu_index_replay
     prepare_microsoft_phase overlap 3 0
     cat /tmp/microsoft-provider-preconditions
     grep -q '^LEADING_VIRTUAL ' /tmp/microsoft-provider-preconditions
@@ -612,8 +635,12 @@ EOF
     validate_stale_rejection /tmp/microsoft-stale.log /tmp/microsoft-source.log "$status"
 
     prepare_microsoft_phase unrelated-source 0 0
+    : > /tmp/ubuntu-snapshot.log
     E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh 2>&1 | tee /tmp/microsoft-setup.log
+    grep -q 'proof=microsoft-source-independence status=started trigger=observed-403' /tmp/microsoft-setup.log
     grep -q 'proof=microsoft-source-independence status=established' /tmp/microsoft-setup.log
+    grep -q 'stage=independence-download-first exit=0' /tmp/microsoft-setup.log
+    grep -q 'stage=independence-install-no-download exit=0' /tmp/microsoft-setup.log
     grep -q 'source=microsoft-ubuntu-26.04-prod role=excluded-from-private-resolution' /tmp/microsoft-setup.log
     if ! grep -q 'MICROSOFT_SOURCE_REQUEST .*/InRelease' /tmp/microsoft-source.log; then
       echo 'fixture expected the real APT InRelease request' >&2; exit 1
@@ -626,7 +653,9 @@ EOF
     grep -q '"browserEngine":"firefox".*"status":"launched"' /tmp/microsoft-setup.log
     echo MICROSOFT_UNRELATED_FIREFOX_LAUNCHED
     grep -q 'Direct-runner setup outcome: stage=ready exit=0' /tmp/microsoft-setup.log
-    grep -q 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/' /tmp/ubuntu-snapshot.log
+    grep -Eq 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/.*/Packages\.gz$' /tmp/ubuntu-snapshot.log
+    grep -Eq 'UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/pool/.*/lsof_.*\.deb$' /tmp/ubuntu-snapshot.log
+    echo MICROSOFT_UNRELATED_LSOF_ACQUIRED_INSTALLED
     echo MICROSOFT_UNRELATED_403_READY
     ;;
   observed-azure-layout-failover|observed-azure-total-failure)

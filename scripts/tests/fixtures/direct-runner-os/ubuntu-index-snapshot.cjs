@@ -1,4 +1,4 @@
-// Fixture-only replay of bytes authenticated by native APT during warm-up.
+// Fixture-only replay of bytes authenticated by native APT during image provisioning.
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -16,84 +16,76 @@ function save(relative, bytes) {
     fs.writeFileSync(target, bytes);
 }
 function capture() {
-    fs.mkdirSync(directory, { recursive: true });
-    const releases = new Map();
-    const lists = "/var/lib/apt/lists";
+    const lists = "/prepared/lists";
+    let count = 0;
     for (const suite of suites) {
-        const files = fs.readdirSync(lists).filter(file =>
-            /^(archive|security)\.ubuntu\.com_ubuntu_dists_/.test(file) && file.endsWith("_" + suite + "_InRelease")
-        );
-        if (files.length !== 1) throw new Error("missing or ambiguous authenticated release: " + suite);
-        const file = path.join(lists, files[0]);
-        execFileSync("gpgv", ["--keyring", "/usr/share/keyrings/ubuntu-archive-keyring.gpg", file], { stdio: "pipe" });
-        const bytes = fs.readFileSync(file);
-        const shaSection = bytes.toString().match(/^SHA256:\n((?: .+\n)+)/m);
-        if (!shaSection) throw new Error("missing SHA256 release table");
-        const entries = new Map(shaSection[1].trim().split("\n").map(line => {
+        const host = suite === "resolute-security" ? "security" : "archive";
+        const prefix = path.join(lists, host + ".ubuntu.com_ubuntu_dists_" + suite + "_");
+        const file = prefix + "InRelease";
+        const release = execFileSync("gpgv", [
+            "--keyring",
+            "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+            "--output",
+            "-",
+            file,
+        ], { encoding: "utf8" });
+        if (
+            !/^Origin: Ubuntu$/m.test(release) || !/^Codename: resolute$/m.test(release)
+            || !release.split("\n").includes("Suite: " + suite)
+        ) throw new Error("unexpected Ubuntu release: " + suite);
+        const root = "ubuntu/dists/" + suite + "/";
+        save(root + "InRelease", fs.readFileSync(file));
+        const table = release.match(/^SHA256:\n((?: .+\n)+)/m);
+        if (!table) throw new Error("missing SHA256 release table");
+        const entries = new Map(table[1].trim().split("\n").map(line => {
             const [digest, size, name] = line.trim().split(/\s+/);
             return [name, { digest, size: Number(size) }];
         }));
-        releases.set(suite, entries);
-        save("ubuntu/dists/" + suite + "/InRelease", bytes);
+        for (const component of ["main", "universe", "restricted", "multiverse"]) {
+            const name = component + "/binary-amd64/Packages";
+            // Native APT omits empty targets (e.g. resolute-backports).
+            if (entries.get(name)?.size === 0) continue;
+            const gzip = name + ".gz";
+            const expected = entries.get(gzip);
+            const input = prefix + gzip.replaceAll("/", "_");
+            if (!expected || !fs.existsSync(input)) throw new Error("missing signed index " + root + gzip);
+            const bytes = fs.readFileSync(input);
+            if (bytes.length !== expected.size || hash(bytes) !== expected.digest) {
+                throw new Error("signed index digest mismatch " + root + gzip);
+            }
+            save(root + gzip, bytes);
+            count++;
+        }
     }
-    const rows = execFileSync("apt-get", ["indextargets", "--format", "$(URI)|$(FILENAME)|$(IDENTIFIER)"], {
-        encoding: "utf8",
-    });
+    console.log("UBUNTU_SIGNED_INDEXES_CHECKED indexes=" + count);
+}
+
+// Use the fresh, authenticated APT transaction to map archive cache names
+// (including encoded epochs) to pool URLs. APT verifies each download again.
+function packages(names) {
+    const plan = execFileSync("apt-get", [
+        "--print-uris",
+        "--no-install-recommends",
+        "-y",
+        "install",
+        ...names,
+    ], { encoding: "utf8" });
     let count = 0;
-    for (const row of rows.trim().split("\n")) {
-        const [uri, file, identifier] = row.split("|");
-        if (identifier !== "Packages") continue;
-        const url = new URL(uri);
-        if (!hosts.has(url.hostname)) throw new Error("unexpected snapshot source");
-        const match = url.pathname.match(/^\/ubuntu\/dists\/([^/]+)\/(.+)$/);
-        if (!match || !releases.has(match[1])) throw new Error("unexpected snapshot index");
-        const expected = releases.get(match[1]).get(match[2]);
-        if (!expected) throw new Error("index missing from signed release");
-        const bytes = execFileSync("/usr/lib/apt/apt-helper", ["cat-file", file], { maxBuffer: 256 * 1024 * 1024 });
-        if (bytes.length !== expected.size || hash(bytes) !== expected.digest) {
-            throw new Error("index differs from signed release");
+    for (const line of plan.split("\n")) {
+        if (!line.startsWith("'")) continue;
+        const [source, filename] = line.split(" ");
+        const url = new URL(source.slice(1, -1));
+        if (
+            !hosts.has(url.hostname) || !url.pathname.startsWith("/ubuntu/pool/")
+            || path.basename(filename) !== filename
+        ) {
+            throw new Error("unexpected Ubuntu package source");
         }
-        save(url.pathname.slice(1), bytes);
-        // APT's Docker configuration prefers gzip indexes. Preserve the exact
-        // signed compressed representation as well, so no failed upstream
-        // request is needed before the local snapshot can satisfy native APT.
-        const compressed = releases.get(match[1]).get(match[2] + ".gz");
-        if (!compressed) throw new Error("gzip index missing from signed release");
-        const compressedTarget = path.join(directory, url.pathname + ".gz");
-        execFileSync("timeout", [
-            "--signal=TERM",
-            "--kill-after=5",
-            "60",
-            "/usr/lib/apt/apt-helper",
-            "download-file",
-            "https://" + url.host + url.pathname + ".gz",
-            compressedTarget,
-            "SHA256:" + compressed.digest,
-        ], { stdio: "inherit" });
-        const compressedBytes = fs.readFileSync(compressedTarget);
-        if (compressedBytes.length !== compressed.size || hash(compressedBytes) !== compressed.digest) {
-            throw new Error("gzip index differs from signed release");
-        }
+        save(decodeURIComponent(url.pathname.slice(1)), fs.readFileSync(path.join("/prepared/debs", filename)));
         count++;
     }
-    if (count < suites.length) throw new Error("incomplete prepared package indexes");
-    const packageRows = execFileSync("apt-cache", ["show", "--no-all-versions", "lsof"], { encoding: "utf8" });
-    const filename = packageRows.match(/^Filename: (pool\/[^\s]+)$/m)?.[1];
-    const digest = packageRows.match(/^SHA256: ([a-f0-9]{64})$/m)?.[1];
-    if (!filename || !digest) throw new Error("missing native lsof resolution evidence");
-    const downloads = path.join(directory, "download");
-    fs.mkdirSync(downloads);
-    execFileSync("timeout", ["--signal=TERM", "--kill-after=5", "60", "apt-get", "download", "lsof"], {
-        cwd: downloads,
-        stdio: "inherit",
-    });
-    const packages = fs.readdirSync(downloads).filter(file => file.endsWith(".deb"));
-    if (packages.length !== 1) throw new Error("missing native lsof download");
-    const bytes = fs.readFileSync(path.join(downloads, packages[0]));
-    if (hash(bytes) !== digest) throw new Error("lsof differs from native package index");
-    save("ubuntu/" + filename, bytes);
-    fs.rmSync(downloads, { recursive: true });
-    console.log("UBUNTU_SIGNED_SNAPSHOT_PREPARED indexes=" + count);
+    if (!count) throw new Error("empty Ubuntu transaction");
+    console.log("UBUNTU_POOL_STAGED packages=" + count);
 }
 function serve() {
     const respond = (request, response) => {
@@ -146,6 +138,7 @@ function serve() {
 }
 try {
     if (process.argv[2] === "capture") capture();
+    else if (process.argv[2] === "packages") packages(process.argv.slice(3));
     else if (process.argv[2] === "serve") serve();
     else throw new Error("unknown snapshot mode");
 } catch (error) {
