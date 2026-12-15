@@ -411,6 +411,10 @@ Acquire::http::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
 Acquire::http::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
 Acquire::https::Proxy::archive.ubuntu.com "http://127.0.0.1:18089";
 Acquire::https::Proxy::security.ubuntu.com "http://127.0.0.1:18089";
+# With only lo, AI_ADDRCONFIG rejects forced IPv4 even for /etc/hosts entries.
+Acquire::Connect::AddrConfig "false";
+# Skip DNS SRV lookups before resolving the fixture hosts.
+Acquire::EnableSrvRecords "false";
 Acquire::https::Proxy::packages.microsoft.com "DIRECT";
 #clear Acquire::CompressionTypes::Order;
 Acquire::CompressionTypes::Order { "gz"; };
