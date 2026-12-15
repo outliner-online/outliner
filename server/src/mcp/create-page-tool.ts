@@ -7,17 +7,15 @@ import { Project } from "../schema/app-schema.js";
 import { type EditArgs, editItemText } from "./edit-item-text.js";
 import { releaseWithoutStore } from "./live-room.js";
 import { McpEffectError, McpReadError } from "./mcp-error.js";
+import { type Destination, type Move, planMove } from "./move-item.js";
 import { IdempotencyCache } from "./mutation-contract.js";
 import { assertLiveOutline, OutlineIndex } from "./outliner-read-service.js";
 
 type ItemInput = {
     text: string;
-    destination: {
-        parentId: string;
-        position: { kind: "first" | "last"; } | { kind: "before" | "after"; itemId: string; };
-    };
+    destination: Destination;
 };
-type Args = { projectId: string; operationId: string; dryRun?: boolean; } & ({ title: string; } | ItemInput);
+type Args = { projectId: string; operationId: string; dryRun?: boolean; } & ({ title: string; } | ItemInput | Move);
 
 function planItem(index: OutlineIndex, { destination, text }: ItemInput) {
     const { parentId, position } = destination;
@@ -82,21 +80,26 @@ export class CreatePageTool {
     async create(uid: string, args: Args) {
         const { projectId, operationId, dryRun } = args;
         if (Buffer.byteLength(JSON.stringify(args)) > 32768) {
-            throw new McpReadError("size_limit", "Creation arguments exceed 32 KiB");
+            throw new McpReadError("size_limit", "Outline arguments exceed 32 KiB");
         }
         if ("text" in args && /[\r\n\uD800-\uDFFF]/u.test(args.text)) {
             throw new McpReadError("invalid_argument", "Expected one well-formed line");
         }
-        const fingerprint = "title" in args ? validate(args.title) : JSON.stringify([args.destination, args.text]);
+        const fingerprint = "title" in args
+            ? validate(args.title)
+            : "itemId" in args
+            ? JSON.stringify([args.itemId, args.expectedParentId, args.destination])
+            : JSON.stringify([args.destination, args.text]);
         await this.authorize(uid, projectId);
         const attempt = () => this.attempt(uid, args);
         if (dryRun) return attempt();
 
-        const key = JSON.stringify(["title" in args ? "create_page" : "create_item", uid, projectId, operationId]);
+        const key = JSON.stringify(["title" in args ? "create_page" : "itemId" in args ? "move_item" : "create_item",
+            uid, projectId, operationId]);
         const { result, replayed } = await this.replay.runChecked(key, fingerprint, attempt);
         if (result.applied === null) {
             if ("itemId" in result) {
-                throw new McpEffectError("internal_failure", "Insertion could not be confirmed", {
+                throw new McpEffectError("internal_failure", "Item mutation could not be confirmed", {
                     ...result,
                     replayed,
                 }, { applied: null, replayed, entity: `item:${result.itemId}` });
@@ -151,6 +154,14 @@ export class CreatePageTool {
                     return { applied: null, ...identity };
                 }
             };
+            if ("itemId" in args) {
+                const placement = planMove(project, index, args);
+                const identity = { projectId: args.projectId, itemId: args.itemId };
+                if (args.dryRun || !placement.wouldChange) {
+                    return { ...identity, ...placement, applied: false, dryRun: !!args.dryRun, replayed: false };
+                }
+                return publish({ ...identity, from: placement.from, to: placement.to }, placement);
+            }
             if ("destination" in args) {
                 const { parent, changes, placement } = planItem(index, args);
                 if (args.dryRun) {

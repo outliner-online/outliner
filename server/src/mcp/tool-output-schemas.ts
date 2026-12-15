@@ -96,6 +96,12 @@ const sourceDiagnostics = z.object({
 });
 const revision = z.string();
 const itemId = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
+const location = z.strictObject({
+    parentId: itemId,
+    pageId: itemId,
+    previousItemId: itemId.nullable(),
+    nextItemId: itemId.nullable(),
+});
 const outlineEntry = z.strictObject({
     id: itemId,
     pageId: itemId,
@@ -260,6 +266,18 @@ export const toolOutputSchemas = {
     get_subtree: z.looseObject({ root: outlineNode, truncated: z.boolean() }),
     get_ancestors: z.array(outlineNode),
     search_items: matches,
+    move_item: z.strictObject({
+        projectId: itemId,
+        itemId,
+        from: location,
+        to: location,
+        columnSpan: z.number().nullable(),
+        rollup: z.array(z.strictObject({ itemId, checked: z.boolean() })),
+        applied: z.boolean(),
+        dryRun: z.boolean(),
+        replayed: z.boolean(),
+        wouldChange: z.boolean(),
+    }),
     edit_item_text: z.strictObject({
         projectId: z.string(),
         itemId,
