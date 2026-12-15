@@ -114,6 +114,8 @@ timeout "$fixture_setup_timeout_seconds" docker build --no-cache \
         outliner-apt-regression:fixture node /signed-refresh.cjs
 )
 
+bash "$repo_root/scripts/tests/test-container-package-fetch.sh"
+
 # Complete fixture-specific preparation before the installer is admitted. These
 # are separate bounded processes, so delayed BuildKit output cannot consume the
 # installer's timeout or shutdown grace.

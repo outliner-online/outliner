@@ -98,8 +98,15 @@ if (!changed) process.exit(1);
 NODE
 }
 
+stage=refresh
+selection=primary
+trap 'echo "APT acquisition interrupted: stage=$stage source=$selection" >&2; exit 1' TERM
+
 install_from_current_source() {
-    local label=$1
+    local label=$1 install_status=0
+    local install_options=()
+    selection=$label
+    stage=refresh
     shift
     echo "APT fetch attempt: ${label}" >&2
     rm -rf /var/lib/apt/lists/*
@@ -110,9 +117,25 @@ install_from_current_source() {
         return 1
     fi
     echo "APT fetch succeeded: ${label}" >&2
+    stage=install
     echo "APT package installation attempt: ${label}" >&2
-    if ! apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"; then
-        echo "APT package installation failure: ${label}" >&2
+    # A trickling response can keep resetting APT's inactivity timeout.
+    # Bound only the download, never interrupt dpkg to switch mirrors.
+    # --foreground keeps this subprocess in the aggregate timeout group.
+    if [[ $label == "primary host "* ]]; then
+        stage=download
+        timeout --foreground 15 apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            --download-only "$@" || install_status=$?
+        if (( install_status != 0 )); then
+            echo "APT package installation failure: ${label}; stage=download exit=${install_status}" >&2
+            return 1
+        fi
+        install_options+=(--no-download)
+        stage=install
+    fi
+    apt-get "${apt_options[@]}" "${install_options[@]}" install -y --no-install-recommends "$@" || install_status=$?
+    if (( install_status != 0 )); then
+        echo "APT package installation failure: ${label}; stage=install native-exit=${install_status}" >&2
         return 1
     fi
 }
@@ -131,6 +154,7 @@ fi
 
 # Fail closed even if apt is accidentally wrapped or changed to suppress an
 # install error: every requested dependency must be registered as installed.
+stage=verify
 missing=0
 for package in "$@"; do
     if ! dpkg-query -W -f='${db:Status-Status}\n' "$package" 2>/dev/null | grep -qx 'installed'; then
