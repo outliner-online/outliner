@@ -11,6 +11,25 @@ import LayoutBlock from "./LayoutBlock.svelte";
 const OUTLINER_ITEM_DND_TYPE = "application/x-outliner-item";
 
 /**
+ * Use jsdom's connected mouse (pointerId 1). A MouseEvent named "pointerdown"
+ * has no pointerId, and dispatchEvent does not register a synthetic pointer
+ * with jsdom's native capture API. Keep that API intact and send PointerEvents
+ * for the mouse it already models; these tests deliver each event explicitly.
+ */
+function mousePointerEvent(type: string, clientX: number): PointerEvent {
+    return new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        clientX,
+    });
+}
+
+/**
  * Minimal stand-in for a native drag event carrying `DataTransfer`, which
  * jsdom does not implement (see blockDndOwnership.test.ts).
  */
@@ -294,14 +313,14 @@ describe("LayoutBlock", () => {
 
         const resizer = container.querySelector("[data-testid='layout-cell-resizer']") as HTMLElement;
         // One column is 100px wide, so +230px rounds to two whole columns.
-        resizer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400 }));
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 630 }));
+        resizer.dispatchEvent(mousePointerEvent("pointerdown", 400));
+        resizer.dispatchEvent(mousePointerEvent("pointermove", 630));
 
         await waitFor(() => expect(spansOf(container)).toEqual(["6", "8"]));
         // Still a preview: nothing has been written to the document yet.
         expect(children[0].columnSpan).toBe(4);
 
-        resizer.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 630 }));
+        resizer.dispatchEvent(mousePointerEvent("pointerup", 630));
         await waitFor(() => expect(children[0].columnSpan).toBe(6));
         expect(spansOf(container)).toEqual(["6", "8"]);
         expect(idsOf(container)).toEqual([children[0].id, children[1].id]);
@@ -315,14 +334,14 @@ describe("LayoutBlock", () => {
         grid.getBoundingClientRect = () => ({ width: 1200, height: 200, top: 0, left: 0 }) as DOMRect;
 
         const resizer = getByTestId("layout-cell-resizer");
-        resizer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 0 }));
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 5000 }));
+        resizer.dispatchEvent(mousePointerEvent("pointerdown", 0));
+        resizer.dispatchEvent(mousePointerEvent("pointermove", 5000));
         await waitFor(() => expect(spansOf(container)).toEqual(["12"]));
 
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: -5000 }));
+        resizer.dispatchEvent(mousePointerEvent("pointermove", -5000));
         await waitFor(() => expect(spansOf(container)).toEqual(["1"]));
 
-        resizer.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: -5000 }));
+        resizer.dispatchEvent(mousePointerEvent("pointerup", -5000));
         await waitFor(() => expect(children[0].columnSpan).toBe(1));
         unmount();
     });
