@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class StartupWorkflowTest(unittest.TestCase):
     def run_case(self, mode, project='core-8', expired=False, artifact_check=None,
-                 outer_delay=0):
+                 outer_delay=0, replay=None):
         with tempfile.TemporaryDirectory(prefix='all-shard-startup-') as directory:
             root = Path(directory)
             (root / 'job_logs').mkdir()
@@ -104,7 +104,23 @@ pathlib.Path.read_text = delayed_completion_read
             self.assertIn('bash scripts/ci/run-e2e-startup.sh', command)
             tests = workflow.split('      - name: Run E2E tests (${{ matrix.project }})')[1]
             self.assertLess(tests.index('verify-startup-evidence.py --require-success'), tests.index('cd client'))
-            command += '\npython3 scripts/ci/verify-startup-evidence.py --require-success\ntouch launched\n'
+            entry = 'touch launched'
+            if replay is not None:
+                # Replay at the supervisor output boundary, before the real entry
+                # gate. Keep the live nonce, completion marker and service PIDs.
+                updates, entry = replay
+                command += f'''
+python3 - <<'REPLAY'
+import json
+from pathlib import Path
+status = Path('job_logs/{project}-startup-status.json')
+record = json.loads(status.read_text())
+record.update({updates!r})
+for path in (status, Path('job_logs/setup-services-{project}.log')):
+    path.write_text(json.dumps(record))
+REPLAY
+'''
+            command += f'\npython3 scripts/ci/verify-startup-evidence.py --require-success\n{entry}\n'
             sentinel = 'SYNTHETIC_SECRET_' + uuid.uuid4().hex
             env = {**os.environ, 'E2E_PROJECT': project, 'E2E_EXECUTION_ID': 'fixture-1',
                    'CONTROL_MODE': mode, 'SECRET_SENTINEL': sentinel,
@@ -123,6 +139,8 @@ pathlib.Path.read_text = delayed_completion_read
                 elapsed = time.monotonic() - before
                 expected = 124 if expired or mode in ('pre', 'post', 'late', 'late_completion', 'post_validation_delay', 'batched_recover') else 7 if mode == 'failure' else 0
                 record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
+                if replay is not None:
+                    self.assertEqual(record['elapsed_seconds'], updates['elapsed_seconds'])
                 self.assertEqual(result.returncode, expected,
                                  result.stdout + result.stderr + json.dumps(record, indent=2))
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
@@ -138,7 +156,8 @@ pathlib.Path.read_text = delayed_completion_read
                 self.assertEqual(record['shard'], project)
                 self.assertEqual(record['execution_id'], 'fixture-1')
                 self.assertGreaterEqual(elapsed + .1, record['elapsed_seconds'])
-                self.assertEqual((root / 'launched').exists(), expected == 0)
+                launched = root / 'launched'
+                self.assertEqual(launched.exists(), expected == 0, 'unexpected test entry state')
                 self.assertEqual((root / 'ready').exists(), not expired and mode not in ('pre', 'failure'))
                 self.assertEqual(marker.exists(), expected == 0)
                 # The subprocess timeout is the outer harness fail-safe. Compare its
@@ -158,15 +177,30 @@ pathlib.Path.read_text = delayed_completion_read
                     self.assertLess(record['cleanup_finished_seconds'], 2.7)
                     self.assertLessEqual(record['budget_seconds'], 2)
                     self.assertEqual(record['phase'], 'pre_readiness' if mode == 'pre' else 'post_readiness')
-                if mode == 'recover':
-                    self.assertGreater(record['elapsed_seconds'], .7)
-                    self.assertLess(record['elapsed_seconds'], 2)
                 intervals = record.get('attempt_intervals', [])
                 if not expired:
                     self.assertEqual([entry['attempt'] for entry in intervals],
-                                     [1, 2] if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1])
+                                     [1, 2] if mode in ('recover', 'gap_recover', 'batched_recover', 'late', 'late_completion', 'fast_recover', 'failure') else [1],
+                                     'unexpected startup attempts')
                     self.assertTrue(all(entry['started_seconds'] <= entry['ended_seconds']
                                         for entry in intervals))
+                if mode == 'recover':
+                    first, second = intervals
+                    self.assertEqual((root / 'failed-attempt').read_text(), '1')
+                    self.assertEqual((root / 'ready').read_text(), '2')
+                    self.assertEqual(first['last_phase'], 'pre_readiness')
+                    self.assertEqual(second['last_phase'], 'completion')
+                    self.assertEqual(record['attempt'], 2)
+                    self.assertEqual(record['child_exit_code'], 0)
+                    self.assertEqual(record['budget_seconds'], 2, 'changed startup budget')
+                    self.assertLessEqual(first['ended_seconds'], second['started_seconds'])
+                    self.assertLessEqual(second['ended_seconds'], record['elapsed_seconds'],
+                                         'attempt exceeds supervisor time')
+                    self.assertLess(record['elapsed_seconds'], record['budget_seconds'],
+                                    'retry missed original deadline')
+                    evidence = root / f'job_logs/{project}-startup-evidence.json'
+                    self.assertGreaterEqual(launched.stat().st_mtime_ns, evidence.stat().st_mtime_ns,
+                                            'test entry preceded verification')
                 if mode == 'late':
                     first, second = intervals
                     self.assertLess(first['ended_seconds'], 1.2)
@@ -231,6 +265,29 @@ pathlib.Path.read_text = delayed_completion_read
 
     def test_retry_completes_inside_original_deadline(self):
         self.run_case('recover')
+
+    def test_retry_evidence_at_rounded_boundary(self):
+        first = dict(attempt=1, started_seconds=.01, ended_seconds=.46, last_phase='pre_readiness')
+        second = dict(attempt=2, started_seconds=.47, ended_seconds=.65, last_phase='completion')
+        valid = dict(elapsed_seconds=.7, attempt_intervals=[first, second])
+        self.run_case('recover', replay=(dict(valid, elapsed_seconds=.69), 'touch launched'))
+        # Outer scheduling alone can take the harness past the two-second budget.
+        self.run_case('recover', outer_delay=2, replay=(valid, 'touch launched'))
+
+        single = dict(second, attempt=1)
+        for changes, entry, reason in (
+            (dict(attempt=1, attempt_intervals=[single]), 'touch launched', 'unexpected startup attempts'),
+            (dict(elapsed_seconds=.6), 'touch launched', 'attempt exceeds supervisor time'),
+            (dict(budget_seconds=4), 'touch launched', 'changed startup budget'),
+            (dict(elapsed_seconds=2.1, attempt_intervals=[first, dict(second, ended_seconds=2.05)]),
+             'touch launched', 'retry missed original deadline'),
+            (dict(startup_completed=False), 'touch launched', 'missing_or_invalid'),
+            ({}, 'true', 'unexpected test entry state'),
+            ({}, 'touch -d @1 launched', 'test entry preceded verification'),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
+                self.run_case('recover', outer_delay=2 if changes.get('elapsed_seconds', 0) >= 2 else 0,
+                              replay=(valid | changes, entry))
 
     def test_retry_scheduling_gap_is_not_charged_to_failed_attempt(self):
         self.run_case('gap_recover')
