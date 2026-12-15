@@ -327,7 +327,11 @@ async function packageCase(mode) {
     requireRequest(primary, "/pool/probe.deb", failure === "control" ? "served" : "stalled");
     if (mode === "recover" || mode === "outage") {
         requireRequest(fallback, "/pool/probe.deb", mode === "recover" ? "served" : "stalled");
-        assert.ok(result.text.includes("APT package installation failure: primary host " + primary + "; stage=download exit=124"));
+        assert.ok(
+            result.text.includes(
+                "APT package installation failure: primary host " + primary + "; stage=download exit=124",
+            ),
+        );
     } else {
         assert.equal(requests.some(row => row.endpoint === fallback), false);
     }
