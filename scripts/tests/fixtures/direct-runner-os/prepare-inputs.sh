@@ -7,7 +7,11 @@ mkdir -p /prepared/debs
 rm -f /etc/apt/apt.conf.d/docker-clean
 sed -i 's#http://archive.ubuntu.com/#https://archive.ubuntu.com/#g; s#http://security.ubuntu.com/#https://security.ubuntu.com/#g' \
   /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-apt-get -o APT::Update::Error-Mode=any update
+# Request and retain the publisher's gzip. KeepCompressedAs alone lets APT
+# fetch xz and recompress it, changing the signed gzip digest.
+apt-get -o APT::Update::Error-Mode=any -o Acquire::GzipIndexes=true \
+  -o Acquire::IndexTargets::deb::Packages::CompressionTypes=gz \
+  -o Acquire::IndexTargets::deb::Packages::KeepCompressedAs=gz update
 mapfile -t packages < <(python3 - <<'PY'
 import importlib.util, pathlib, sys
 module = pathlib.Path('/fixture/scripts/ci/ubuntu_mirror_download.py')

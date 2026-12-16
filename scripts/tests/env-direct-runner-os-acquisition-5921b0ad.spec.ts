@@ -49,6 +49,13 @@ if (requestedScenarios?.some(scenario => !allScenarios.includes(scenario))) {
 const scenarios = requestedScenarios ?? allScenarios;
 const enabled = new Set(scenarios);
 const scenarioTest = (scenario: string) => enabled.has(scenario) ? test : test.skip;
+const microsoftControls = {
+    "microsoft-input-missing": "missing signed index ubuntu/dists/resolute/main/binary-amd64/Packages.gz",
+    "microsoft-input-corrupt": "signed index digest mismatch ubuntu/dists/resolute/main/binary-amd64/Packages.gz",
+    "microsoft-input-expired": "is expired",
+};
+const microsoftCase = "microsoft-unrelated-403";
+const offlineCases = new Set([microsoftCase, ...Object.keys(microsoftControls)]);
 const preparedContainers = new Set<string>();
 const containerName = (scenario: string) => `outliner-direct-os-${process.pid}-${owner}-${scenario}`;
 let buildContext: string | undefined;
@@ -151,12 +158,14 @@ beforeAll(() => {
         expect(build.status).toBe(0);
         expect(output(build)).toContain("fixture-build cache=local-default");
     }
-    for (const scenario of scenarios) {
+    const cases = enabled.has(microsoftCase) ? [...scenarios, ...Object.keys(microsoftControls)] : scenarios;
+    for (const scenario of cases) {
         const name = containerName(scenario);
         preparedContainers.add(name); // Reclaim our uniquely named partial create on failure, too.
         const created = spawnSync("docker", [
             "create",
             "--rm",
+            ...(offlineCases.has(scenario) ? ["--network", "none"] : []),
             "--name",
             name,
             "-v",
@@ -189,6 +198,9 @@ afterAll(() => {
     if (cleanup) {
         expect(cleanup.error, "Unstarted fixture cleanup must complete").toBeUndefined();
         expect(cleanup.status).toBe(0);
+        for (const name of offlineCases) {
+            expect(preparedContainers.has(containerName(name)), "Skipped Microsoft case " + name).toBe(false);
+        }
     }
 });
 
@@ -436,6 +448,19 @@ for (const scenario of [
     }, 660000);
 }
 
+for (const [scenario, reason] of Object.entries(microsoftControls)) {
+    scenarioTest(microsoftCase)(scenario + " fails during Ubuntu admission", () => {
+        const { result, log } = run(scenario, 60000);
+        expect(result.status).toBe(80);
+        expect(log).toContain("FIXTURE_PROVISIONING_FAILURE");
+        expect(log).toContain(reason);
+        expect(log).not.toMatch(
+            /UBUNTU_SIGNED_SNAPSHOT_PREPARED|MICROSOFT_BEHAVIOR_BEGIN|proof=microsoft-source-independence/,
+        );
+        expect(log).not.toMatch(/MICROSOFT_UNRELATED_|stage=ready|"status":"launched"/);
+    }, 65000);
+}
+
 scenarioTest("microsoft-unrelated-403")(
     "a proven unrelated Microsoft 403 is excluded only from private package resolution",
     () => {
@@ -462,7 +487,9 @@ scenarioTest("microsoft-unrelated-403")(
         expect(log).toContain("MICROSOFT_STALE_FORBIDDEN_OUTCOMES_REJECTED");
         expect(log).toContain("MICROSOFT_STALE_GENERIC_FAILURE_REJECTED");
         expect(log).toContain("MICROSOFT_UNRELATED_FIREFOX_LAUNCHED");
-        expect(log).toContain("UBUNTU_SIGNED_SNAPSHOT_PREPARED");
+        expect(log).toMatch(/UBUNTU_SIGNED_SNAPSHOT_PREPARED\s+MICROSOFT_BEHAVIOR_BEGIN/);
+        expect(log).toContain("MICROSOFT_UNRELATED_LSOF_ACQUIRED_INSTALLED");
+        expect(log).toContain("proof=microsoft-source-independence status=started trigger=observed-403");
         expect(log).toContain("MICROSOFT_PUBLIC_INDEX_ACQUISITION_DISABLED");
         expect(log).toContain("UBUNTU_SNAPSHOT_REQUEST status=200 path=/ubuntu/dists/");
         expect(log).toContain("MICROSOFT_UNRELATED_403_READY");
