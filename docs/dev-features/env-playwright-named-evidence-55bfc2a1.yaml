@@ -1,0 +1,12 @@
+id: ENV-55bfc2a1
+title: Named Playwright execution evidence for onprem
+title-ja: オンプレミス向け Playwright テスト名ごとの実行証跡
+description: |
+  Read the ordinary onprem job log after the list reporter. Each collected case
+  shows the native project (empty for the default), relative file, line and title path.
+  PASS and explicit SKIP are distinct. RETRY preserves earlier failures.
+  ABSENT, EXTRA, MISMATCH, duplicate cases or invalid run evidence fail verification.
+  The same config and filters drive collection-only listing and one headless execution.
+  Verification uses fresh local reports scoped to the checkout, run, attempt and shard.
+tests:
+- scripts/tests/env-playwright-named-evidence-55bfc2a1.spec.ts
