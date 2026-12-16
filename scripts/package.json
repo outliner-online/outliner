@@ -17,14 +17,14 @@
         "seed": "ts-node test-data-seeder.ts"
     },
     "dependencies": {
-        "firebase-admin": "^14.5.1",
+        "firebase-admin": "^14.6.0",
         "uuid": "^14.0.3",
-        "ws": "^8.23.1",
+        "ws": "^8.23.2",
         "y-websocket": "^3.1.0",
         "yjs": "^13.6.33"
     },
     "devDependencies": {
-        "@types/node": "^26.6.11",
+        "@types/node": "^26.6.12",
         "@types/uuid": "^11.0.0",
         "@types/ws": "^8.18.2",
         "ts-node": "^10.9.2",
