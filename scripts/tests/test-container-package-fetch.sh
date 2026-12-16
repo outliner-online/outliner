@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Fresh package state for every case. Keep all signed fixture traffic local.
-for mode in control recover; do
+for mode in control progress recover; do
     timeout 180 docker run --rm --add-host security.ubuntu.com:127.0.0.1 \
         -e http_proxy= -e HTTP_PROXY= -e no_proxy='*' \
         -v "$PWD/scripts/install-test-container-os-packages.sh:$installer:ro" \

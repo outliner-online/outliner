@@ -15,8 +15,9 @@ The installer gives primary and fallback attempts one shared GNU timeout:
 `APT_ACQUISITION_SHUTDOWN_GRACE_SECONDS` to 5 seconds. Both are configurable
 positive integers. APT retains two acquisition retries, 15-second HTTP
 and HTTPS timeouts, IPv4, and normal signature and metadata verification.
-Primary installation first runs a 15-second download-only pass because
-continuous slow responses can outlast an inactivity timeout. Success permits
+Primary installation first runs a download-only pass. Growth of partial
+packages and completed archives reset its 15-second inactivity timer.
+The aggregate deadline still bounds continuous transfers. Success permits
 installation from the authenticated cache. Failure leaves the existing
 fallback path available without interrupting dpkg to change archives.
 
@@ -73,6 +74,8 @@ and dependency versions are independent of this Docker-layer correction.
 
 Run `bash scripts/tests/test-container-package-fetch.sh` separately on the
 production Dockerfile base. The control verifies a real package and payload.
+The progress case streams the signed probe over 18 seconds while the fallback
+returns HTTP 404. It requires primary installation within 25 seconds.
 The recovery case withholds HTTP headers only for primary package requests.
 The outage case stalls both archives and checks that Docker exports no image.
 
@@ -80,7 +83,7 @@ To replay the baseline, mount the installer from `2d6f0376` in place of the
 current installer in the control invocation and pass `baseline` to the fixture.
 The expected exit is 1 after 25 seconds. Both signed indexes were available,
 but Jammy requested the stalled primary package twice without reaching fallback.
-With a separate download deadline the same fault reaches fallback and
+With a download inactivity timer the same fault reaches fallback and
 installs in about 16 seconds under the same 25-second test bound. This
 demonstrates a failure mechanism without identifying the cause of the
 original network stall.
