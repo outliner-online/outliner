@@ -26,6 +26,20 @@ function dndEvent(type: string, sourceItemId: string): Event {
     return event;
 }
 
+/** Use the primary mouse pointer (ID 1), which jsdom recognizes for pointer capture. */
+function resizePointerEvent(type: "pointerdown" | "pointermove" | "pointerup", clientX: number): PointerEvent {
+    return new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: type === "pointermove" ? -1 : 0,
+        buttons: type === "pointerup" ? 0 : 1,
+    });
+}
+
 /** Stands in for `generalStore.activeViewModel`, which `draggedItem` resolves the source through. */
 function fakeViewModel(items: Item[]): { getViewModel: (id: string) => { original: Item; } | undefined; } {
     return {
@@ -294,14 +308,14 @@ describe("LayoutBlock", () => {
 
         const resizer = container.querySelector("[data-testid='layout-cell-resizer']") as HTMLElement;
         // One column is 100px wide, so +230px rounds to two whole columns.
-        resizer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400 }));
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 630 }));
+        resizer.dispatchEvent(resizePointerEvent("pointerdown", 400));
+        resizer.dispatchEvent(resizePointerEvent("pointermove", 630));
 
         await waitFor(() => expect(spansOf(container)).toEqual(["6", "8"]));
         // Still a preview: nothing has been written to the document yet.
         expect(children[0].columnSpan).toBe(4);
 
-        resizer.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 630 }));
+        resizer.dispatchEvent(resizePointerEvent("pointerup", 630));
         await waitFor(() => expect(children[0].columnSpan).toBe(6));
         expect(spansOf(container)).toEqual(["6", "8"]);
         expect(idsOf(container)).toEqual([children[0].id, children[1].id]);
@@ -315,14 +329,14 @@ describe("LayoutBlock", () => {
         grid.getBoundingClientRect = () => ({ width: 1200, height: 200, top: 0, left: 0 }) as DOMRect;
 
         const resizer = getByTestId("layout-cell-resizer");
-        resizer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 0 }));
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 5000 }));
+        resizer.dispatchEvent(resizePointerEvent("pointerdown", 0));
+        resizer.dispatchEvent(resizePointerEvent("pointermove", 5000));
         await waitFor(() => expect(spansOf(container)).toEqual(["12"]));
 
-        resizer.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: -5000 }));
+        resizer.dispatchEvent(resizePointerEvent("pointermove", -5000));
         await waitFor(() => expect(spansOf(container)).toEqual(["1"]));
 
-        resizer.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: -5000 }));
+        resizer.dispatchEvent(resizePointerEvent("pointerup", -5000));
         await waitFor(() => expect(children[0].columnSpan).toBe(1));
         unmount();
     });
