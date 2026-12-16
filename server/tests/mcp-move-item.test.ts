@@ -57,6 +57,7 @@ describe("move_item HTTP", function() {
         const api = t.f.production;
         const tool = (await api.rpc("tools/list", {})).tools.find((v: { name: string; }) => v.name === name);
         expect(tool._meta.securitySchemes[0].scopes).to.deep.equal(["outliner.read", "outliner.write"]);
+        expect(tool.inputSchema.properties.operationId.maxLength).to.equal(200);
         expect(tool.annotations.readOnlyHint).to.equal(false);
         for (const schema of [tool.inputSchema, tool.outputSchema]) expect(schema.additionalProperties).to.equal(false);
         const args = move(), state = Y.encodeStateAsUpdate(t.original);
@@ -79,6 +80,34 @@ describe("move_item HTTP", function() {
         expect(Y.encodeStateAsUpdate(t.original)).to.deep.equal(state);
         child.id = b.id;
         expect((await call(args)).reason).to.equal("ambiguous_item_id");
+    });
+
+    it("counts operation ID length in Unicode code points", async () => {
+        const state = Y.encodeStateAsUpdate(t.original);
+        const submit = async (length: number) =>
+            (await t.f.production.call(name, { ...move(), operationId: "😀".repeat(length) })).payload;
+        expect((await submit(201)).code).to.equal("invalid_argument");
+        expect(Y.encodeStateAsUpdate(t.original)).to.deep.equal(state);
+        expect((await submit(200)).applied).to.equal(true);
+        expect(ids(parent)).to.deep.equal(["B", "A"]);
+    });
+
+    it("reports duplicate neighbor IDs without treating them as requested anchors", async () => {
+        const p = project.addPage("P", UID);
+        const first = p.items.addNode(UID);
+        p.items.addNode(UID).id = b.id;
+        const state = Y.encodeStateAsUpdate(t.original);
+        const noop = await call(move(p, "first", first));
+        expect(noop.applied).to.equal(false);
+        expect(noop.to.nextItemId).to.equal(b.id);
+        expect(ids(p)).to.deep.equal([first.id, b.id]);
+        expect(Y.encodeStateAsUpdate(t.original)).to.deep.equal(state);
+        expect(t.f.kanbanStoreCalls).to.equal(0);
+
+        const moved = await call(move(p, "last", first));
+        expect(moved.applied).to.equal(true);
+        expect(moved.to.previousItemId).to.equal(b.id);
+        expect(ids(p)).to.deep.equal([b.id, first.id]);
     });
 
     it("reports current neighbors and leaves no-op and preview entirely untouched", async () => {
@@ -166,7 +195,13 @@ describe("move_item HTTP", function() {
         l.componentType = r.componentType = "layout";
         grid.componentType = "yjstable";
         grid.yjsGridId = "grid-existing";
-        const defs = t.original.getMap("yjsGrids").toJSON();
+        const grids = t.original.getMap<Y.Map<unknown>>("yjsGrids");
+        const definition = new Y.Map<unknown>();
+        definition.set("name", "Existing grid");
+        definition.set("query", "SELECT 1 AS value");
+        definition.set("components", new Y.Map());
+        grids.set("grid-existing", definition);
+        const defs = grids.toJSON();
         for (const input of [move(l, "last"), move(l, "last", r), move(grid, "last")]) {
             expect((await call(input)).code).to.equal("kind_mismatch");
         }
@@ -181,7 +216,8 @@ describe("move_item HTTP", function() {
         expect((await call(move(page, "first", grid))).applied).to.equal(true);
         expect(grid.columnSpan).to.equal(undefined);
         expect(page.items.at(0)!.yjsGridId).to.equal("grid-existing");
-        expect(t.original.getMap("yjsGrids").toJSON()).to.deep.equal(defs);
+        expect(grids.get("grid-existing")).to.equal(definition);
+        expect(grids.toJSON()).to.deep.equal(defs);
     });
 
     it("rolls up both branches in one update through an already correct parent", async () => {

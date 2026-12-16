@@ -43,8 +43,12 @@ export function planMove(project: Project, index: OutlineIndex, { itemId, expect
     const location = (at: Item, children: Item[], i: number) => {
         const { pageId } = index.serialize(at);
         if (!isTextNode(index.resolve(pageId))) invalid("invalid_page");
-        const id = (item?: Item) => item ? index.resolve(item.id).id : null;
-        return { parentId: at.id, pageId, previousItemId: id(children[i - 1]), nextItemId: id(children[i + 1]) };
+        return {
+            parentId: at.id,
+            pageId,
+            previousItemId: children[i - 1]?.id ?? null,
+            nextItemId: children[i + 1]?.id ?? null,
+        };
     };
     const before = index.children.get(old.key)!;
     const start = before.indexOf(source);
