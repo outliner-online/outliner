@@ -57,7 +57,13 @@ function prepareRepositories() {
     write(path.join(packageRoot, "DEBIAN/control"), control);
     write(path.join(packageRoot, receipt), "authenticated fixture payload\n");
     const deb = path.join(root, "probe.deb");
-    execFileSync("dpkg-deb", ["--build", packageRoot, deb]);
+    const buildOptions = [];
+    if (process.argv[2] === "progress") {
+        // Keep each chunk large enough to reach the archive cache during transfer.
+        write(path.join(packageRoot, receipt + ".data"), Buffer.alloc(19 * 32768));
+        buildOptions.push("-Znone");
+    }
+    execFileSync("dpkg-deb", [...buildOptions, "--build", packageRoot, deb]);
     const payload = fs.readFileSync(deb);
     record("/ubuntu/pool/probe.deb", payload);
     const packages = control + "Filename: pool/probe.deb\nSize: " + payload.length
@@ -96,11 +102,16 @@ function prepareRepositories() {
 function listen(endpoint) {
     const server = http.createServer((request, response) => {
         const requested = request.url;
-        const data = responses.get(requested);
+        const data = failure === "progress" && endpoint === fallback ? undefined : responses.get(requested);
         const unavailable = failure === "security" && endpoint === security
                 && requested.includes("/jammy-security/universe/") && requested.endsWith("/Packages")
             || failure === "primary" && endpoint === primary
                 && requested.includes("/jammy/universe/") && requested.endsWith("/Packages");
+        if (requested.endsWith(".deb") && (failure === "outage" || failure === "recover" && endpoint === primary)) {
+            requests.push({ endpoint, requested, result: "stalled" });
+            console.log("SIGNED_APT_STALL", endpoint, requested);
+            return; // Accept the request but withhold headers until APT disconnects.
+        }
         const result = unavailable ? "interrupted" : data ? "served" : "absent";
         requests.push({ endpoint, requested, result });
         console.log("SIGNED_APT_REQUEST " + endpoint + " " + requested + " " + result);
@@ -115,6 +126,26 @@ function listen(endpoint) {
             return;
         }
         response.writeHead(200, { "Content-Length": data.length });
+        if (failure === "progress" && endpoint === primary && requested.endsWith(".deb")) {
+            // Send real signed-index payload bytes throughout an 18-second transfer.
+            const started = performance.now();
+            let sent = 0;
+            const send = () => {
+                const end = Math.min(sent + Math.ceil(data.length / 19), data.length);
+                response.write(data.subarray(sent, end));
+                sent = end;
+                const elapsed = performance.now() - started;
+                console.log("SIGNED_APT_PROGRESS", sent, data.length, Math.round(elapsed));
+                if (sent === data.length) {
+                    requests.push({ endpoint, requested, result: "complete", elapsed, sent });
+                    response.end();
+                }
+            };
+            const timer = setInterval(send, 1000);
+            response.once("close", () => clearInterval(timer));
+            send();
+            return;
+        }
         response.end(data);
     });
     return new Promise((resolve, reject) => {
@@ -208,10 +239,10 @@ function assertNoInstallation(result) {
     assert.equal(fs.existsSync(receipt), false);
 }
 
-function assertSuccessfulInstall(result, endpoint) {
+function assertSuccessfulInstall(result, endpoint, attempts = 1) {
     assert.equal(result.signal, null);
     assert.equal(result.code, 0);
-    assert.equal((result.text.match(/APT package installation attempt:/g) ?? []).length, 1);
+    assert.equal((result.text.match(/APT package installation attempt:/g) ?? []).length, attempts);
     requireRequest(endpoint, "/pool/probe.deb", "served");
     assert.equal(fs.readFileSync(receipt, "utf8"), "authenticated fixture payload\n");
     const status = execFileSync("dpkg-query", ["-W", "-f=${db:Status-Status}", dependency], { encoding: "utf8" });
@@ -304,6 +335,60 @@ async function exercise() {
     console.log("SIGNED_APT_FALLBACK_INSTALL_VERIFIED");
 }
 
+async function packageCase(mode) {
+    configure();
+    failure = mode === "baseline" ? "recover" : mode;
+    const result = await run(mode, installer, [dependency], { APT_ACQUISITION_BUDGET_SECONDS: "25" });
+    assert.equal(result.signal, null);
+    const firstPackage = requests.findIndex(row => row.requested.endsWith(".deb"));
+    assert.ok(firstPackage > 0);
+    for (const [endpoint, component] of [[primary, "main"], [security, "universe"]]) {
+        assert.ok(
+            requests.slice(0, firstPackage).some(row =>
+                row.endpoint === endpoint && row.result === "served"
+                && row.requested.endsWith("/" + component + "/binary-" + architecture + "/Packages")
+            ),
+        );
+    }
+    if (mode === "progress") {
+        assertSuccessfulInstall(result, primary);
+        const complete = requests.find(row => row.result === "complete");
+        assert.ok(complete && complete.elapsed > 15000 && result.elapsed < 25000);
+        assert.equal(complete.sent, responses.get("/ubuntu/pool/probe.deb").length);
+        assert.equal(requests.some(row => row.endpoint === fallback), false);
+        assert.ok(result.text.includes("APT fetch succeeded: primary host " + primary));
+        assert.doesNotMatch(result.text, /APT archive host rewrite:|APT fetch attempt: fallback host/);
+        return;
+    }
+    requireRequest(primary, "/pool/probe.deb", failure === "control" ? "served" : "stalled");
+    if (mode === "recover" || mode === "outage") {
+        requireRequest(fallback, "/pool/probe.deb", mode === "recover" ? "served" : "stalled");
+        assert.ok(
+            result.text.includes(
+                "APT package installation failure: primary host " + primary + "; stage=download exit=124",
+            ),
+        );
+    } else {
+        assert.equal(requests.some(row => row.endpoint === fallback), false);
+    }
+    if (mode === "control" || mode === "recover") {
+        assert.ok(result.elapsed < 25000);
+        assertSuccessfulInstall(result, mode === "control" ? primary : fallback, mode === "control" ? 1 : 2);
+        return;
+    }
+    assert.equal(result.code, 1);
+    assert.ok(result.elapsed >= 25000 && result.elapsed < 31000);
+    assert.equal(fs.existsSync(receipt), false);
+    assert.doesNotMatch(
+        execFileSync("dpkg-query", ["-W", "-f=${Package}\n"], { encoding: "utf8" }),
+        new RegExp("^" + dependency + "$", "m"),
+    );
+    assert.match(result.text, /exceeded its 25-second aggregate budget/);
+    if (mode === "outage") assert.ok(result.text.includes("stage=install source=fallback host " + fallback));
+    console.log("SIGNED_APT_DEADLINE_VERIFIED", mode);
+    process.exitCode = result.code;
+}
+
 async function main() {
     assert.equal(process.getuid(), 0);
     assert.match(fs.readFileSync("/etc/os-release", "utf8"), /VERSION_CODENAME=jammy/);
@@ -322,6 +407,10 @@ async function main() {
             return;
         }
         for (const endpoint of [primary, fallback, security]) servers.push(await listen(endpoint));
+        if (["baseline", "control", "progress", "recover", "outage"].includes(process.argv[2])) {
+            await packageCase(process.argv[2]);
+            return;
+        }
         await exercise();
         console.log("SIGNED_APT_REFRESH_REGRESSION_PASSED");
     } finally {
