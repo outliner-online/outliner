@@ -73,11 +73,14 @@ let blinkPaused = $derived(store.animationPaused || aliasPickerStore.isVisible);
 // Capture both element and window focus transitions. Read the current DOM state
 // on invalidation, including when an already-focused proxy is registered.
 const observeFocus = createSubscriber(update => {
-    window.addEventListener('focus', update, true);
-    window.addEventListener('blur', update, true);
+    // Removing a focused picker can synchronously fire blur during a Svelte
+    // template update. Invalidate after that update and read live DOM state.
+    const invalidate = () => queueMicrotask(update);
+    window.addEventListener('focus', invalidate, true);
+    window.addEventListener('blur', invalidate, true);
     return () => {
-        window.removeEventListener('focus', update, true);
-        window.removeEventListener('blur', update, true);
+        window.removeEventListener('focus', invalidate, true);
+        window.removeEventListener('blur', invalidate, true);
     };
 });
 const ownsInputFocus = $derived.by(() => {

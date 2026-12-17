@@ -4,6 +4,9 @@ import { CursorValidator } from "../utils/cursorValidation";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
 
+// Full headless Chromium has tab activation semantics. The standalone headless
+// shell can keep both documents focused even after bringToFront().
+test.use({ channel: "chromium" });
 registerCoverageHooks();
 
 async function positions(page: Page) {
@@ -98,12 +101,12 @@ test("a background document loses carets even with the proxy still active", asyn
     const before = await positions(page);
     const other = await context.newPage();
     await other.bringToFront();
-    await expect.poll(focused).toBe(false);
+    await expect.poll(focused, { timeout: 5000 }).toBe(false);
     expect(await page.evaluate(() => document.activeElement?.matches(".global-textarea"))).toBe(true);
     await expect(page.locator(".editor-overlay .cursor")).toHaveCount(0);
     expect(await positions(page)).toEqual(before);
     await page.bringToFront();
-    await expect.poll(focused).toBe(true);
+    await expect.poll(focused, { timeout: 5000 }).toBe(true);
     await expect(page.locator(".editor-overlay .cursor")).toHaveCount(1);
     expect(await positions(page)).toEqual(before);
     await other.close();

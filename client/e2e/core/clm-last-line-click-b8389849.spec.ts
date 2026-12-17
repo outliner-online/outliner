@@ -40,111 +40,27 @@ test.describe("CLM-b8389849: Click outside text on the last line", () => {
         const activeItem = page.locator(`.outliner-item[data-item-id="${itemId}"]`);
         await expect(activeItem.locator(".item-text")).toContainText(longText);
 
-        // Get visual center y-coordinate of each line using Range API
-        const visualLineYs = await activeItem.locator(".item-text").evaluate(el => {
-            const rects = [] as { top: number; bottom: number; y: number; }[];
-            const node = el.firstChild;
-            if (!node) return [];
+        // .item-text fills the available width. Measure the glyphs instead of
+        // clicking past the flex box, which can hit a different control.
+        const point = await activeItem.locator(".item-text").evaluate(el => {
             const range = document.createRange();
-            const text = (node.textContent ?? "") as string;
-            const len = text.length;
-            let lastBottom = -1;
-            for (let i = 0; i <= len; i++) {
-                range.setStart(node, i);
-                range.setEnd(node, i);
-                const rect = range.getBoundingClientRect();
-                if (rect.height > 0 && rect.bottom !== lastBottom) {
-                    rects.push({ top: rect.top, bottom: rect.bottom, y: rect.top + rect.height / 2 });
-                    lastBottom = rect.bottom;
-                }
-            }
-            return rects.map(r => r.y);
+            range.selectNodeContents(el);
+            const lines = Array.from(range.getClientRects()).filter(rect => rect.width > 0);
+            const last = lines.at(-1);
+            if (!last) throw new Error("No rendered text on the last line");
+            const right = el.getBoundingClientRect().right;
+            if (right <= last.right) throw new Error("No space after the last glyph");
+            return { x: (last.right + right) / 2, y: last.top + last.height / 2 };
         });
+        await page.mouse.click(point.x, point.y);
+        await expect(page.locator(".global-textarea")).toBeFocused();
+        const caret = page.locator(".editor-overlay .cursor");
+        await expect(caret).toBeVisible();
+        await expect(caret).toHaveAttribute("data-offset", String(longText.length));
 
-        // Get y-coordinate of the last line
-        const lastLineY = visualLineYs[visualLineYs.length - 1];
-
-        // Ensure we get the same item using ID
-        const targetItem = page.locator(`.outliner-item[data-item-id="${itemId}"]`);
-
-        // Get text element position
-        const textRect = await targetItem.locator(".item-text").evaluate(el => el.getBoundingClientRect());
-
-        // Click position to the right of the text end
-        const x = textRect.right + 10; // Position to the right of the text end
-
-        console.log(`Last line test: clicking at (${x}, ${lastLineY})`);
-        console.log(`Text rect: right=${textRect.right}, width=${textRect.width}`);
-
-        // Ensure edit mode is started
-        await page.keyboard.press("Escape");
-        await page.waitForTimeout(100);
-
-        // Click item to enter edit mode
-        await targetItem.locator(".item-content").click();
-        await page.waitForTimeout(100);
-
-        // Confirm cursor is visible
-        await TestHelpers.waitForCursorVisible(page, 5000);
-
-        // Move cursor to end with End key (reliable method)
-        await page.keyboard.press("End");
-        await page.waitForTimeout(100);
-
-        // Wait for cursor to be visible
-        const lastLineCursorVisible = await TestHelpers.waitForCursorVisible(page, 5000);
-        console.log(`Cursor visible after End key: ${lastLineCursorVisible}`);
-
-        // Click outside the last line of text
-        console.log(`Clicking at (${x}, ${lastLineY}) on last line`);
-        await page.mouse.click(x, lastLineY);
-        await page.waitForTimeout(200); // Wait a bit to confirm cursor appearance
-
-        if (!lastLineCursorVisible) {
-            // If cursor still doesn't appear, click inside text area
-            console.log("Fallback: clicking inside text area");
-            const fallbackX = textRect.left + textRect.width - 10; // Near the right end inside text
-            await page.mouse.click(fallbackX, lastLineY);
-            await page.waitForTimeout(200);
-            await TestHelpers.waitForCursorVisible(page, 5000);
-        }
-
-        // Wait for cursor to be visible
-        const finalCursorVisible = await TestHelpers.waitForCursorVisible(page, 30000);
-        console.log("Cursor visible after last line click:", finalCursorVisible);
-        expect(finalCursorVisible).toBe(true);
-
-        // Wait for cursor element to be visible (may not be active)
-        const cursorLocator = page.locator(".editor-overlay .cursor").first();
-        await expect(cursorLocator).toBeVisible({ timeout: 30000 });
-
-        // Use the first cursor if multiple exist
-        const cursorBox = await cursorLocator.boundingBox();
-
-        expect(cursorBox).not.toBeNull();
-
-        // Finally press End key to move cursor to end
-        await page.keyboard.press("End");
-        await page.waitForTimeout(100);
-
-        // Confirm cursor position is at the end of text
-        // Get application cursor position using CursorValidator
-        const finalCursorData = await CursorValidator.getCursorData(page);
-
-        // Get text content of active item (reuse existing activeItem)
-        const actualTextContent = await activeItem.locator(".item-text").textContent();
-
-        console.log(`Expected text length: ${longText.length}`);
-        console.log(`Actual text length: ${actualTextContent?.length || 0}`);
-        console.log(`Cursor position: ${finalCursorData.cursors[0]?.offset || -1}`);
-        console.log(`Actual text content: "${actualTextContent}"`);
-        console.log(`Expected text content: "${longText}"`);
-
-        // Confirm cursor exists
-        expect(finalCursorData.cursorCount).toBe(1);
-        expect(finalCursorData.cursors[0]).toBeDefined();
-
-        // Confirm cursor position matches actual text length
-        expect(finalCursorData.cursors[0].offset).toBe(actualTextContent?.length || 0);
+        const data = await CursorValidator.getCursorData(page);
+        expect(data.cursorCount).toBe(1);
+        expect(data.activeItemId).toBe(itemId);
+        expect(data.cursors[0].offset).toBe(longText.length);
     });
 });
