@@ -5,8 +5,12 @@ const crypto = require("node:crypto");
 const root = "/fixture";
 const prepared = "/prepared";
 const receipt = path.join(prepared, "manifest.json");
-const contractFiles = ["client/package-lock.json", "scripts/common-functions.sh",
-    "scripts/ci/mirror-browser-packages.cjs"];
+const contractFiles = [
+    "client/package-lock.json",
+    "scripts/common-functions.sh",
+    "scripts/ci/ubuntu_mirror_download.py",
+    "scripts/ci/mirror-browser-packages.cjs",
+];
 const digest = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const walk = directory =>
     fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -36,7 +40,14 @@ function record() {
     fs.writeFileSync(receipt, JSON.stringify(record) + "\n");
     console.log("PREPARED_INPUTS_RECORDED playwright=" + record.playwright + " files=" + files.length);
 }
-function verify() {
+function verify(checkoutLock) {
+    if (checkoutLock && digest(checkoutLock) !== digest(path.join(root, "client/package-lock.json"))) {
+        throw new Error("fixture lockfile mismatch");
+    }
+    const os = fs.readFileSync("/etc/os-release", "utf8");
+    if (!/^ID=ubuntu$/m.test(os) || !/^VERSION_CODENAME=resolute$/m.test(os)) {
+        throw new Error("fixture OS mismatch");
+    }
     const record = JSON.parse(fs.readFileSync(receipt, "utf8"));
     if (record.version !== 1 || record.playwright !== locked()) throw new Error("prepared identity mismatch");
     for (const file of contractFiles) {
@@ -87,7 +98,7 @@ async function probe(name) {
 async function main() {
     const [mode, browser] = process.argv.slice(2);
     if (mode === "record") record();
-    else if (mode === "verify") verify();
+    else if (mode === "verify") verify(browser);
     else if (mode === "probe") await probe(browser);
     else if (mode === "break") {
         const executable = require(path.join(root, "client/node_modules/playwright"))[browser].executablePath();

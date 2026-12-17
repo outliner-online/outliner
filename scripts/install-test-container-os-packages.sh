@@ -98,8 +98,51 @@ if (!changed) process.exit(1);
 NODE
 }
 
+# Reset the stall timer on growing partial files or completed archives.
+# APT can finish a small file before we observe its first partial write.
+# Both processes stay in the outer timeout's process group.
+download_primary() {
+    node - "$@" <<'NODE'
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const archives = "/var/cache/apt/archives";
+const partial = archives + "/partial";
+fs.mkdirSync(partial, { recursive: true });
+const sizes = new Map();
+const writes = fs.watch(partial, (_, name) => {
+    if (!name?.endsWith(".deb")) return;
+    const size = fs.statSync(partial + "/" + name, { throwIfNoEntry: false })?.size ?? 0;
+    if (size > (sizes.get(name) ?? 0)) deadline.refresh();
+    sizes.set(name, size);
+});
+const completed = fs.watch(archives, (event, name) => {
+    if (event === "rename" && name?.endsWith(".deb") && fs.existsSync(archives + "/" + name)) {
+        deadline.refresh();
+    }
+});
+const apt = spawn("apt-get", process.argv.slice(2), { stdio: "inherit" });
+let stalled = false;
+const deadline = setTimeout(() => {
+    stalled = apt.kill("SIGTERM");
+}, 15000);
+apt.on("exit", code => {
+    clearTimeout(deadline);
+    writes.close();
+    completed.close();
+    process.exitCode = stalled ? 124 : (code ?? 1);
+});
+NODE
+}
+
+stage=refresh
+selection=primary
+trap 'echo "APT acquisition interrupted: stage=$stage source=$selection" >&2; exit 1' TERM
+
 install_from_current_source() {
-    local label=$1
+    local label=$1 install_status=0
+    local install_options=()
+    selection=$label
+    stage=refresh
     shift
     echo "APT fetch attempt: ${label}" >&2
     rm -rf /var/lib/apt/lists/*
@@ -110,9 +153,23 @@ install_from_current_source() {
         return 1
     fi
     echo "APT fetch succeeded: ${label}" >&2
+    stage=install
     echo "APT package installation attempt: ${label}" >&2
-    if ! apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"; then
-        echo "APT package installation failure: ${label}" >&2
+    # Watch only the download pass. Never interrupt dpkg to switch mirrors.
+    if [[ $label == "primary host "* ]]; then
+        stage=download
+        download_primary "${apt_options[@]}" install -y --no-install-recommends \
+            --download-only "$@" || install_status=$?
+        if (( install_status != 0 )); then
+            echo "APT package installation failure: ${label}; stage=download exit=${install_status}" >&2
+            return 1
+        fi
+        install_options+=(--no-download)
+        stage=install
+    fi
+    apt-get "${apt_options[@]}" "${install_options[@]}" install -y --no-install-recommends "$@" || install_status=$?
+    if (( install_status != 0 )); then
+        echo "APT package installation failure: ${label}; stage=install native-exit=${install_status}" >&2
         return 1
     fi
 }
@@ -131,6 +188,7 @@ fi
 
 # Fail closed even if apt is accidentally wrapped or changed to suppress an
 # install error: every requested dependency must be registered as installed.
+stage=verify
 missing=0
 for package in "$@"; do
     if ! dpkg-query -W -f='${db:Status-Status}\n' "$package" 2>/dev/null | grep -qx 'installed'; then

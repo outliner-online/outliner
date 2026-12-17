@@ -26,6 +26,14 @@ Both lists accept `limit` (1–500, default 100) and an optional `cursor`. Compa
 
 `search_items` returns an object with `items`, `returnedCount`, `totalCount` and `hasMore`. When matches exceed the cap, narrow the query or walk the outline.
 
+## Move a subtree
+
+Call `move_item({projectId, itemId, expectedParentId, destination, operationId, dryRun?})` with both scopes and current membership. The whole subtree retains its IDs and concurrent content edits across pages in one project. Pages themselves stay at the root.
+
+Use public IDs. For example, `destination: {parentId, position: {kind: "after", itemId: anchorId}}` requires the anchor to remain a direct child of that parent. Use `before` the same way, or omit the anchor for `first` and `last`. Only current parentage must match `expectedParentId`. A named destination follows its current page. Layouts accept only visual leaves.
+
+Preview with `dryRun: true` to inspect `from`, `to`, neighbors, column span and checkbox rollup. Preview reserves nothing. Exact placement is a no-op. Use a nonblank operation ID up to 200 characters and keep arguments within 32 KiB of UTF-8 JSON. Identical pending calls join. Confirmed, no-op and uncertain results replay for five minutes after settlement in the same process. If `applied` is null, reconcile with outline reads before trying a new ID. Native YTree conflict resolution may supersede placement when concurrent or offline moves meet.
+
 ## Edit ordinary page text
 
 Use `edit_item_text` for a body Text item. With both scopes and current project access, read its public ID from `list_children`, then read, edit and check the result. For a line reading “Meet Ada on Monday”, for example,
