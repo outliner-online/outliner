@@ -1,0 +1,13 @@
+id: FTR-6171acde
+title: Move an outline subtree through MCP
+title-ja: MCP でアウトラインの項目と子孫を移動
+status: implemented
+description: >-
+  move_item retains the whole subtree within one project. Supply the current
+  parent ID and choose first, last, or before or after a current direct child
+  of the destination by public ID. Exact placement is a no-op. Identical
+  retries replay for five minutes after settlement in the same process.
+  Native YTree conflict resolution can supersede concurrent offline moves.
+tests:
+  - server/tests/mcp-move-item.test.ts
+  - client/e2e/onprem/mcp-move-item-6171acde.spec.ts

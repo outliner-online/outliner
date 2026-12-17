@@ -125,10 +125,46 @@ beforeAll(() => {
         if (!suppliedFailureContext) rmSync(failingContext, { recursive: true, force: true });
     }
 
+    let scenarioImage = image;
     if (process.env.DIRECT_RUNNER_OS_PREBUILT_IMAGE) {
-        const inspect = spawnSync("docker", ["image", "inspect", image], { encoding: "utf8", timeout: 10000 });
-        expect(inspect.error, output(inspect)).toBeUndefined();
-        expect(inspect.status, output(inspect)).toBe(0);
+        const inspect = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], {
+            encoding: "utf8",
+            timeout: Math.min(10000, remainingProvisioning()),
+        });
+        remainingProvisioning();
+        scenarioImage = inspect.stdout?.trim() ?? "";
+        if (inspect.status !== 0 || !/^sha256:[a-f0-9]{64}$/.test(scenarioImage)) {
+            throw new Error("Fixture cache missing");
+        }
+        // Pin every create to the same immutable image checked against this checkout.
+        const check = containerName("verify");
+        try {
+            const verified = spawnSync("docker", [
+                "run",
+                "--rm",
+                "--name",
+                check,
+                "--network",
+                "none",
+                "-v",
+                `${join(root, "scripts")}:/fixture/scripts:ro`,
+                "-v",
+                `${join(root, "client/package-lock.json")}:/checkout-lock.json:ro`,
+                "--entrypoint",
+                "node",
+                scenarioImage,
+                "/fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs",
+                "verify",
+                "/checkout-lock.json",
+            ], { encoding: "utf8", timeout: remainingProvisioning() });
+            remainingProvisioning();
+            if (verified.status !== 0 || !verified.stdout.includes("PREPARED_INPUTS_VERIFIED")) {
+                throw new Error("Fixture cache incompatible or corrupt");
+            }
+            console.log("Fixture cache compatible", scenarioImage);
+        } finally {
+            spawnSync("docker", ["rm", "-f", check], { timeout: 10000 });
+        }
     } else {
         buildContext = mkdtempSync(join(tmpdir(), "direct-runner-os-"));
         mkdirSync(join(buildContext, "client"));
@@ -170,7 +206,7 @@ beforeAll(() => {
             name,
             "-v",
             `${join(root, "scripts")}:/source/scripts:ro`,
-            image,
+            scenarioImage,
             "bash",
             "/source/scripts/tests/fixtures/direct-runner-os/run-case.sh",
             scenario,
@@ -178,6 +214,7 @@ beforeAll(() => {
         expect(created.error, output(created)).toBeUndefined();
         expect(created.status, output(created)).toBe(0);
     }
+    remainingProvisioning();
 }, 920000);
 
 afterAll(() => {

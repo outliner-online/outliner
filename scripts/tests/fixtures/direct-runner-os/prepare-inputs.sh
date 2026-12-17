@@ -25,7 +25,7 @@ PY
 [ "${#packages[@]}" -gt 0 ]
 printf '%s\n' "${packages[@]}" > /prepared/packages.txt
 cp -a /var/lib/apt/lists /prepared/lists
-DEBIAN_FRONTEND=noninteractive apt-get -y --download-only --reinstall --no-install-recommends install "${packages[@]}"
+bash /fetch-debs.sh --reinstall "${packages[@]}"
 cp /var/cache/apt/archives/*.deb /prepared/debs/
 DEBIAN_FRONTEND=noninteractive apt-get -y --no-download --no-install-recommends install "${packages[@]}"
 node /runtime/node_modules/playwright/cli.js install chromium firefox
