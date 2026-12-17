@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class StartupWorkflowTest(unittest.TestCase):
     def run_case(self, mode, project='core-8', expired=False, artifact_check=None,
-                 outer_delay=0, replay=None):
+                 outer_delay=0, replay=None, reject_evidence=False):
         with tempfile.TemporaryDirectory(prefix='all-shard-startup-') as directory:
             root = Path(directory)
             (root / 'job_logs').mkdir()
@@ -104,7 +104,8 @@ pathlib.Path.read_text = delayed_completion_read
             self.assertIn('bash scripts/ci/run-e2e-startup.sh', command)
             tests = workflow.split('      - name: Run E2E tests (${{ matrix.project }})')[1]
             self.assertLess(tests.index('verify-startup-evidence.py --require-success'), tests.index('cd client'))
-            entry = 'touch launched'
+            output = root / 'tests-output'
+            output.touch()
             if replay is not None:
                 # Replay at the supervisor output boundary, before the real entry
                 # gate. Keep the live nonce, completion marker and service PIDs.
@@ -120,9 +121,24 @@ for path in (status, Path('job_logs/setup-services-{project}.log')):
     path.write_text(json.dumps(record))
 REPLAY
 '''
-            command += f'\npython3 scripts/ci/verify-startup-evidence.py --require-success\n{entry}\n'
+                # Execute the hosted tests step, substituting only the browser
+                # runner at the core-8 npm dispatch boundary.
+                (root / 'client').mkdir()
+                hosted = textwrap.dedent(tests.split('        run: |\n')[1].split('        env:')[0])
+                command += f'''
+fixture_root=$PWD
+npm() {{
+    [[ "$*" == "run github:test:e2e -- --project=$E2E_PROJECT" ]] || return 1
+    cd "$fixture_root"
+    {entry}
+}}
+'''
+                command += hosted.replace('${{ matrix.project }}', project)
+            else:
+                command += '\npython3 scripts/ci/verify-startup-evidence.py --require-success\ntouch launched\n'
             sentinel = 'SYNTHETIC_SECRET_' + uuid.uuid4().hex
             env = {**os.environ, 'E2E_PROJECT': project, 'E2E_EXECUTION_ID': 'fixture-1',
+                   'GITHUB_OUTPUT': str(output), 'E2E_BROWSER': 'chromium',
                    'CONTROL_MODE': mode, 'SECRET_SENTINEL': sentinel,
                    'WRITE_SERVICE_FILES': '1' if artifact_check else ''}
             if mode in ('late_completion', 'post_validation_delay', 'batched_recover'):
@@ -141,7 +157,18 @@ REPLAY
                 record = json.loads((root / f'job_logs/{project}-startup-status.json').read_text())
                 if replay is not None:
                     self.assertEqual(record['elapsed_seconds'], updates['elapsed_seconds'])
-                self.assertEqual(result.returncode, expected,
+                    evidence = root / f'job_logs/{project}-startup-evidence.json'
+                    self.assertEqual(json.loads(evidence.read_text())['status'],
+                                     'missing_or_invalid' if reject_evidence else 'available')
+                    self.assertEqual(output.read_text().splitlines(),
+                                     [] if reject_evidence else ['startup_verified=true'])
+                    if reject_evidence:
+                        self.assertIs(record['startup_completed'], False)
+                        self.assertEqual(json.loads((root / f'job_logs/setup-services-{project}.log').read_text()),
+                                         record)
+                        self.assertEqual(json.loads(marker.read_text()), dict(
+                            status='completed', shard=project, execution_id='fixture-1', nonce=record['nonce']))
+                self.assertEqual(result.returncode, 1 if reject_evidence else expected,
                                  result.stdout + result.stderr + json.dumps(record, indent=2))
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
                 self.assertIsNone(unrelated.poll(), 'cleanup touched an unrelated process')
@@ -157,7 +184,7 @@ REPLAY
                 self.assertEqual(record['execution_id'], 'fixture-1')
                 self.assertGreaterEqual(elapsed + .1, record['elapsed_seconds'])
                 launched = root / 'launched'
-                self.assertEqual(launched.exists(), expected == 0, 'unexpected test entry state')
+                self.assertEqual(launched.exists(), expected == 0 and not reject_evidence, 'unexpected test entry state')
                 self.assertEqual((root / 'ready').exists(), not expired and mode not in ('pre', 'failure'))
                 self.assertEqual(marker.exists(), expected == 0)
                 # The subprocess timeout is the outer harness fail-safe. Compare its
@@ -199,8 +226,9 @@ REPLAY
                     self.assertLess(record['elapsed_seconds'], record['budget_seconds'],
                                     'retry missed original deadline')
                     evidence = root / f'job_logs/{project}-startup-evidence.json'
-                    self.assertGreaterEqual(launched.stat().st_mtime_ns, evidence.stat().st_mtime_ns,
-                                            'test entry preceded verification')
+                    if not reject_evidence:
+                        self.assertGreaterEqual(launched.stat().st_mtime_ns, evidence.stat().st_mtime_ns,
+                                                'test entry preceded verification')
                 if mode == 'late':
                     first, second = intervals
                     self.assertLess(first['ended_seconds'], 1.2)
@@ -230,7 +258,7 @@ REPLAY
                 # Run the shipped always() evidence check even after failure.
                 check = subprocess.run([sys.executable, 'scripts/ci/verify-startup-evidence.py'],
                                        cwd=root, env=env, capture_output=True, text=True)
-                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                self.assertEqual(check.returncode, 1 if reject_evidence else 0, check.stdout + check.stderr)
                 for path in (root / 'job_logs').iterdir():
                     self.assertNotIn(sentinel, path.read_text())
                     if path.name != 'execution-context.json':
@@ -274,6 +302,9 @@ REPLAY
         # Outer scheduling alone can take the harness past the two-second budget.
         self.run_case('recover', outer_delay=2, replay=(valid, 'touch launched'))
 
+        self.run_case('recover', replay=(dict(valid, startup_completed=False), 'touch launched'),
+                      reject_evidence=True)
+
         single = dict(second, attempt=1)
         for changes, entry, reason in (
             (dict(attempt=1, attempt_intervals=[single]), 'touch launched', 'unexpected startup attempts'),
@@ -281,7 +312,6 @@ REPLAY
             (dict(budget_seconds=4), 'touch launched', 'changed startup budget'),
             (dict(elapsed_seconds=2.1, attempt_intervals=[first, dict(second, ended_seconds=2.05)]),
              'touch launched', 'retry missed original deadline'),
-            (dict(startup_completed=False), 'touch launched', 'missing_or_invalid'),
             ({}, 'true', 'unexpected test entry state'),
             ({}, 'touch -d @1 launched', 'test entry preceded verification'),
         ):
