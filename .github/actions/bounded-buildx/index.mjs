@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 const deadlineText = process.env.DIRECT_RUNNER_OS_PROVISIONING_DEADLINE_NS;
 if (!/^\d+$/.test(deadlineText ?? "")) {
@@ -20,6 +21,8 @@ if (input("cache-from")) args.push("--cache-from", input("cache-from"));
 if (input("cache-to")) args.push("--cache-to", input("cache-to"));
 if (input("network")) args.push("--network", input("network"));
 if (input("no-cache") === "true") args.push("--no-cache");
+if (process.env.FIXTURE_APT_PROXY) args.push("--secret", "id=apt-proxy,env=FIXTURE_APT_PROXY");
+if (process.env.NODE_EXTRA_CA_CERTS) args.push("--secret", "id=environment-ca,src=" + process.env.NODE_EXTRA_CA_CERTS);
 args.push(input("context"));
 
 const evidencePath = input("evidence-file");
@@ -30,7 +33,18 @@ if (remainingNs <= 0n) {
     throw new Error("Fixture provisioning deadline exceeded before the owned build started");
 }
 
-const child = spawn("docker", args, { detached: true, stdio: "inherit" });
+// BuildKit can echo authenticated URLs and command lines. Emit only known events.
+console.log("fixture acquisition started");
+const child = spawn("docker", args, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+let verified = 0;
+for (const input of [child.stdout, child.stderr]) {
+    createInterface({ input }).on("line", line => {
+        if (/^#\d+ [\d.]+ fixture-archive-verified$/.test(line) && ++verified % 25 === 0) {
+            console.log("fixture acquisition verified archives=" + verified);
+        }
+        if (/^#\d+ CACHED$/.test(line)) console.log("fixture layer cache hit");
+    });
+}
 let expired = false;
 let nativeError;
 child.once("error", (error) => nativeError = error);
@@ -46,7 +60,7 @@ const deadlineTimer = setTimeout(() => {
 const result = await Promise.race([closed, deadlineReached]);
 clearTimeout(deadlineTimer);
 
-if (expired || result === undefined) {
+if (expired || result === undefined || process.hrtime.bigint() >= deadline) {
     expired = true;
     signalGroup("SIGTERM");
     await Promise.race([closed, delay(graceMs)]);
