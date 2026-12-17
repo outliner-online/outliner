@@ -224,7 +224,7 @@ export function createMcpRouter(
             projectId: typeof typedArgs.projectId === "string" ? typedArgs.projectId : undefined,
             // create_table's entity is the Table it created, known only from
             // its result; an unsupported input field must never name one.
-            entity: name === "edit_item_text"
+            entity: (name === "edit_item_text" || name === "move_item")
                 ? (typeof typedArgs.itemId === "string" ? `item:${typedArgs.itemId}` : undefined)
                 : ["create_item", "create_page", "create_table", "create_kanban"].includes(name)
                 ? undefined
@@ -387,6 +387,14 @@ export function createMcpRouter(
                             ...(effect ?? {}),
                         });
                     }
+                    if (name === "move_item" && effect) {
+                        return errorResponse("Move response unavailable", "internal_failure", {
+                            requestId,
+                            applied: effect.applied,
+                            replayed: effect.replayed,
+                            itemId: typedArgs.itemId,
+                        });
+                    }
                     if (name === "create_page" && effect?.applied) {
                         return errorResponse("Page created but response unavailable", "internal_failure", {
                             requestId,
@@ -478,6 +486,32 @@ export function createMcpRouter(
                 annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
                 authorizeDisclosure: args => pages.authorize(uid, args.projectId),
             });
+            const destination = z.strictObject({
+                parentId: outlineId,
+                position: z.discriminatedUnion("kind", [
+                    z.strictObject({ kind: z.literal("first") }),
+                    z.strictObject({ kind: z.literal("last") }),
+                    z.strictObject({ kind: z.literal("before"), itemId: outlineId }),
+                    z.strictObject({ kind: z.literal("after"), itemId: outlineId }),
+                ]),
+            });
+            tool("move_item",
+                "Move a whole subtree within this project by public ID (32 KiB JSON limit). "
+                    + "expectedParentId checks current parentage only. Choose first/last or before/after a current direct child of destination.parentId. "
+                    + "Exact placement is a no-op. Dry runs reserve nothing. Identical operation IDs replay for five minutes after settlement in this process. "
+                    + "Native YTree conflict resolution can supersede placement after concurrent or offline moves.", {
+                projectId: outlineId,
+                itemId: outlineId,
+                expectedParentId: outlineId,
+                destination,
+                operationId: z.string().max(200).regex(/\S/),
+                dryRun: z.boolean().optional(),
+            }, args => pages.create(uid, args), {
+                strict: true,
+                mutating: true,
+                annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+                authorizeDisclosure: args => pages.authorize(uid, args.projectId),
+            });
             tool("create_item",
                 "Insert one exact Text line (empty allowed, no CR/LF or malformed UTF-16, 32 KiB JSON limit). "
                     + "Use public node IDs from list_pages/list_children. Follow the Text parent within the project. "
@@ -486,15 +520,7 @@ export function createMcpRouter(
                     + "Dry runs reserve nothing. Identical retries replay for five minutes after settlement in this process only, never across restart.",
                 {
                     projectId: outlineId,
-                    destination: z.strictObject({
-                        parentId: outlineId,
-                        position: z.discriminatedUnion("kind", [
-                            z.strictObject({ kind: z.literal("first") }),
-                            z.strictObject({ kind: z.literal("last") }),
-                            z.strictObject({ kind: z.literal("before"), itemId: outlineId }),
-                            z.strictObject({ kind: z.literal("after"), itemId: outlineId }),
-                        ]),
-                    }),
+                    destination,
                     text: z.string(),
                     operationId: z.string().max(200).regex(/\S/),
                     dryRun: z.boolean().optional(),
@@ -1233,7 +1259,10 @@ export function createMcpRouter(
                         insufficientScopeMeta(message, "outliner.write"),
                     );
                 }
-                if (name === "edit_item_text" && Buffer.byteLength(JSON.stringify(typedArgs)) > 32768) {
+                if (
+                    (name === "edit_item_text" || name === "move_item")
+                    && Buffer.byteLength(JSON.stringify(typedArgs)) > 32768
+                ) {
                     recordMcpAudit({
                         ...buildAuditBase(name, typedArgs),
                         outcome: "size_limit",
@@ -1248,7 +1277,8 @@ export function createMcpRouter(
                         return errorResponse(`Invalid ${name} arguments`, "invalid_argument", { requestId });
                     }
                     if (
-                        name === "edit_item_text" || name === "create_item" || name === "create_page"
+                        name === "edit_item_text" || name === "move_item" || name === "create_item"
+                        || name === "create_page"
                         || name === "create_grid"
                         || name === "create_table"
                         || name === "update_grid_presentation"

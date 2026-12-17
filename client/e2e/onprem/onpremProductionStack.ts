@@ -312,6 +312,9 @@ export class OnPremProductionStack {
     async start() {
         this.stopping = false;
         await this.startBackend();
+        await this.startGateway();
+    }
+    async startGateway() {
         this.gateway = http.createServer((request, response) => this.handle(request, response));
         // A reset can precede HTTP parsing. It nevertheless belongs to this gateway.
         this.gateway.on("connection", socket => socket.on("error", () => socket.destroy()));
