@@ -5,6 +5,7 @@ description: The local active item cursor blinks continuously (1.06s period) via
 category: cursor-movement
 status: implemented
 tests:
+- client/e2e/core/clm-caret-focus-0a6182bf.spec.ts
 - client/e2e/core/clm-cursor-blink-61a641e7.spec.ts
 - client/e2e/core/clm-item-cursor-blinking-9d5e2af6.spec.ts
 - client/src/components/EditorOverlay.blink.test.ts
