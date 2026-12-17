@@ -92,6 +92,18 @@ let measureCtx: CanvasRenderingContext2D | null = null;
 
 let selectionSyncRafId: number | null = null;
 
+// Refocusing the proxy can emit selectionchange without a native edit.
+// Reading that single range back would replace the retained local caret set.
+let focusSelection: { start: number; end: number; direction: string } | undefined;
+
+function handleFocus() {
+    focusSelection = store.getLocalCursorInstances().length ? {
+        start: textareaRef.selectionStart,
+        end: textareaRef.selectionEnd,
+        direction: textareaRef.selectionDirection,
+    } : undefined;
+}
+
 function handleSelectionChange() {
     if (typeof document === 'undefined') return;
     if (document.activeElement !== textareaRef) return;
@@ -103,13 +115,17 @@ function handleSelectionChange() {
     if (aliasPickerStore.isVisible) return;
     if (commandPaletteStore.isVisible) return;
     if (store.suppressSelectionResync) return;
+    const initial = focusSelection;
+    if (initial && initial.start === textareaRef.selectionStart && initial.end === textareaRef.selectionEnd
+        && initial.direction === textareaRef.selectionDirection) return;
+    focusSelection = undefined;
 
     if (selectionSyncRafId !== null) {
         cancelAnimationFrame(selectionSyncRafId);
     }
     selectionSyncRafId = requestAnimationFrame(() => {
         selectionSyncRafId = null;
-        store.syncSelectionFromTextarea();
+        if (document.activeElement === textareaRef && document.hasFocus()) store.syncSelectionFromTextarea();
     });
 }
 
@@ -344,6 +360,10 @@ async function handlePaste(event: ClipboardEvent) {
 
 // Add processing for focus loss
 function handleBlur(event: FocusEvent) {
+    if (selectionSyncRafId !== null) {
+        cancelAnimationFrame(selectionSyncRafId);
+        selectionSyncRafId = null;
+    }
     if (outlineCompositionSession) clearCompositionPresentation();
     const activeItemId = store.getActiveItem();
     // Do not restore focus while alias picker is visible
@@ -461,6 +481,7 @@ function handleBlur(event: FocusEvent) {
             }
         }
     }}
+    onfocus={handleFocus}
     onblur={handleBlur}
 ></textarea>
 <div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true">{store.compositionNativeValue === undefined ? "" : `${store.compositionNativeValue}\u200b`}</div>

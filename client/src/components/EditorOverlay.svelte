@@ -2,7 +2,7 @@
 import { getLogger } from "../lib/logger";
 const logger = getLogger("EditorOverlay");
 
-import { SvelteSet } from "svelte/reactivity";
+import { createSubscriber, SvelteSet } from "svelte/reactivity";
 import { createEventDispatcher, onDestroy, onMount } from 'svelte';
 import type { CursorPosition, SelectionRange } from '../stores/EditorOverlayStore.svelte';
 import { editorOverlayStore as store } from '../stores/EditorOverlayStore.svelte';
@@ -69,6 +69,25 @@ let localActiveItemId = $state<string | null>(null);
 let blinkEpoch = $derived(store.cursorBlinkEpoch);
 // The caret must not blink while the alias picker is open (it stays solid instead of hidden)
 let blinkPaused = $derived(store.animationPaused || aliasPickerStore.isVisible);
+
+// Capture both element and window focus transitions. Read the current DOM state
+// on invalidation, including when an already-focused proxy is registered.
+const observeFocus = createSubscriber(update => {
+    window.addEventListener('focus', update, true);
+    window.addEventListener('blur', update, true);
+    return () => {
+        window.removeEventListener('focus', update, true);
+        window.removeEventListener('blur', update, true);
+    };
+});
+const ownsInputFocus = $derived.by(() => {
+    observeFocus();
+    const proxy = store.getTextareaRef();
+    return !!proxy && document.activeElement === proxy && document.hasFocus();
+});
+const renderedCursors = $derived(ownsInputFocus
+    ? cursorList
+    : cursorList.filter(cursor => (cursor.userId ?? "local") !== "local"));
 
 // References to DOM elements
 let overlayRef: HTMLDivElement;
@@ -1736,7 +1755,7 @@ function handlePaste(event: ClipboardEvent) {
     {/if}
 
     <!-- Rendering cursor. Keyed on the blink epoch so the caret remounts and the CSS blink restarts "on". -->
-    {#each cursorList as cursor (cursor.cursorId)}
+    {#each renderedCursors as cursor (cursor.cursorId)}
         {#key `${cursor.cursorId}:${blinkEpoch}`}
             {@const cursorPos = (function() {
                 try {

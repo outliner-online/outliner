@@ -12,14 +12,12 @@
 import { render, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { Doc } from "yjs";
+import { yjsService } from "../lib/yjs/service";
 import { editorOverlayStore } from "../stores/EditorOverlayStore.svelte";
+import { presenceStore } from "../stores/PresenceStore.svelte";
 import EditorOverlay from "./EditorOverlay.svelte";
-
-vi.mock("../stores/PresenceStore.svelte", () => ({
-    presenceStore: {
-        users: {},
-    },
-}));
 
 vi.mock("../stores/AliasPickerStore.svelte", () => ({
     aliasPickerStore: {
@@ -50,12 +48,80 @@ async function findCaret(container: HTMLElement): Promise<HTMLElement> {
 }
 
 describe("EditorOverlay caret blink", () => {
+    let proxy: HTMLTextAreaElement;
     beforeEach(() => {
+        proxy = document.body.appendChild(document.createElement("textarea"));
+        proxy.focus();
+        editorOverlayStore.setTextareaRef(proxy);
         editorOverlayStore.reset();
     });
 
     afterEach(() => {
+        proxy.remove();
+        editorOverlayStore.setTextareaRef(null);
+        presenceStore.reset();
         editorOverlayStore.reset();
+    });
+
+    it("tracks proxy replacement and keeps unfocused updates hidden until focus returns", async () => {
+        const { container } = render(EditorOverlay);
+        showLocalCursor();
+        await findCaret(container);
+        const other = document.body.appendChild(document.createElement("textarea"));
+        try {
+            other.focus();
+            await tick();
+            expect(container.querySelector(".cursor")).toBeNull();
+            editorOverlayStore.updateCursor({ ...editorOverlayStore.cursors["cursor-1"], offset: 3 });
+            editorOverlayStore.startCursorBlink();
+            await tick();
+            expect(container.querySelector(".cursor")).toBeNull();
+            editorOverlayStore.setTextareaRef(other);
+            expect((await findCaret(container)).dataset.offset).toBe("3");
+            proxy.focus();
+            await tick();
+            expect(container.querySelector(".cursor")).toBeNull();
+            editorOverlayStore.setTextareaRef(proxy);
+            await findCaret(container);
+            editorOverlayStore.setTextareaRef(null);
+            await tick();
+            expect(container.querySelector(".cursor")).toBeNull();
+        } finally {
+            other.remove();
+        }
+    });
+
+    it("keeps the same collaborator caret through local blur and refocus", async () => {
+        const { container } = render(EditorOverlay);
+        showLocalCursor();
+        await findCaret(container);
+        const receiverDoc = new Doc();
+        const peerDoc = new Doc();
+        const receiver = new Awareness(receiverDoc);
+        const peer = new Awareness(peerDoc);
+        const unbind = yjsService.bindProjectPresence(receiver);
+        try {
+            peer.setLocalStateField("user", { userId: "peer", name: "Alex", color: "#abcdef" });
+            yjsService.setPresence(peer, { cursor: { itemId: "item-1", offset: 2 } });
+            applyAwarenessUpdate(receiver, encodeAwarenessUpdate(peer, [peer.clientID]), "network");
+            const remote = () => container.querySelector('.cursor[title="Alex"]');
+            await waitFor(() => expect(remote()).not.toBeNull());
+            const original = remote();
+            const markup = original?.outerHTML;
+            proxy.blur();
+            await tick();
+            expect(container.querySelector(".cursor.active")).toBeNull();
+            expect(remote()).toBe(original);
+            expect(remote()?.outerHTML).toBe(markup);
+            proxy.focus();
+            await findCaret(container);
+            expect(remote()).toBe(original);
+            expect(remote()?.outerHTML).toBe(markup);
+        } finally {
+            unbind();
+            receiverDoc.destroy();
+            peerDoc.destroy();
+        }
     });
 
     it("renders an active caret without any test-environment override class", async () => {
