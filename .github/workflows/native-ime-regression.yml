@@ -115,16 +115,18 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 90
     env:
-      NATIVE_IME_APPLICATION_SHA: ${{ github.sha }}
+      NATIVE_IME_APPLICATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       # Forward the evaluated revision into WSL for Compose interpolation during collection.
       WSLENV: NATIVE_IME_APPLICATION_SHA/u
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.NATIVE_IME_APPLICATION_SHA }}
       # The application under test is checked out separately from the harness, at the
       # revision this workflow run evaluates.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.NATIVE_IME_APPLICATION_SHA }}
           path: work/native-ime-app
       - uses: actions/setup-node@v7
         with:
@@ -137,6 +139,13 @@ jobs:
       - name: Windows localhost readiness controls
         shell: powershell
         run: node --test scripts/native-ime-regression/windows-readiness.test.mjs
+      - name: Windows candidate correlation and fixture controls
+        run: python scripts/native-ime-regression/test_windows_candidate.py
+      - name: Windows PowerShell candidate correlation transport
+        shell: powershell
+        run: ./scripts/poc/windows-native-ime/candidate-correlation.test.ps1
+      - name: Standalone telemetry controls
+        run: node --test scripts/poc/windows-native-ime/fixture-server.test.mjs
       - name: Provision WSL2 Ubuntu and native Linux Docker Engine
         shell: powershell
         run: ./scripts/poc/windows-linux-backend/provision-wsl2.ps1

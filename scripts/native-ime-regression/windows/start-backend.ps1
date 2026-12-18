@@ -10,6 +10,8 @@ $output = Join-Path (Get-Location) 'artifacts/windows-linux-backend'
 $nativeOutput = Join-Path (Get-Location) 'artifacts/windows-native-ime'
 New-Item -ItemType Directory -Force $output, "$nativeOutput/geckodriver" | Out-Null
 $app = (Resolve-Path 'work/native-ime-app').Path
+$harnessSha = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $harnessSha -ne $env:NATIVE_IME_APPLICATION_SHA) { throw 'Harness revision mismatch' }
 $sha = git -C $app rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Application checkout has no resolvable HEAD' }
 if ($env:NATIVE_IME_APPLICATION_SHA -and $env:NATIVE_IME_APPLICATION_SHA -ne $sha) {
@@ -70,7 +72,7 @@ $label = ([regex]::Match($identityLines[0], ' Source=([0-9a-f]{40})$')).Groups[1
 if ($label -ne $sha) { throw "Running backend image label '$label' is not the evaluated revision $sha" }
 Invoke-WebRequest 'https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-win64.zip' -OutFile "$nativeOutput/geckodriver.zip" -UseBasicParsing
 Expand-Archive "$nativeOutput/geckodriver.zip" "$nativeOutput/geckodriver" -Force
-@{applicationSha=$sha; applicationImageLabel=$label; harnessSha=$env:GITHUB_SHA;
+@{applicationSha=$sha; applicationImageLabel=$label; harnessSha=$harnessSha; attempt=$env:GITHUB_RUN_ATTEMPT;
   run="https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID";
   services='Linux Compose on Ubuntu WSL2; native Windows Firefox';
   note='Current-revision regression; not the archived PoC application pin'} | ConvertTo-Json -Depth 10 | Set-Content "$nativeOutput/application-revision.json"
