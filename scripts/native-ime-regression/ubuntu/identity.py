@@ -7,13 +7,9 @@ X server's own record of the client that created the window (X-Resource extensio
 the launched Fcitx5 daemon. A foreign window that copies every property, including the
 daemon's PID, is therefore still rejected.
 """
-import sys
-from pathlib import Path
-
 from Xlib.ext import res
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/poc/native-ime"))
-from observer import candidate_windows  # noqa: E402  (prepared PoC predicate)
+from panel import native_candidates, require_native_candidate
 from x11 import Desktop  # noqa: E402  (prepared PoC X11 reader)
 
 
@@ -45,19 +41,3 @@ class NativeDesktop(Desktop):
         window.configure(x=x, y=y)
         self.display.sync()
         return window
-
-
-def native_candidates(windows, fcitx_pid):
-    return [w for w in candidate_windows(windows, fcitx_pid) if w.get("owner_pid") == fcitx_pid]
-
-
-def require_native_candidate(windows, fcitx_pid, composing, focused):
-    """Exactly one visible panel owned by the Fcitx5 daemon during focused composition."""
-    if not composing or not focused:
-        raise AssertionError("No active trusted composition in the focused receiver")
-    matches = native_candidates(windows, fcitx_pid)
-    if len(matches) != 1:
-        published = len(candidate_windows(windows, fcitx_pid))
-        raise AssertionError(f"Expected one native Fcitx5 candidate panel; found {len(matches)} "
-                             f"({published} with matching published properties)")
-    return matches[0]

@@ -58,8 +58,20 @@ jobs:
     env:
       IME_ARTIFACTS: ${{ github.workspace }}/job_logs/native-ime-regression/ubuntu
       IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      - name: Require a same-repository pull request
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$HEAD_FORK" == false ]]
+          [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$PR_HEAD" == "$EXPECTED_HEAD" ]]
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || '' }}
       - name: Record execution identity
         run: |
           mkdir -p "$IME_ARTIFACTS"
@@ -76,7 +88,18 @@ jobs:
       - name: Install native observer build dependencies
         run: sudo apt-get install -y g++ pkg-config libfcitx5core-dev nlohmann-json3-dev
       - name: Verify native selection observer and live controls
-        run: IME_ARTIFACTS="$IME_ARTIFACTS/selection-preflight" bash scripts/native-ime-regression/ubuntu/run.sh --check-selection
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+          status=0
+          echo "AC_TEST_START fcitx5-mozc-reference $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+          IME_ARTIFACTS="$IME_ARTIFACTS/selection-preflight" bash scripts/native-ime-regression/ubuntu/run.sh --check-selection || status=$?
+          after=$(git rev-parse HEAD)
+          [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
+          if (( status != 0 )); then exit "$status"; fi
+          details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py fcitx5-mozc-reference "$after" "$IME_ARTIFACTS")
+          echo "AC_TEST_PASS fcitx5-mozc-reference $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
       - name: Prepare application runtime
         uses: ./.github/actions/setup-e2e-deps
       - name: Build and start the application under test
@@ -92,7 +115,18 @@ jobs:
       - name: Verify the served application revision
         run: node scripts/native-ime-regression/verify-served-revision.mjs . http://127.0.0.1:7090 "$IME_ARTIFACTS/application-identity.json"
       - name: Native Firefox/Fcitx5 placement regression
-        run: bash scripts/native-ime-regression/ubuntu/run.sh
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+          status=0
+          echo "AC_TEST_START firefox-native $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+          bash scripts/native-ime-regression/ubuntu/run.sh || status=$?
+          after=$(git rev-parse HEAD)
+          [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
+          if (( status != 0 )); then exit "$status"; fi
+          details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py firefox-native "$after" "$IME_ARTIFACTS")
+          echo "AC_TEST_PASS firefox-native $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
       - name: Verdict and report
         if: always()
         run: python3 scripts/native-ime-regression/report.py ubuntu "$IME_ARTIFACTS"
