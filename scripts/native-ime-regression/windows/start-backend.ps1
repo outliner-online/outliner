@@ -50,18 +50,9 @@ try {
 $verify = Linux-Path ((Resolve-Path 'scripts/poc/windows-linux-backend/verify-services.sh').Path)
 wsl.exe --distribution Ubuntu --user root --exec bash $verify > "$output/linux-readiness.txt" 2>&1
 if ($LASTEXITCODE -ne 0) { throw 'Linux services failed their in-distribution readiness checks; inspect collected service diagnostics' }
-$ready = @{}
-$deadline = [DateTime]::UtcNow.AddMinutes(5)
+. "$PSScriptRoot/localhost-readiness.ps1"
 $urls = @('http://127.0.0.1:7090/','http://127.0.0.1:7093/health','http://127.0.0.1:57070/api/health','http://127.0.0.1:59099/','http://127.0.0.1:58080/')
-do {
-    foreach ($url in $urls) {
-        try { $r = Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3; $ready[$url] = $r.StatusCode -eq 200 } catch { $ready[$url] = $false }
-    }
-    if (@($ready.Values | Where-Object { -not $_ }).Count -eq 0) { break }
-    Start-Sleep -Milliseconds 250
-} while ([DateTime]::UtcNow -lt $deadline)
-@{source=$sha; services=$ready; deadlineSeconds=300} | ConvertTo-Json -Depth 10 | Set-Content "$output/windows-localhost-readiness.json"
-if (@($ready.Values | Where-Object { -not $_ }).Count -gt 0) { throw 'Windows localhost did not reach every Linux Compose service' }
+Wait-LocalhostReadiness -Urls $urls -Source $sha -EvidencePath "$output/windows-localhost-readiness.json" -DeadlineSeconds 300
 # The source Vite actually serves to Windows Firefox must be the evaluated checkout's.
 node "$PSScriptRoot/../verify-served-revision.mjs" $app 'http://127.0.0.1:7090' "$nativeOutput/application-identity.json"
 if ($LASTEXITCODE -ne 0) {

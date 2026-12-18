@@ -134,6 +134,9 @@ jobs:
       - name: Windows Firebase CLI wrapper controls
         if: success() || failure()
         run: node --test scripts/native-ime-regression/firebase-cli-windows.test.mjs
+      - name: Windows localhost readiness controls
+        shell: powershell
+        run: node --test scripts/native-ime-regression/windows-readiness.test.mjs
       - name: Provision WSL2 Ubuntu and native Linux Docker Engine
         shell: powershell
         run: ./scripts/poc/windows-linux-backend/provision-wsl2.ps1
