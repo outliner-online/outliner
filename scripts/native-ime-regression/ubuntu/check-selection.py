@@ -1,5 +1,6 @@
 """Native observer preflight on a real Firefox textarea, without application services."""
 import os
+import subprocess
 import traceback
 
 import regression as r
@@ -32,7 +33,8 @@ def main():
         r.driver.execute_script("document.getElementById('reference').value = ''")
         samples, _, after = r.compose("reference", "#reference", "observer-preflight", r.reference_line, "cancel", prefix="")
         r.record("observer-preflight-cancel-restores-empty", after["value"] == "")
-        r.save("selection-preflight", dict(ok=True, controls=controls, samples=samples, assertions=r.assertions))
+        r.save("selection-preflight", dict(ok=True, controls=controls, samples=samples, assertions=r.assertions,
+                                           sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()))
     except Exception:
         r.save("selection-preflight", dict(ok=False, controls=controls, assertions=r.assertions,
                                            error=traceback.format_exc(), state=r.state("#reference"),

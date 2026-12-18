@@ -23,6 +23,7 @@ from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 
 from identity import NativeDesktop, native_candidates, require_native_candidate
+from panel import PanelFailure, observe, validate_context
 from selection import selection, selection_changed, matches_preedit, matches_commit
 from verdict import (HORIZONTAL_TOLERANCE_PX, VERTICAL_TOLERANCE_PX, OVERLAP_TOLERANCE_PX, CALIBRATION_LIMIT_PX, ROOM_BELOW_MARGIN_PX,
                      calibration_verdict, failed_checks, placement_verdict, utf16_length, glyph_visibility_verdict)
@@ -390,33 +391,58 @@ def native_selection(after=0):
     return wait(lambda: selection(native_raw(), FCITX_PID, after), "fresh native highlighted candidate")
 
 
-def panel_snapshot(selector, label):
-    wait(lambda: native_candidates(desktop.windows(), FCITX_PID), f"{label}: native candidate panel becomes visible")
-    windows = desktop.windows()
-    current = state(selector)
-    panel = require_native_candidate(windows, FCITX_PID, current["composing"], current["focused"])
+def panel_snapshot(selector, label, composition, baseline, previous=None, timeout=15):
+    trace = {}
+    try:
+        sample = observe(lambda: (desktop.windows(), state(selector), native_raw()),
+                         FCITX_PID, composition, baseline, trace, previous, timeout)
+    finally:
+        save(f"{label}-lifecycle", trace)
+    panel = sample["panel"]
     path = capture(label)
     region = crop(path, dict(left=panel["x"], top=panel["y"], right=panel["x"] + panel["width"],
                              bottom=panel["y"] + panel["height"]), f"{label}-panel-{panel['id']}")
     record(f"{label}-panel-renders-candidates", len(region.getcolors(region.width * region.height) or []) > 8)
-    save(label, dict(windows=windows, state=current, panel=panel, native=native_raw()))
-    return panel, region, path
+    save(label, dict(windows=sample["windows"], state=sample["state"], panel=panel, native=sample["raw"]))
+    return sample, path
 
 
-def stage(env, selector, label, line_of, prefix="", validate_visibility=True):
+def conversion(selector, label, composition, reading, after, deadline):
+    # Space converts the reading, then Space opens the list. Do not send
+    # the second key until the daemon has flushed the first transition.
+    trace = dict(composition=composition, baseline=after, outcome="missing-reading")
+    try:
+        raw = wait(lambda: when(native_raw(), lambda n: n.get("sequence", 0) > after
+                   and "".join(p["text"] for p in n["pieces"]) == reading), "native reading", deadline - time.monotonic())
+        trace.update(reading_sequence=raw["sequence"], outcome="invalid-reading")
+        validate_context(raw, FCITX_PID, raw["context"])
+        current = state(selector)
+        record(f"{label}-focused-reading", current["composing"] and current["focused"]
+               and current["compositions"] == composition and current["preedit"] == reading)
+        trace["outcome"] = "missing-conversion"
+        key("space")
+        converted = wait(lambda: when(native_raw(), lambda n: n.get("sequence", 0) > raw["sequence"]),
+                         "first conversion flush", deadline - time.monotonic())
+        trace.update(conversion_sequence=converted["sequence"], outcome="invalid-conversion")
+        validate_context(converted, FCITX_PID, raw["context"])
+        trace["outcome"] = "converted"
+        return converted
+    finally:
+        save(f"{label}-conversion-lifecycle", trace)
+
+
+def stage(env, selector, label, line_of, composition, after, prefix="", validate_visibility=True):
     """Convert, open the native panel, change its selection and sample placement."""
     reading = state(selector)["preedit"]
-    sequence = native_raw().get("sequence", 0)
+    deadline = time.monotonic() + 15
+    converted = conversion(selector, label, composition, reading, after, deadline)
     key("space")
-    key("space")
-    first_panel, _, _ = panel_snapshot(selector, f"{label}-open")
-    first = native_selection(sequence)
+    opened, _ = panel_snapshot(selector, f"{label}-open", composition, converted,
+                               timeout=deadline - time.monotonic())
+    first_panel, first = opened["panel"], opened["native"]
     key("Down")
-    native = wait(lambda: when(native_selection(first["sequence"]),
-                              lambda n: selection_changed(first, n)), f"{label}: native candidate changes")
-    panel, _, path = panel_snapshot(selector, f"{label}-selected")
-    selected = wait(lambda: when(state(selector), lambda s: matches_preedit(native, s["preedit"])),
-                    f"{label}: inline preedit matches native selected candidate")
+    changed, path = panel_snapshot(selector, f"{label}-selected", composition, first, opened)
+    panel, native, selected = changed["panel"], changed["native"], changed["state"]
     save(f"{label}-selection", dict(before=first, after=native, browser=selected))
     record(f"{label}-same-native-panel", panel["id"] == first_panel["id"], before=first_panel["id"], after=panel["id"])
     record(f"{label}-native-selection-highlight-changed", selection_changed(first, native), before=first, after=native)
@@ -452,8 +478,10 @@ def compose(env, selector, label, line_of, end, prefix, validate_visibility=True
            actual=actual_prefix, expected=prefix)
     record(f"{label}-receiver-focused", before["focused"] and not before["composing"], state=before)
     ime(True)
+    wait(lambda: not native_candidates(desktop.windows(), FCITX_PID), f"{label}: previous panel closed")
     samples, kana = [], 0
     for index, (name, typed, backspaces) in enumerate(STAGES):
+        sequence = native_raw().get("sequence", 0)
         type_text(typed)
         for _ in range(backspaces):
             key("BackSpace")
@@ -463,7 +491,10 @@ def compose(env, selector, label, line_of, end, prefix, validate_visibility=True
         wait(lambda: (s := state(selector))["composing"] and s["compositions"] == expected
              and s["preedit"] == "あ" * kana, f"{label}-{name}: trusted Japanese preedit in one ongoing composition")
         visibility = reading_visibility(selector, f"{label}-{name}", line_of, validate_visibility)
-        sample = stage(env, selector, f"{label}-{name}", line_of, actual_prefix, validate_visibility)
+        sample = stage(env, selector, f"{label}-{name}", line_of, expected, sequence, actual_prefix, validate_visibility)
+        if samples:
+            record(f"{label}-{name}-same-native-context",
+                   sample["selection"]["context"] == samples[0]["selection"]["context"])
         sample["reading_visibility"] = visibility["verdict"]
         sample["reading_screenshot"] = visibility["screenshot"]
         samples.append(sample)
@@ -547,6 +578,45 @@ def commit_control(results, native, committed, label):
                         rejected=rejected, native=native, actual=committed, corrupted=corrupted))
 
 
+def panel_controls(results, sample, closed):
+    """Replay measured X11 snapshots against the same live focused selection."""
+    current, raw = state("#reference"), native_raw()
+    baseline = sample["before_selection"]
+    composition = sample["compositions"]
+    visible = desktop.windows()
+    spoof = desktop.spoofed_candidate(FCITX_PID)
+    try:
+        both = desktop.windows()
+        foreign = [w for w in both if w["id"] == spoof.id]
+    finally:
+        spoof.destroy()
+        desktop.display.sync()
+
+    for reason, windows, floor in (("absent", closed, baseline), ("stale", visible, raw),
+                                   ("foreign", foreign, baseline), ("ambiguous", both, baseline)):
+        trace = {}
+        try:
+            observe(lambda: (windows, current, raw), FCITX_PID, composition, floor, trace, timeout=.15)
+        except PanelFailure as error:
+            rejected = str(error) == reason
+        else:
+            rejected = False
+        save(f"control-{reason}-lifecycle", trace)
+        record(f"control-{reason}-rejected", rejected, trace=trace)
+        results.append(dict(name=f"control-{reason}", rejected=rejected, trace=trace))
+
+    frames = iter([closed, visible])
+    trace = {}
+    try:
+        delayed = observe(lambda: (next(frames), current, raw), FCITX_PID, composition, baseline, trace)
+    finally:
+        save("control-delayed-lifecycle", trace)
+    record("control-delayed-selection-observed", trace["attempts"] == 2
+           and not selection_changed(sample["selection"], delayed["native"])
+           and delayed["native"]["text"] == sample["selection"]["text"] and delayed["panel"]["id"] == sample["panel"]["id"])
+    results.append(dict(name="control-delayed", trace=trace))
+
+
 def native_selection_controls(results):
     tab("reference")
     driver.execute_script("const ta=document.getElementById('reference');ta.value='';ta.dataset.prefix=''")
@@ -556,6 +626,10 @@ def native_selection_controls(results):
     os_click(*rect)
     wait(lambda: state("#reference")["focused"], "selection controls: reference focused")
     ime(True)
+    closed = wait(lambda: when(desktop.windows(), lambda ws: not native_candidates(ws, FCITX_PID)),
+                  "selection controls: panel closed before typing")
+    composition = state("#reference")["compositions"] + 1
+    sequence = native_raw().get("sequence", 0)
     type_text("aaaaa")
     wait(lambda: state("#reference")["preedit"] == "あ" * 5, "selection controls: native reading")
     reading = reading_visibility("#reference", "selection-controls", reference_line)
@@ -565,8 +639,9 @@ def native_selection_controls(results):
     record("selection-controls-hidden-reading-glyph-rejected", rejected)
     results.append(dict(name="control-unreadable-native-glyph", rejected=rejected,
                         failed=["every-visible-reading-glyph-has-strokes"], actual=reading, corrupted=corrupted))
-    sample = stage("reference", "#reference", "selection-controls", reference_line)
+    sample = stage("reference", "#reference", "selection-controls", reference_line, composition, sequence)
     native = sample["selection"]
+    panel_controls(results, sample, closed)
     selection_controls(results, "#reference", native, sample["panel"], "selection-controls")
     key("Return")
     after = wait(lambda: when(state("#reference"), lambda s: not s["composing"]), "selection controls: committed")
