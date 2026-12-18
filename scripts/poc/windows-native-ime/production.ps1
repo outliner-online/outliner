@@ -67,11 +67,11 @@ foreach ($count in @(1,2)) {
         }
         Send-Key 0x20
         Send-Key 0x20
-        $open = Require-Candidate @(Candidate "$action-open") (State)
+        $open = Require-Candidate @(Candidate "$action-open") (State) $preedit
         $initial = Selected $open
         Screen-Capture "$action-open"
         Send-Key 0x28
-        $next = Require-Candidate @(Candidate "$action-navigation") (State)
+        $next = Require-Candidate @(Candidate "$action-navigation") (State) $preedit
         $chosen = Selected $next
         Require-Navigation $initial $chosen
         Assert-That (-not [string]::IsNullOrWhiteSpace($chosen.name)) 'Selected native text empty'
@@ -88,6 +88,8 @@ foreach ($count in @(1,2)) {
         Screen-Capture "$action-after"
         Snapshot "$action-after"
         [void](Production-Command 'mutations' @{candidate=$chosen.name; cancel=$cancel})
+        # Bind only completed native actions and their live mutation checks to this run.
+        $completedSessions[$action] = $baseline.sessionId
         $scenarioResults += $outcome
         Save-Json 'production-scenarios' $scenarioResults
     }

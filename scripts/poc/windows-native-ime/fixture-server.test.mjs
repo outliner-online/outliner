@@ -37,8 +37,11 @@ test("fixture telemetry resets only on registered navigation and rejects retired
         await post("telemetry", { sessionId: "new", sequence: 1, value: "reordered" });
         assert.equal((await state()).value, "current");
     } finally {
-        child.kill();
-        await new Promise(resolve => child.once("exit", resolve));
+        if (child.exitCode === null && child.signalCode === null) {
+            const exited = new Promise(resolve => child.once("exit", resolve));
+            child.kill();
+            await exited;
+        }
         rmSync(output, { recursive: true, force: true });
     }
 });

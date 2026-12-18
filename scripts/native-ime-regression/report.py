@@ -89,6 +89,35 @@ WINDOWS_CONTROLS = {"production-1-confirm": 3, "production-1-cancel": 1, "produc
                     "production-2-cancel": 1}
 
 
+def standalone_verified(directory):
+    evidence = load(directory / "second-correlation.json") or {}
+    order = [evidence.get(k) for k in ("anchorSequence", "candidateSequence", "finalSequence")]
+    if (evidence.get("selected") is not True or type(evidence.get("generation")) is not int
+            or evidence["generation"] < 2 or not all(type(n) is int for n in order)
+            or not 0 < order[0] <= order[1] <= order[2]):
+        return False
+    controls = ("direct-latin", "missing-candidate", "unchanged-selection", "stale-candidate",
+                "captured-after-disappearance", "committed-unicode-only", "direct-latin-after-japanese",
+                "old-generation", "session-mismatch", "action-mismatch", "stale-observation",
+                "before-anchor", "after-state")
+    return all((load(directory / f"control-{name}.json") or {}).get("rejected") is True for name in controls)
+
+
+def current_windows_run(results, revision, identity):
+    # A same-repository PR evaluates its head, while GITHUB_SHA can be the merge commit.
+    sha = identity.get("sha")
+    if not (identity.get("verified") is True and sha and sha == os.environ.get("NATIVE_IME_APPLICATION_SHA", sha)
+            and revision.get("applicationSha") == revision.get("applicationImageLabel") == sha
+            and revision.get("harnessSha") == results.get("sha") == sha):
+        return False
+    run = results.get("run")
+    if os.environ.get("GITHUB_RUN_ID"):
+        run = f"https://github.com/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", results.get("attempt"))
+    return (run == results.get("run") == revision.get("run")
+            and attempt == results.get("attempt") == revision.get("attempt"))
+
+
 def windows(directory):
     results = load(directory / "results.json") or {}
     capabilities = results.get("capabilities") or {}
@@ -98,18 +127,42 @@ def windows(directory):
     if isinstance(scenarios, dict):
         scenarios = [scenarios]
     proven = {key: value.get("status") for key, value in capabilities.items()}
-    actions = {s.get("baseline", {}).get("action"): s.get("result") for s in scenarios}
+    current = current_windows_run(results, revision, identity)
+    sessions = results.get("completedSessions") or {}
+    actions = {}
+    for scenario in scenarios:
+        baseline = scenario.get("baseline", {})
+        action = baseline.get("action")
+        if action not in WINDOWS_CONTROLS:
+            continue
+        selected = load(directory / f"{action}-selected.json") or {}
+        native = selected.get("candidate", {})
+        executed = (current and action not in actions and sessions.get(action) == baseline.get("sessionId")
+                    and not scenario.get("skipped") and scenario.get("executed", True) is True
+                    and not scenario.get("simulated") and not scenario.get("synthetic")
+                    and scenario.get("cancel") is action.endswith("-cancel")
+                    and selected.get("sessionId") and selected["sessionId"] == baseline.get("sessionId")
+                    and selected.get("action") == action and selected.get("compositionId") == 1
+                    and native.get("selected") is True and scenario.get("candidate")
+                    and scenario["candidate"] == native.get("name")
+                    and scenario.get("after", {}).get("action") == action
+                    and scenario.get("after", {}).get("sessionId") == baseline.get("sessionId"))
+        actions[action] = scenario.get("result") if executed else "FAILED"
     controls = {}
     for path in directory.glob("production-*-control-*.json"):
         control = load(path) or {}
         action = path.name.split("-control-")[0]
-        controls.setdefault(action, []).append(bool(control.get("rejected")))
-    control_ok = all(len(controls.get(action, [])) == count and all(controls[action])
-                     for action, count in WINDOWS_CONTROLS.items())
-    ok = (identity.get("verified") is True and revision.get("applicationSha") == identity.get("sha")
-          and revision.get("applicationImageLabel") == identity.get("sha")
+        observed = control.get("observed", {})
+        controls.setdefault(action, []).append(control.get("rejected") is True and observed.get("action") == action
+                                               and observed.get("sessionId") == sessions.get(action))
+    for action, count in WINDOWS_CONTROLS.items():
+        rejected = controls.get(action, [])
+        if action in actions and (len(rejected) != count or not all(rejected)):
+            actions[action] = "FAILED"
+    ok = (current
+          and standalone_verified(directory) and len(scenarios) == len(WINDOWS_CONTROLS)
           and set("ABCDEFGHIJK") <= set(proven) and all(v == "PROVEN" for v in proven.values())
-          and all(actions.get(action) == "PROVEN" for action in WINDOWS_CONTROLS) and control_ok)
+          and all(actions.get(action) == "PROVEN" for action in WINDOWS_CONTROLS))
     lines = ["## Windows Firefox + Microsoft Japanese IME native regression", "",
              f"**Verdict: {'PASSED' if ok else 'FAILED'}**", "",
              f"- Application SHA (served, verified={identity.get('verified')}): `{identity.get('sha')}`; "
