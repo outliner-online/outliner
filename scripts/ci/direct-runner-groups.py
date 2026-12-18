@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -32,7 +33,23 @@ STAGES = {
     "download-retry", "install-no-download", "update", "legacy-ubuntu-index-preflight",
     "independence-download-first", "independence-install-no-download",
 }
+POSITIVE = "nonroot-success"
+NEGATIVE = "nonroot-unavailable"
+STAGES.update({"snapshot-check", "cold-install", "packages-verified", "ubuntu-index",
+               "lsof-installed", "ubuntu-lsof-served", "ubuntu-lsof-unavailable"})
 cancelled = False
+
+
+def observed_head():
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=5).strip()
+    if not re.fullmatch("[0-9a-f]{40}", head) or head != os.environ.get("EXPECTED_SOURCE_SHA"):
+        sys.exit("Unexpected direct-runner source")
+    return head
+
+
+def aggregate(groups, clean, acquisition):
+    return (clean and not cancelled and len(groups) == 4 and all(g.success for g in groups)
+            and acquisition == 0)
 
 
 def cancel(*_):
@@ -46,6 +63,13 @@ class Group:
         self.expected = {name: codes if isinstance(codes, list) else [codes] for name, codes in profile.items()}
         if "microsoft-unrelated-403" in profile:
             self.expected.update(dict.fromkeys(CONTROLS, [80]))
+        if POSITIVE in profile:
+            self.expected[NEGATIVE] = [100]
+        self.success = False
+        self.proof = None
+        self.elapsed = {}
+        self.codes = {}
+        self.stages = {name: set() for name in self.expected}
         self.state = dict.fromkeys(self.expected, "pending")
         self.last = {}
         self.phase = "launch"
@@ -70,8 +94,8 @@ class Group:
             self.log.close()
             raise
 
-    def report(self, detail):
-        line = f"group={self.index} time_ms={time.time_ns() // 1000000} {detail}"
+    def report(self, detail, *, outcome=False):
+        line = detail if outcome else f"group={self.index} time_ms={time.time_ns() // 1000000} {detail}"
         print(line, flush=True)
         print(line, file=self.log, flush=True)
 
@@ -106,18 +130,43 @@ class Group:
                 if phase == "start":
                     self.phase = "exercise"
                     self.started[name] = stamp
-                if state == "start" and phase in STAGES:
+                if state == "exit" and phase == "authenticated" and name == POSITIVE and self.proof is None:
+                    data = event["evidence"]
+                    values = [data[key] for key in ("uid", "owner", "revision", "locked")]
+                    if not all(type(n) is int and 0 < n < 2**32 for n in values):
+                        raise ValueError
+                    uid, owner, revision, locked = values
+                    if (uid != owner or revision != locked or self.codes[name] != 0
+                            or not {"cold-install", "ubuntu-index", "apt-install", "lsof-installed",
+                                    "packages-verified", "ubuntu-lsof-served", "ready"} <= self.stages[name]):
+                        raise ValueError
+                    self.proof = (f"source=authenticated uid={uid} cache_owner={owner} "
+                                  f"firefox_revision={revision} locked_revision={locked} launched=true")
+                    detail = " " + self.proof
+                elif state == "start" and phase in STAGES:
+                    self.stages[name].add(phase)
+                    detail = f" elapsed_ms={stamp - self.started[name]}"
                     self.last[name] = phase
                 elif (state, phase) in (("pending", "create"), ("create", "start"),
                                        ("start", "exit"), ("exit", "passed")):
                     self.state[name] = phase
                     if phase == "exit":
                         code = event["status"]
+                        self.codes[name] = code
+                        duration = (event.get("evidence") or {}).get("elapsed", stamp - self.started[name])
+                        if type(duration) is not int or not 0 <= duration < 860000:
+                            raise ValueError
+                        self.elapsed[name] = duration
+                        if name in (POSITIVE, NEGATIVE) and (not 0 < duration < 610000 or "elapsed" not in (event.get("evidence") or {})):
+                            raise ValueError
+                        if name == NEGATIVE and ("ready" in self.stages[name] or not
+                                {"cold-install", "ubuntu-index", "apt-install", "ubuntu-lsof-unavailable"} <= self.stages[name]):
+                            raise ValueError
                         if type(code) is not int or code not in self.expected[name]:
                             self.bad = True
                             self.report(f"scenario={name} outcome=unexpected-exit")
                         if type(code) is int and -1 <= code <= 255:
-                            detail = f" native_exit={code} elapsed_ms={stamp - self.started[name]}"
+                            detail = f" native_exit={code} elapsed_ms={duration}"
                         if code == 80:
                             if reason not in FIXTURE_ERRORS:
                                 raise ValueError
@@ -133,8 +182,13 @@ class Group:
                 else:
                     self.report(f"scenario={name} invalid-transition after={state}")
                     raise ValueError
+                if phase == "passed" and name == POSITIVE and self.proof is None:
+                    self.bad = True
+                if phase == "passed" and name not in CONTROLS and name != NEGATIVE and not self.bad:
+                    # This is the assertion result. Native refusals are logged separately at exit.
+                    self.report(f"{name}: elapsed={self.elapsed[name]}ms exit=0", outcome=True)
                 self.report(f"scenario={name} phase={phase}{detail}")
-            except (KeyError, ValueError, TypeError):
+            except (AttributeError, KeyError, ValueError, TypeError):
                 self.bad = True
                 self.report("invalid-or-duplicate-event")
 
@@ -156,6 +210,10 @@ class Group:
         self.drain()
         code = self.child.returncode
         ok = code == 0 and not self.bad and all(s == "passed" for s in self.state.values())
+        if POSITIVE in self.expected and self.proof is None:
+            self.report("scenario=nonroot-success outcome=missing-proof")
+            ok = False
+        self.success = ok
         if not ok and not cancelled:
             self.unfinished("incomplete" if code == 0 else "failed")
         self.report(f"process_exit={code} outcome={'passed' if ok else 'failed'} "
@@ -194,6 +252,14 @@ def main(selections):
     owner = uuid.uuid4().hex
     groups = []
     ok = True
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if not all(re.fullmatch("[1-9][0-9]{0,19}", value) for value in (run, attempt)):
+        sys.exit("Invalid direct-runner attempt")
+    head = observed_head()
+    # Default checkouts still exercise every group, without attesting a PR head.
+    marker = "AC_TEST" if os.environ.get("SAME_REPO_PR") == "true" else "DEFAULT_SOURCE"
+    print(f"{marker}_START nonroot-success {head} {run} {attempt}", flush=True)
     with tempfile.TemporaryDirectory() as directory:
         try:
             for index, profile in enumerate(PROFILES, 1):
@@ -238,13 +304,22 @@ def main(selections):
                         group.drain()
                 if any(g.uses_docker for g in groups):
                     ok &= cleanup(owner)
-        ok = ok and not cancelled and len(groups) == 4
+        source = next((g for g in groups if POSITIVE in g.expected), None)
+        ok = aggregate(groups, ok, source.codes.get(POSITIVE) if source else None)
+        if ok:
+            # Feed the native unavailable-package result to the very same gate.
+            rejected = not aggregate(groups, ok, source.codes[NEGATIVE])
+            ok &= rejected
+            print(f"control={NEGATIVE} aggregate={'failed' if rejected else 'passed'}", flush=True)
+        ok = observed_head() == head and ok
         result = f"aggregate={'passed' if ok else 'failed'}"
         print(result, flush=True)
         with open("job_logs/direct-runner-os-regression.log", "w") as combined:
             for group in groups:
                 combined.write(Path(group.log.name).read_text())
             print(result, file=combined)
+    if ok:
+        print(f"{marker}_PASS nonroot-success {head} {run} {attempt} {source.proof}", flush=True)
     return 0 if ok else 1
 
 

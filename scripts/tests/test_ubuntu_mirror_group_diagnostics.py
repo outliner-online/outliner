@@ -6,13 +6,13 @@ import subprocess
 import tempfile
 import unittest
 
-from test_ubuntu_mirror_groups import ROOT, STEP
+from test_ubuntu_mirror_groups import ROOT, STEP, workflow_env
 
 # The isolated temporary spec uses the production producers and real Vitest
 # assertions. It has no Docker consumer, network, or successful acquisition.
 SPEC = r"""
 import { expect, test } from "vitest";
-import { checkScenario, fixtureImage, provisioningTime, record, recordExit, verifyFixture } from "./diagnostics";
+import { checkScenario, fixtureImage, provisioningTime, record, recordAcquisition, recordExit, verifyFixture } from "./diagnostics";
 
 const secret = "https://fixture-user:private-marker@example.invalid/sensitive-detail";
 const names = process.env.DIRECT_RUNNER_OS_SCENARIOS!.split(",");
@@ -32,6 +32,10 @@ if (names.includes("success")) {
         test(name, () => checkScenario(name, async () => {
             record(name, "create");
             record(name, "start");
+            if (name === "unavailable") {
+                recordAcquisition(name, "UBUNTU_SNAPSHOT_REQUEST status=503 path=/ubuntu/pool/main/l/lsof/lsof_1.deb");
+                recordAcquisition(name, "UBUNTU_SNAPSHOT_REQUEST status=200 path=" + secret);
+            }
             recordExit(name, code, line + "\n" + secret);
             check();
         }));
@@ -68,8 +72,8 @@ class Diagnostics(unittest.TestCase):
                 cwd=tests, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             cases = json.loads(result.stdout)
-            self.assertEqual(len(cases), 30)
-            self.assertEqual(len({case["name"] for case in cases}), 30)
+            self.assertEqual(len(cases), 31)
+            self.assertEqual(len({case["name"] for case in cases}), 31)
             self.assertEqual({Path(case["file"]) for case in cases}, {tests / spec})
 
 
@@ -87,7 +91,7 @@ class Diagnostics(unittest.TestCase):
             logs = root / "job_logs"
             logs.mkdir()
             (logs / "direct-runner-fixture-build.json").write_text('{"outcome":"success","exitCode":0}')
-            result = subprocess.run(["bash", "-c", STEP], cwd=root, timeout=30, text=True,
+            result = subprocess.run(["bash", "-c", STEP], cwd=root, env=workflow_env(), timeout=30, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(result.returncode, 1, result.stdout)
             combined = (logs / "direct-runner-os-regression.log").read_text()
@@ -99,6 +103,7 @@ class Diagnostics(unittest.TestCase):
                  "missing phase=failed reason=assertion-forbidden",
                  "missing-unusable-browser phase=exit native_exit=80 elapsed_ms=[0-9]+ reason=prepared-browser",
                  "missing-unusable-browser phase=failed reason=assertion-timing",
+                 "unavailable phase=ubuntu-lsof-unavailable elapsed_ms=[0-9]+",
                  "unavailable phase=failed reason=scenario-error"],
                 ["reason=fixture-missing"],
                 ["reason=fixture-incompatible-or-corrupt"],
