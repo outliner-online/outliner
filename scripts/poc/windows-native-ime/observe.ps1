@@ -9,6 +9,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, Syste
 Add-Type -Path "$PSScriptRoot/Native.cs"
 Add-Type -AssemblyName Accessibility
 Write-ProbePhase 'assemblies-ready'
+. "$PSScriptRoot/candidate-correlation.ps1"
 function Save-Json($Name, $Object) {
     $json = ConvertTo-Json -InputObject $Object -Depth 30
     $json | Set-Content -Encoding UTF8 "$script:Output/$Name.json"
@@ -185,14 +186,7 @@ function Selected($Candidate) {
     Assert-That ($items.Count -eq 1) 'UIA must expose exactly one selected candidate'
     return $items[0]
 }
-function Require-Candidate($Candidates, $State, $Anchor=$null) {
-    Assert-That ($Candidates.Count -eq 1) 'Missing or ambiguous visible native candidate window'
-    $c = $Candidates[0]
-    $modern = $c.automationId -eq 'IME_Candidate_Window' -and $c.pid -ne $script:FirefoxPid -and $c.process -match '^(TextInputHost|InputApp|ctfmon)$'
-    $classic = $c.name -eq 'Microsoft Candidate UI' -and $c.hwnd -ne 0 -and $c.pid -eq $script:FirefoxPid -and $c.windowClass -eq 'mscandui40.candidate'
-    Assert-That ($modern -or $classic) 'Candidate owner/class is not an established Windows IME host or native Microsoft Candidate UI HWND'
-    Assert-That ($c.bounds.width -gt 0 -and $c.bounds.height -gt 0) 'Candidate has no visible bounds'
-    Assert-That $State.composing 'No current composition; older composition events cannot satisfy a new session'
+function Get-CandidateCorrelation($c, $State, $Anchor) {
     $fields = 'sessionId','action','compositionId','sequence','composing'
     $evidence = @{
         candidate = $c | Select-Object sessionId,action,compositionId,observationSequence,composingBefore
@@ -202,8 +196,21 @@ function Require-Candidate($Candidates, $State, $Anchor=$null) {
             Select-Object type,trusted,sessionId,action,compositionId,sequence)
     }
     if ($Anchor) { $evidence.anchor = $Anchor | Select-Object -Property $fields }
-    $reason = ConvertTo-Json -InputObject $evidence -Depth 5 -Compress | node "$PSScriptRoot/candidate-correlation.mjs"
-    Assert-That ($LASTEXITCODE -eq 0 -and $reason -is [string] -and $reason -cmatch '^[a-z-]{1,48}$') 'Candidate correlation unavailable'
+    try {
+        $json = ConvertTo-Json -InputObject $evidence -Depth 5 -Compress
+    } catch { throw 'Candidate correlation unavailable: serialization' }
+    return Invoke-CandidateCorrelation $json
+}
+
+function Require-Candidate($Candidates, $State, $Anchor=$null) {
+    Assert-That ($Candidates.Count -eq 1) 'Missing or ambiguous visible native candidate window'
+    $c = $Candidates[0]
+    $modern = $c.automationId -eq 'IME_Candidate_Window' -and $c.pid -ne $script:FirefoxPid -and $c.process -match '^(TextInputHost|InputApp|ctfmon)$'
+    $classic = $c.name -eq 'Microsoft Candidate UI' -and $c.hwnd -ne 0 -and $c.pid -eq $script:FirefoxPid -and $c.windowClass -eq 'mscandui40.candidate'
+    Assert-That ($modern -or $classic) 'Candidate owner/class is not an established Windows IME host or native Microsoft Candidate UI HWND'
+    Assert-That ($c.bounds.width -gt 0 -and $c.bounds.height -gt 0) 'Candidate has no visible bounds'
+    Assert-That $State.composing 'No current composition; older composition events cannot satisfy a new session'
+    $reason = Get-CandidateCorrelation $c $State $Anchor
     Assert-That ($reason -ceq 'matched') "Candidate correlation: $reason"
     Assert-That ($State.focused -and $State.documentFocused) 'Firefox textarea lost focus'
     $fgpid = [uint32]0

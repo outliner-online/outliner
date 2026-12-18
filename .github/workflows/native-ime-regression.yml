@@ -141,6 +141,9 @@ jobs:
         run: node --test scripts/native-ime-regression/windows-readiness.test.mjs
       - name: Windows candidate correlation and fixture controls
         run: python scripts/native-ime-regression/test_windows_candidate.py
+      - name: Windows PowerShell candidate correlation transport
+        shell: powershell
+        run: ./scripts/poc/windows-native-ime/candidate-correlation.test.ps1
       - name: Standalone telemetry controls
         run: node --test scripts/poc/windows-native-ime/fixture-server.test.mjs
       - name: Provision WSL2 Ubuntu and native Linux Docker Engine

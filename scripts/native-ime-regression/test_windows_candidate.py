@@ -21,6 +21,11 @@ def recorded(name):
 
 
 class Candidate(unittest.TestCase):
+    def test_cli_rejects_invalid_requests_without_echo(self):
+        for payload in (b'{"PRIVATE_SENTINEL":', b'{}', b'\xff'):
+            result = subprocess.run(["node", str(CLI)], input=payload, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
+
     def test_observer(self):
         candidate, = recorded("candidate-second-generation")
         events = recorded("browser-events")["events"]
@@ -41,7 +46,7 @@ class Candidate(unittest.TestCase):
         def check(reason, **changes):
             result = subprocess.run(["node", str(CLI)], input=json.dumps({**evidence, **changes}),
                                     capture_output=True, text=True, check=True, timeout=10)
-            self.assertEqual(result.stdout.strip(), reason)
+            self.assertEqual(result.stdout, reason)
             self.assertEqual(result.stderr, "")
 
         check("matched")

@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
 const positive = n => Number.isSafeInteger(n) && n > 0;
 
 // Only fixed reason codes cross the process boundary. Native ownership, visibility,
 // selection and foreground checks remain in the Windows observer.
-export function correlate({ candidate: c, state, anchor, starts, ageMs }) {
+function correlate({ candidate: c, state, anchor, starts, ageMs }) {
     const observations = anchor ? [c, anchor] : [c];
     for (const key of ["sessionId", "action"]) {
         if (typeof state[key] !== "string" || !state[key].trim() || observations.some(o => o[key] !== state[key])) {
@@ -37,10 +36,19 @@ export function correlate({ candidate: c, state, anchor, starts, ageMs }) {
     return "matched";
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    try {
-        console.log(correlate(JSON.parse(readFileSync(0, "utf8"))));
-    } catch {
-        process.exitCode = 1;
+// CLI only. Exactly one UTF-8 JSON request on stdin and one ASCII reason on stdout.
+// A semantic rejection is a successful invocation. Never echo input or exceptions.
+let failure = 1; // stdin read
+try {
+    const bytes = readFileSync(0);
+    failure = 2; // invalid UTF-8, JSON or request shape
+    const input = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const evidence = JSON.parse(input);
+    if (!evidence?.candidate || !evidence.state || !Array.isArray(evidence.starts)) {
+        throw new TypeError();
     }
+    failure = 3; // helper execution
+    process.stdout.write(correlate(evidence));
+} catch {
+    process.exitCode = failure;
 }
