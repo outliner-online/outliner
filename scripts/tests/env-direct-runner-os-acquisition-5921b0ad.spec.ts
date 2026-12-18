@@ -2,53 +2,48 @@
  * Source: docs/dev-features/env-direct-runner-os-acquisition-5921b0ad.yaml
  * Real APT/dpkg/browser tests in disposable Ubuntu containers; no command mocks.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import {
+    checkScenario,
+    fixtureImage,
+    journal,
+    provisioningFailure,
+    provisioningTime,
+    record,
+    recordExit,
+    verifyFixture,
+} from "./fixtures/direct-runner-os/diagnostics";
+import groups from "./fixtures/direct-runner-os/groups.json";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const image = process.env.DIRECT_RUNNER_OS_PREBUILT_IMAGE ?? `outliner-direct-os-regression:${process.pid}`;
 const owner = randomUUID().slice(0, 8);
-const allScenarios = [
-    "success",
-    "observed-layout-failover",
-    "observed-azure-layout-failover",
-    "observed-azure-total-failure",
-    "observed-azure-unsafe-rejected",
-    "observed-azure-security-unavailable",
-    "observed-lookalike-rejected",
-    "observed-unsafe-rejected",
-    "observed-total-failure-no-legacy",
-    "observed-partial-fallback",
-    "observed-base-only-fallback",
-    "observed-west-primary-ready",
-    "observed-west-failover",
-    "observed-west-failed-candidate",
-    "observed-west-missing-candidate",
-    "observed-west-unsuitable-candidate",
-    "microsoft-unrelated-403",
-    "microsoft-only-no-ubuntu",
-    "install-failure",
-    "unavailable",
-    "slow",
-    "missing",
-    "missing-unusable-browser",
-    "prepared-inputs-missing",
-    "prepared-inputs-mismatched",
-    "nonroot-success",
-    "nonroot-playwright-slow",
-];
-const requestedScenarios = process.env.DIRECT_RUNNER_OS_SCENARIOS?.split(",").filter(Boolean);
+const allScenarios = groups.flatMap(group => Object.keys(group));
+const requestedScenarios = process.env.DIRECT_RUNNER_OS_SCENARIOS?.split(",");
 if (requestedScenarios?.some(scenario => !allScenarios.includes(scenario))) {
     throw new Error("DIRECT_RUNNER_OS_SCENARIOS contains an unknown scenario");
 }
 const scenarios = requestedScenarios ?? allScenarios;
 const enabled = new Set(scenarios);
-const scenarioTest = (scenario: string) => enabled.has(scenario) ? test : test.skip;
+if (enabled.size !== scenarios.length) throw new Error("Duplicate direct-runner scenario");
+const label = process.env.DIRECT_RUNNER_OS_OWNER;
+const ownership = label ? ["--label", "outliner.direct-os=" + label] : [];
+
+// Only these adjacent cases intentionally wait out the same 150s first mirror.
+// Their separate containers, sources and independent clocks allow that wait to overlap.
+const overlap = new Set(["observed-total-failure-no-legacy", "observed-partial-fallback"]);
+function scenarioTest(selection: string, scenario = selection) {
+    const register = !enabled.has(selection) ? test.skip : journal && overlap.has(selection) ? test.concurrent : test;
+    return (title: string, check: () => Promise<void>, timeout: number) =>
+        register(title, () => checkScenario(scenario, check), timeout);
+}
 const microsoftControls = {
     "microsoft-input-missing": "missing signed index ubuntu/dists/resolute/main/binary-amd64/Packages.gz",
     "microsoft-input-corrupt": "signed index digest mismatch ubuntu/dists/resolute/main/binary-amd64/Packages.gz",
@@ -68,9 +63,7 @@ const provisioningDeadline = suppliedProvisioningDeadline
     : process.hrtime.bigint() + 900_000_000_000n;
 
 function remainingProvisioning(): number {
-    const remaining = Number((provisioningDeadline - process.hrtime.bigint()) / 1_000_000n);
-    if (remaining <= 0) throw new Error("Fixture provisioning deadline exceeded");
-    return remaining;
+    return provisioningTime(provisioningDeadline);
 }
 
 function expectNoScenarioContainers(): void {
@@ -88,6 +81,7 @@ function expectNoScenarioContainers(): void {
 }
 
 beforeAll(() => {
+    record("group", "preflight");
     remainingProvisioning();
     const docker = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10000 });
     expect(docker.error, "Docker control is required; this suite must never silently skip").toBeUndefined();
@@ -114,9 +108,10 @@ beforeAll(() => {
         if ((failedBuild.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
             expectNoScenarioContainers();
             if (provisioningDeadlineIsTighter) {
-                throw new Error("Fixture provisioning deadline exceeded during the failure-control build");
+                provisioningFailure("provisioning-deadline",
+                    "Fixture provisioning deadline exceeded during the failure-control build");
             }
-            throw new Error("Failure-control build exceeded its 30000ms local timeout");
+            provisioningFailure("failure-control-timeout", "Failure-control build exceeded its 30000ms local timeout");
         }
         expect(failedBuild.error, output(failedBuild)).toBeUndefined();
         expect(failedBuild.status, output(failedBuild)).not.toBe(0);
@@ -132,11 +127,9 @@ beforeAll(() => {
             timeout: Math.min(10000, remainingProvisioning()),
         });
         remainingProvisioning();
-        scenarioImage = inspect.stdout?.trim() ?? "";
-        if (inspect.status !== 0 || !/^sha256:[a-f0-9]{64}$/.test(scenarioImage)) {
-            throw new Error("Fixture cache missing");
-        }
+        scenarioImage = fixtureImage(inspect.status, inspect.stdout);
         // Pin every create to the same immutable image checked against this checkout.
+        record("group", "verify");
         const check = containerName("verify");
         try {
             const verified = spawnSync("docker", [
@@ -144,6 +137,7 @@ beforeAll(() => {
                 "--rm",
                 "--name",
                 check,
+                ...ownership,
                 "--network",
                 "none",
                 "-v",
@@ -158,9 +152,7 @@ beforeAll(() => {
                 "/checkout-lock.json",
             ], { encoding: "utf8", timeout: remainingProvisioning() });
             remainingProvisioning();
-            if (verified.status !== 0 || !verified.stdout.includes("PREPARED_INPUTS_VERIFIED")) {
-                throw new Error("Fixture cache incompatible or corrupt");
-            }
+            verifyFixture(verified.status, verified.stdout);
             console.log("Fixture cache compatible", scenarioImage);
         } finally {
             spawnSync("docker", ["rm", "-f", check], { timeout: 10000 });
@@ -197,9 +189,11 @@ beforeAll(() => {
     const cases = enabled.has(microsoftCase) ? [...scenarios, ...Object.keys(microsoftControls)] : scenarios;
     for (const scenario of cases) {
         const name = containerName(scenario);
+        record(scenario, "create");
         preparedContainers.add(name); // Reclaim our uniquely named partial create on failure, too.
         const created = spawnSync("docker", [
             "create",
+            ...ownership,
             "--rm",
             ...(offlineCases.has(scenario) ? ["--network", "none"] : []),
             "--name",
@@ -211,6 +205,9 @@ beforeAll(() => {
             "/source/scripts/tests/fixtures/direct-runner-os/run-case.sh",
             scenario,
         ], { encoding: "utf8", timeout: remainingProvisioning(), maxBuffer: 1024 * 1024 });
+        if ((created.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+            provisioningFailure("provisioning-deadline", "Fixture provisioning deadline exceeded during create");
+        }
         expect(created.error, output(created)).toBeUndefined();
         expect(created.status, output(created)).toBe(0);
     }
@@ -218,6 +215,7 @@ beforeAll(() => {
 }, 920000);
 
 afterAll(() => {
+    record("group", "cleanup");
     let cleanup: ReturnType<typeof spawnSync> | undefined;
     try {
         if (preparedContainers.size) {
@@ -241,25 +239,54 @@ afterAll(() => {
     }
 });
 
-function run(scenario: string, limit: number) {
+async function run(scenario: string, limit: number) {
     const name = containerName(scenario);
     expect(preparedContainers.delete(name), "Each case requires its own fresh, unused container").toBe(true);
+    record(scenario, "start");
     const started = performance.now();
-    const result = spawnSync("docker", ["start", "--attach", name], {
-        encoding: "utf8",
-        timeout: limit,
-        maxBuffer: 20 * 1024 * 1024,
-    });
+    const child = spawn("docker", ["start", "--attach", name], { timeout: limit, killSignal: "SIGKILL" });
+    child.stdin.end();
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let error: Error | undefined;
+    child.on("error", cause => error = cause);
+    for (const stream of [child.stdout, child.stderr]) {
+        const chunks = stream === child.stdout ? stdout : stderr;
+        stream.on("data", (chunk: Buffer) => {
+            bytes += chunk.length;
+            if (bytes <= 20 * 1024 * 1024) chunks.push(chunk);
+            else {
+                error = new Error("Docker output exceeded limit");
+                child.kill("SIGKILL");
+            }
+        });
+        if (journal) {
+            createInterface({ input: stream }).on("line", line => {
+                const phase = /^(?:Direct-runner stage: |APT-MIRROR stage=)([a-z-]+)(?: |$)/.exec(line)?.[1];
+                if (phase && !line.includes(" exit=")) record(scenario, phase);
+                if (line.startsWith("PREPARED_PUBLIC_WARMUP_UNAVAILABLE ")) record(scenario, "offline-install");
+                if (line.startsWith("PREPARED_BROWSER_EXECUTED ")) record(scenario, "browser");
+            });
+        }
+    }
+    const result = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; }>(resolve =>
+        child.once("close", (status, signal) => resolve({ status, signal }))
+    );
     const elapsed = performance.now() - started;
-    console.log(`${scenario}: elapsed=${elapsed}ms exit=${result.status}\n${output(result)}`);
-    if (result.error || result.status !== 0) spawnSync("docker", ["rm", "-f", name], { timeout: 10000 });
-    expect(result.error, "Independent outer harness must not terminate the acquisition").toBeUndefined();
+    const log = Buffer.concat([...stdout, ...stderr]).toString();
+    recordExit(scenario, result.status, log);
+    if (!journal) console.log(`${scenario}: elapsed=${elapsed}ms exit=${result.status}\n${log}`);
+    if (error || result.status !== 0) {
+        spawnSync("docker", ["rm", "-f", name], { timeout: 10000, killSignal: "SIGKILL" });
+    }
+    expect(error, "Independent outer harness must not terminate the acquisition").toBeUndefined();
     expect(result.signal).toBeNull();
-    return { result, elapsed, log: output(result) };
+    return { result, elapsed, log };
 }
 
-scenarioTest("success")("required packages are acquired and an independent browser actually executes", () => {
-    const { result, elapsed, log } = run("success", 650000);
+scenarioTest("success")("required packages are acquired and an independent browser actually executes", async () => {
+    const { result, elapsed, log } = await run("success", 650000);
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("stage=ready exit=0");
@@ -267,8 +294,8 @@ scenarioTest("success")("required packages are acquired and an independent brows
 }, 660000);
 
 scenarioTest("observed-layout-failover")("observed runner layout uses authenticated failover and executes Firefox",
-    () => {
-        const { result, elapsed, log } = run("observed-layout-failover", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-layout-failover", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
         expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
@@ -281,8 +308,8 @@ scenarioTest("observed-layout-failover")("observed runner layout uses authentica
 
 scenarioTest("observed-azure-layout-failover")(
     "the authoritative Azure layout reacquires Chromium fonts and launches Chromium",
-    () => {
-        const { result, elapsed, log } = run("observed-azure-layout-failover", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-azure-layout-failover", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("AZURE_REQUIRED_PACKAGES_ABSENT");
@@ -296,8 +323,8 @@ scenarioTest("observed-azure-layout-failover")(
 );
 scenarioTest("observed-azure-total-failure")(
     "Azure exhaustion cannot install required fonts or claim Chromium readiness",
-    () => {
-        const { result, elapsed, log } = run("observed-azure-total-failure", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-azure-total-failure", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/AZURE_TOTAL_FAILURE_VERIFIED exit=(100|124)/);
@@ -311,8 +338,8 @@ scenarioTest("observed-azure-total-failure")(
 );
 scenarioTest("observed-azure-security-unavailable")(
     "Azure required security index failure cannot enter download or readiness",
-    () => {
-        const { result, elapsed, log } = run("observed-azure-security-unavailable", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-azure-security-unavailable", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toMatch(/AZURE_SECURITY_SOURCE_FAILURE_VERIFIED exit=(100|124)/);
@@ -325,8 +352,8 @@ scenarioTest("observed-azure-security-unavailable")(
 );
 scenarioTest("observed-azure-unsafe-rejected")(
     "Azure unsafe field spellings are rejected before acquisition",
-    () => {
-        const { result, log } = run("observed-azure-unsafe-rejected", 650000);
+    async () => {
+        const { result, log } = await run("observed-azure-unsafe-rejected", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("AZURE_UNSAFE_SOURCE_REJECTED cases=8");
         expect(log).not.toContain("APT-MIRROR stage=");
@@ -336,8 +363,8 @@ scenarioTest("observed-azure-unsafe-rejected")(
 );
 
 scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded legacy setup without mirror failover",
-    () => {
-        const { result, elapsed, log } = run("observed-lookalike-rejected", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-lookalike-rejected", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
         expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
@@ -350,8 +377,8 @@ scenarioTest("observed-lookalike-rejected")("observed lookalike stays on bounded
     }, 660000);
 
 scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before legacy acquisition or readiness",
-    () => {
-        const { result, elapsed, log } = run("observed-unsafe-rejected", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-unsafe-rejected", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("APT-MIRROR unsafe source; refusing acquisition");
@@ -363,8 +390,8 @@ scenarioTest("observed-unsafe-rejected")("observed unsafe metadata fails before 
 
 scenarioTest("observed-total-failure-no-legacy")(
     "observed layout total transport failure cannot enter legacy or readiness",
-    () => {
-        const { result, elapsed, log } = run("observed-total-failure-no-legacy", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-total-failure-no-legacy", 650000);
         expect(result.status).toBe(0);
         expect(log).toContain("PREPARED_INPUTS_VERIFIED");
         expect(log).toContain("PREPARED_PUBLIC_WARMUP_UNAVAILABLE native-exit=100");
@@ -392,8 +419,8 @@ scenarioTest("observed-total-failure-no-legacy")(
 
 scenarioTest("observed-partial-fallback")(
     "an optional backports refusal remains a partial native failure",
-    () => {
-        const { result, elapsed, log } = run("observed-partial-fallback", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-partial-fallback", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE");
@@ -411,8 +438,8 @@ scenarioTest("observed-partial-fallback")(
 
 scenarioTest("observed-base-only-fallback")(
     "a satisfiable signed base-only transaction keeps an updates refusal unclassified",
-    () => {
-        const { result, elapsed, log } = run("observed-base-only-fallback", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("observed-base-only-fallback", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
@@ -433,26 +460,27 @@ scenarioTest("observed-base-only-fallback")(
 );
 
 for (const scenario of ["observed-west-primary-ready", "observed-west-failover"]) {
-    scenarioTest(scenario)("captured west source acquires missing bytes and hands off to Firefox: " + scenario, () => {
-        const { result, elapsed, log } = run(scenario, 650000);
-        expect(result.status).toBe(0);
-        expect(elapsed).toBeLessThan(610000);
-        expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
-        expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
-        expect(log).toContain("APT-MIRROR profile=west-resolute-priority1 ");
-        expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
-        expect(log).toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
-        expect(log.match(/APT-MIRROR stage=install-no-download exit=0/g)).toHaveLength(1);
-        if (scenario === "observed-west-primary-ready") {
-            expect(log).toContain("WEST_PRIMARY_NATIVE_BYTES_INSTALLED_WITHOUT_RETRY");
-            expect(log).not.toMatch(/APT-MIRROR stage=(retry-update|download-retry)/);
-        } else {
-            expect(log).toContain("WEST_CONFIGURED_CANDIDATE_NATIVE_BYTES_INSTALLED");
-            expect(log).toContain("APT-MIRROR stage=download-first exit=124");
-            expect(log.match(/APT-MIRROR stage=download-retry exit=0/g)).toHaveLength(1);
-            expect(log).toMatch(/https:\/\/archive.ubuntu.com\/ubuntu.*lsof/);
-        }
-    }, 660000);
+    scenarioTest(scenario)("captured west source acquires missing bytes and hands off to Firefox: " + scenario,
+        async () => {
+            const { result, elapsed, log } = await run(scenario, 650000);
+            expect(result.status).toBe(0);
+            expect(elapsed).toBeLessThan(610000);
+            expect(log).toContain("OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT");
+            expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
+            expect(log).toContain("APT-MIRROR profile=west-resolute-priority1 ");
+            expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
+            expect(log).toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
+            expect(log.match(/APT-MIRROR stage=install-no-download exit=0/g)).toHaveLength(1);
+            if (scenario === "observed-west-primary-ready") {
+                expect(log).toContain("WEST_PRIMARY_NATIVE_BYTES_INSTALLED_WITHOUT_RETRY");
+                expect(log).not.toMatch(/APT-MIRROR stage=(retry-update|download-retry)/);
+            } else {
+                expect(log).toContain("WEST_CONFIGURED_CANDIDATE_NATIVE_BYTES_INSTALLED");
+                expect(log).toContain("APT-MIRROR stage=download-first exit=124");
+                expect(log.match(/APT-MIRROR stage=download-retry exit=0/g)).toHaveLength(1);
+                expect(log).toMatch(/https:\/\/archive.ubuntu.com\/ubuntu.*lsof/);
+            }
+        }, 660000);
 }
 
 for (const scenario of [
@@ -460,34 +488,35 @@ for (const scenario of [
     "observed-west-missing-candidate",
     "observed-west-unsuitable-candidate",
 ]) {
-    scenarioTest(scenario)("captured west source cannot reach Firefox without a usable candidate: " + scenario, () => {
-        const shortControl = scenario !== "observed-west-failed-candidate";
-        const { result, elapsed, log } = run(scenario, shortControl ? 240000 : 650000);
-        expect(result.status).toBe(0);
-        expect(elapsed).toBeLessThan(shortControl ? 230000 : 610000);
-        expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
-        expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
-        expect(log).toContain("WEST_REQUIRED_PACKAGE_MISSING_NO_FIREFOX scenario=" + scenario);
-        if (shortControl) {
-            expect(log).toContain("WEST_NEGATIVE_TEST_ONLY_BUDGET_SECONDS=120");
-            expect(log).toContain("WEST_INELIGIBLE_CANDIDATE_NATIVE_FAILURE scenario=" + scenario + " exit=124");
-            expect(log).toMatch(/Direct-runner setup outcome: .*exit=124 .*aggregate-budget=120s/);
-            expect(log).not.toContain("APT-MIRROR stage=download-retry");
-        } else {
-            expect(log).toContain("WEST_FAILED_CANDIDATE_NATIVE_FAILURE");
-            expect(log).toContain("APT-MIRROR stage=retry-update exit=100");
-        }
-        const outcome = log.split("WEST_SETUP_CONTROL_COMPLETE")[1];
-        expect(outcome).not.toContain("Direct-runner stage: ready");
-        expect(outcome).not.toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
-        expect(outcome).not.toContain('"browserEngine":"firefox"');
-        expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
-    }, 660000);
+    scenarioTest(scenario)("captured west source cannot reach Firefox without a usable candidate: " + scenario,
+        async () => {
+            const shortControl = scenario !== "observed-west-failed-candidate";
+            const { result, elapsed, log } = await run(scenario, shortControl ? 240000 : 650000);
+            expect(result.status).toBe(0);
+            expect(elapsed).toBeLessThan(shortControl ? 230000 : 610000);
+            expect(log).toContain("WEST_CAPTURED_LAYOUT_VERIFIED");
+            expect(log).toContain("WEST_HOST_SOURCES_AND_KEYRING_UNCHANGED");
+            expect(log).toContain("WEST_REQUIRED_PACKAGE_MISSING_NO_FIREFOX scenario=" + scenario);
+            if (shortControl) {
+                expect(log).toContain("WEST_NEGATIVE_TEST_ONLY_BUDGET_SECONDS=120");
+                expect(log).toContain("WEST_INELIGIBLE_CANDIDATE_NATIVE_FAILURE scenario=" + scenario + " exit=124");
+                expect(log).toMatch(/Direct-runner setup outcome: .*exit=124 .*aggregate-budget=120s/);
+                expect(log).not.toContain("APT-MIRROR stage=download-retry");
+            } else {
+                expect(log).toContain("WEST_FAILED_CANDIDATE_NATIVE_FAILURE");
+                expect(log).toContain("APT-MIRROR stage=retry-update exit=100");
+            }
+            const outcome = log.split("WEST_SETUP_CONTROL_COMPLETE")[1];
+            expect(outcome).not.toContain("Direct-runner stage: ready");
+            expect(outcome).not.toContain("WEST_FIREFOX_TEST_HANDOFF_EXECUTED");
+            expect(outcome).not.toContain('"browserEngine":"firefox"');
+            expect(outcome).not.toContain("APT-MIRROR stage=install-no-download");
+        }, 660000);
 }
 
 for (const [scenario, reason] of Object.entries(microsoftControls)) {
-    scenarioTest(microsoftCase)(scenario + " fails during Ubuntu admission", () => {
-        const { result, log } = run(scenario, 60000);
+    scenarioTest(microsoftCase, scenario)(scenario + " fails during Ubuntu admission", async () => {
+        const { result, log } = await run(scenario, 60000);
         expect(result.status).toBe(80);
         expect(log).toContain("FIXTURE_PROVISIONING_FAILURE");
         expect(log).toContain(reason);
@@ -500,8 +529,8 @@ for (const [scenario, reason] of Object.entries(microsoftControls)) {
 
 scenarioTest("microsoft-unrelated-403")(
     "a proven unrelated Microsoft 403 is excluded only from private package resolution",
-    () => {
-        const { result, elapsed, log } = run("microsoft-unrelated-403", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("microsoft-unrelated-403", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("proof=microsoft-source-independence status=established");
@@ -537,8 +566,8 @@ scenarioTest("microsoft-unrelated-403")(
 
 scenarioTest("microsoft-only-no-ubuntu")(
     "a usable third-party index cannot trigger repeated installs without an Ubuntu archive",
-    () => {
-        const { result, elapsed, log } = run("microsoft-only-no-ubuntu", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("microsoft-only-no-ubuntu", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("MICROSOFT_ONLY_ARCHIVE_UNAVAILABLE exit=79");
@@ -555,8 +584,8 @@ scenarioTest("microsoft-only-no-ubuntu")(
 
 scenarioTest("install-failure")(
     "a native installation failure retains its diagnostic and is not an archive outage",
-    () => {
-        const { result, elapsed, log } = run("install-failure", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("install-failure", 650000);
         expect(result.status).toBe(0);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("UNRELATED_INSTALL_FAILURE_VERIFIED exit=100");
@@ -571,8 +600,8 @@ scenarioTest("install-failure")(
 );
 
 for (const scenario of ["unavailable", "slow"]) {
-    scenarioTest(scenario)(`${scenario} sources fail inside the aggregate deadline with APT evidence`, () => {
-        const { result, elapsed, log } = run(scenario, 30000);
+    scenarioTest(scenario)(`${scenario} sources fail inside the aggregate deadline with APT evidence`, async () => {
+        const { result, elapsed, log } = await run(scenario, 30000);
         expect(result.status).not.toBeNull();
         expect(result.status).not.toBe(0);
         expect(elapsed).toBeLessThan(18000); // 15s aggregate + container scheduling overhead
@@ -598,8 +627,8 @@ for (const scenario of ["unavailable", "slow"]) {
     }, 40000);
 }
 
-scenarioTest("missing")("a real warm browser cache cannot hide a removed required dependency", () => {
-    const { result, elapsed, log } = run("missing", 650000);
+scenarioTest("missing")("a real warm browser cache cannot hide a removed required dependency", async () => {
+    const { result, elapsed, log } = await run("missing", 650000);
     expect(result.status).toBe(1);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("PREPARED_INPUTS_VERIFIED");
@@ -615,8 +644,8 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 
-scenarioTest("nonroot-success")("a nonroot runner retains its own cache and executes the locked Firefox", () => {
-    const { result, elapsed, log } = run("nonroot-success", 650000);
+scenarioTest("nonroot-success")("a nonroot runner retains its own cache and executes the locked Firefox", async () => {
+    const { result, elapsed, log } = await run("nonroot-success", 650000);
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("stage=ready exit=0");
@@ -625,8 +654,8 @@ scenarioTest("nonroot-success")("a nonroot runner retains its own cache and exec
 
 scenarioTest("nonroot-playwright-slow")(
     "nonroot Playwright acquisition closes its tee pipeline and root acquisition within the budget",
-    () => {
-        const { result, log } = run("nonroot-playwright-slow", 850000);
+    async () => {
+        const { result, log } = await run("nonroot-playwright-slow", 850000);
         expect(result.status).toBe(0);
         const record = JSON.parse(log.split("NONROOT_PIPELINE_OUTCOME ")[1].split("\n")[0]);
         expect([124, 137]).toContain(record.exit);
@@ -638,8 +667,8 @@ scenarioTest("nonroot-playwright-slow")(
 
 scenarioTest("missing-unusable-browser")(
     "a present but unusable Chromium cache fails before the missing-package control",
-    () => {
-        const { result, elapsed, log } = run("missing-unusable-browser", 650000);
+    async () => {
+        const { result, elapsed, log } = await run("missing-unusable-browser", 650000);
         expect(result.status).toBe(80);
         expect(elapsed).toBeLessThan(610000);
         expect(log).toContain("PREPARED_BROWSER_MADE_UNUSABLE cache-present=true");
@@ -653,8 +682,8 @@ scenarioTest("missing-unusable-browser")(
 );
 
 for (const scenario of ["prepared-inputs-missing", "prepared-inputs-mismatched"]) {
-    scenarioTest(scenario)(`${scenario} fails at provisioning before any observed-layout outcome`, () => {
-        const { result, elapsed, log } = run(scenario, 30000);
+    scenarioTest(scenario)(`${scenario} fails at provisioning before any observed-layout outcome`, async () => {
+        const { result, elapsed, log } = await run(scenario, 30000);
         expect(result.status).toBe(80);
         expect(elapsed).toBeLessThan(30000);
         expect(log).toContain("FIXTURE_PROVISIONING_FAILURE prepared inputs missing or invalid");
