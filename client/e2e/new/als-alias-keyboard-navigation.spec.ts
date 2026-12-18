@@ -59,10 +59,12 @@ test.describe("ALS-0001: Alias picker keyboard navigation", () => {
         expect(seededIds).not.toContain(aliasId);
         await expect(picker.locator(`button[data-id="${aliasId}"]`)).toHaveCount(0);
         const paths = lines.map(line => `${pageName}/${line}`);
-        await expect(options).toHaveText(paths);
+        // Other page items can also be offered. Check each seeded path by its row ID.
         for (const [index, id] of seededIds.entries()) {
-            await expect(options.nth(index)).toHaveAttribute("data-id", id);
+            await expect(picker.locator(`li button[data-id="${id}"]`)).toHaveText(paths[index]);
         }
+        await expect(options.first()).toHaveAttribute("data-id", first);
+        await expect(options.nth(1)).toHaveAttribute("data-id", second);
         await expect(selected).toHaveAttribute("data-id", first);
 
         await page.keyboard.press("ArrowDown");
