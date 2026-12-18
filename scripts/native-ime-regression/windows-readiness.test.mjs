@@ -74,7 +74,7 @@ async function exercise(t, mode, seconds, ready) {
         "$ErrorActionPreference = 'Stop'",
         '. "$env:HELPER"',
         'Wait-LocalhostReadiness -Urls ($env:TARGETS -split ",") -Source $env:REVISION -EvidencePath $env:EVIDENCE'
-            + " -DeadlineSeconds " + seconds,
+        + " -DeadlineSeconds " + seconds,
         "Write-Output 'identity-gate-reached'",
     ].join("; ");
     const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
@@ -142,7 +142,7 @@ for (const [mode, expected, seconds = 2] of [
 }
 
 test("alternating failures never accumulate into readiness", async t => {
-    const { hits, samples } = await exercise(t,"alternate", 2, false);
+    const { hits, samples } = await exercise(t, "alternate", 2, false);
     assert.ok(hits.every(n => n >= 2 && n === hits[0]));
     assert.deepEqual(samples[3 + hits[0] % 2], { result: "non-200", statusCode: 503 });
     assert.deepEqual(samples[4 - hits[0] % 2], { result: "ok", statusCode: 200 });
