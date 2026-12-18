@@ -148,6 +148,35 @@ unrelated. Corrected-head dispatches use the validated PR context. The standalon
 infrastructure workflow runs daily and can also be dispatched manually. No
 scenario, deadline, readiness check, or negative control is removed.
 
+### Hosted exercise evidence
+
+The exercise step checks its four selections against the fixture's
+[profile manifest](../scripts/tests/fixtures/direct-runner-os/groups.json).
+The groups select 9, 8, 5 and 5 cases. Group 2 also requires all three signed
+Microsoft admission controls. The supervisor requires one fresh create,
+start, expected Docker exit and completed assertion callback per case, plus
+a zero Vitest process exit per group. A rejected request can be the expected
+native outcome of a passing control.
+
+Only the adjacent group 1 total-failure and partial-fallback controls run
+concurrently within a group. Both deliberately stall the first package
+download under its original 150-second supervisor. They use separate
+containers and clocks. The shared provisioning deadline still covers every
+create. Compare the Buildx evidence timestamps (monotonic nanoseconds) and
+group elapsed milliseconds on the same source and cache conditions.
+
+The supervisor streams sanitized progress and retains per-group logs under
+`job_logs/direct-runner-os-regression-*.log`. Fixed reason codes distinguish
+fixture admission failures, exit 80 causes and assertion families. The supervisor
+rejects unknown reasons and checks expected refusals against their scenario.
+Raw process output and assertion payloads stay out of the logs.
+On interrupt it records the
+unfinished scenarios and latest observed phases before terminating worker
+process groups and reclaiming containers by the invocation's unique label.
+The workflow shell tests in `scripts/tests/test_ubuntu_mirror_groups.py`
+exercise controlled consumers. Hosted Docker and browser evidence remains
+necessary to assess the timing change.
+
 ### Prepared fixture inputs and timed controls
 
 The fixture image has a separate provisioning stage for the three observed-layout
@@ -191,3 +220,41 @@ container. The replay serves only those verified bytes and the natively resolved
 `lsof` package. Live public index access is disabled during the timed phases.
 Both refusal outcomes and the unrelated-source Firefox launch remain mandatory;
 a timeout or missing specific refusal evidence cannot satisfy a control.
+
+### Nonroot installation evidence for #6194
+
+The reported main run timed out during nonroot package installation. The
+available baseline does not identify a failing package or mirror. On
+`8fccd87a347d34b997348039d10aef869e6cf27e`, the default source layout takes
+the strict update and Ubuntu index preflight path. Missing utilities trigger
+a public APT install with up to three invocations, each allowing three fetch
+retries under one setup deadline. Public transfer latency is a hypothesis.
+
+Group 2 now also requires `nonroot-unavailable` whenever it selects
+`nonroot-success`. Each uses a fresh container and the signed Ubuntu replay
+to remove public APT transfers from the timed transaction. The fixture
+discards planning lists and cached archives before the runner invokes setup.
+APT checks the signed indexes and package hashes again. Elapsed phase records
+distinguish the Ubuntu index, the replay's lsof response (200 or 503), dpkg
+configuration, verification and browser readiness. The 503 control requires
+native exit 100, no readiness and rejection by the acquisition gate.
+
+The first action checks out the explicit pull request head only for a
+same-repository PR. Fork PRs and other events use `github.sha` and run the
+same groups and gate. Their `DEFAULT_SOURCE_START` and `DEFAULT_SOURCE_PASS`
+records cannot attest a standalone PR head.
+
+Run the focused suite from a Git checkout with a resolvable HEAD, Python 3,
+Node.js and the locked Vitest dev dependencies. The offline privilege adapter
+exercises the command boundary without invoking host sudo.
+
+```sh
+npm ci --prefix scripts/tests --include=dev --no-audit --no-fund
+APT_DEADLINE_REAL_SUDO=0 python3 -m unittest discover -s scripts/tests -p 'test_ubuntu_mirror*.py' -v
+```
+
+The hosted comparison is pending. Retain the same-repository exercise step's matching
+`AC_TEST_START` and `AC_TEST_PASS` head, run and attempt, all 27 assertion
+outcomes, four additional controls, group exits and cleanup result. Compare
+native exits and elapsed times separately from assertion results. A pass
+cannot establish the cause of the earlier timeout.

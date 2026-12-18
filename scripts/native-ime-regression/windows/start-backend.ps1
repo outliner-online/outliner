@@ -10,6 +10,8 @@ $output = Join-Path (Get-Location) 'artifacts/windows-linux-backend'
 $nativeOutput = Join-Path (Get-Location) 'artifacts/windows-native-ime'
 New-Item -ItemType Directory -Force $output, "$nativeOutput/geckodriver" | Out-Null
 $app = (Resolve-Path 'work/native-ime-app').Path
+$harnessSha = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $harnessSha -ne $env:NATIVE_IME_APPLICATION_SHA) { throw 'Harness revision mismatch' }
 $sha = git -C $app rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Application checkout has no resolvable HEAD' }
 if ($env:NATIVE_IME_APPLICATION_SHA -and $env:NATIVE_IME_APPLICATION_SHA -ne $sha) {
@@ -50,18 +52,9 @@ try {
 $verify = Linux-Path ((Resolve-Path 'scripts/poc/windows-linux-backend/verify-services.sh').Path)
 wsl.exe --distribution Ubuntu --user root --exec bash $verify > "$output/linux-readiness.txt" 2>&1
 if ($LASTEXITCODE -ne 0) { throw 'Linux services failed their in-distribution readiness checks; inspect collected service diagnostics' }
-$ready = @{}
-$deadline = [DateTime]::UtcNow.AddMinutes(5)
+. "$PSScriptRoot/localhost-readiness.ps1"
 $urls = @('http://127.0.0.1:7090/','http://127.0.0.1:7093/health','http://127.0.0.1:57070/api/health','http://127.0.0.1:59099/','http://127.0.0.1:58080/')
-do {
-    foreach ($url in $urls) {
-        try { $r = Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3; $ready[$url] = $r.StatusCode -eq 200 } catch { $ready[$url] = $false }
-    }
-    if (@($ready.Values | Where-Object { -not $_ }).Count -eq 0) { break }
-    Start-Sleep -Milliseconds 250
-} while ([DateTime]::UtcNow -lt $deadline)
-@{source=$sha; services=$ready; deadlineSeconds=300} | ConvertTo-Json -Depth 10 | Set-Content "$output/windows-localhost-readiness.json"
-if (@($ready.Values | Where-Object { -not $_ }).Count -gt 0) { throw 'Windows localhost did not reach every Linux Compose service' }
+Wait-LocalhostReadiness -Urls $urls -Source $sha -EvidencePath "$output/windows-localhost-readiness.json" -DeadlineSeconds 300
 # The source Vite actually serves to Windows Firefox must be the evaluated checkout's.
 node "$PSScriptRoot/../verify-served-revision.mjs" $app 'http://127.0.0.1:7090' "$nativeOutput/application-identity.json"
 if ($LASTEXITCODE -ne 0) {
@@ -79,7 +72,7 @@ $label = ([regex]::Match($identityLines[0], ' Source=([0-9a-f]{40})$')).Groups[1
 if ($label -ne $sha) { throw "Running backend image label '$label' is not the evaluated revision $sha" }
 Invoke-WebRequest 'https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-win64.zip' -OutFile "$nativeOutput/geckodriver.zip" -UseBasicParsing
 Expand-Archive "$nativeOutput/geckodriver.zip" "$nativeOutput/geckodriver" -Force
-@{applicationSha=$sha; applicationImageLabel=$label; harnessSha=$env:GITHUB_SHA;
+@{applicationSha=$sha; applicationImageLabel=$label; harnessSha=$harnessSha; attempt=$env:GITHUB_RUN_ATTEMPT;
   run="https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID";
   services='Linux Compose on Ubuntu WSL2; native Windows Firefox';
   note='Current-revision regression; not the archived PoC application pin'} | ConvertTo-Json -Depth 10 | Set-Content "$nativeOutput/application-revision.json"
