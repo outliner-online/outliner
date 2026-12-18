@@ -148,6 +148,35 @@ unrelated. Corrected-head dispatches use the validated PR context. The standalon
 infrastructure workflow runs daily and can also be dispatched manually. No
 scenario, deadline, readiness check, or negative control is removed.
 
+### Hosted exercise evidence
+
+The exercise step checks its four selections against the fixture's
+[profile manifest](../scripts/tests/fixtures/direct-runner-os/groups.json).
+The groups select 9, 8, 5 and 5 cases. Group 2 also requires all three signed
+Microsoft admission controls. The supervisor requires one fresh create,
+start, expected Docker exit and completed assertion callback per case, plus
+a zero Vitest process exit per group. A rejected request can be the expected
+native outcome of a passing control.
+
+Only the adjacent group 1 total-failure and partial-fallback controls run
+concurrently within a group. Both deliberately stall the first package
+download under its original 150-second supervisor. They use separate
+containers and clocks. The shared provisioning deadline still covers every
+create. Compare the Buildx evidence timestamps (monotonic nanoseconds) and
+group elapsed milliseconds on the same source and cache conditions.
+
+The supervisor streams sanitized progress and retains per-group logs under
+`job_logs/direct-runner-os-regression-*.log`. Fixed reason codes distinguish
+fixture admission failures, exit 80 causes and assertion families. The supervisor
+rejects unknown reasons and checks expected refusals against their scenario.
+Raw process output and assertion payloads stay out of the logs.
+On interrupt it records the
+unfinished scenarios and latest observed phases before terminating worker
+process groups and reclaiming containers by the invocation's unique label.
+The workflow shell tests in `scripts/tests/test_ubuntu_mirror_groups.py`
+exercise controlled consumers. Hosted Docker and browser evidence remains
+necessary to assess the timing change.
+
 ### Prepared fixture inputs and timed controls
 
 The fixture image has a separate provisioning stage for the three observed-layout

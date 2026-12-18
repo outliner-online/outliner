@@ -1,0 +1,40 @@
+[
+    {
+        "success": 0,
+        "observed-lookalike-rejected": 0,
+        "observed-total-failure-no-legacy": 0,
+        "observed-partial-fallback": 0,
+        "microsoft-only-no-ubuntu": 0,
+        "unavailable": 100,
+        "missing": 1,
+        "missing-unusable-browser": 80,
+        "nonroot-playwright-slow": 0
+    },
+    {
+        "observed-layout-failover": 0,
+        "observed-unsafe-rejected": 0,
+        "microsoft-unrelated-403": 0,
+        "install-failure": 0,
+        "slow": [
+            124,
+            137
+        ],
+        "prepared-inputs-missing": 80,
+        "prepared-inputs-mismatched": 80,
+        "nonroot-success": 0
+    },
+    {
+        "observed-azure-layout-failover": 0,
+        "observed-azure-total-failure": 0,
+        "observed-azure-unsafe-rejected": 0,
+        "observed-azure-security-unavailable": 0,
+        "observed-base-only-fallback": 0
+    },
+    {
+        "observed-west-primary-ready": 0,
+        "observed-west-failover": 0,
+        "observed-west-failed-candidate": 0,
+        "observed-west-missing-candidate": 0,
+        "observed-west-unsuitable-candidate": 0
+    }
+]
