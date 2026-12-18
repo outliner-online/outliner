@@ -9,6 +9,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, Syste
 Add-Type -Path "$PSScriptRoot/Native.cs"
 Add-Type -AssemblyName Accessibility
 Write-ProbePhase 'assemblies-ready'
+. "$PSScriptRoot/candidate-correlation.ps1"
 function Save-Json($Name, $Object) {
     $json = ConvertTo-Json -InputObject $Object -Depth 30
     $json | Set-Content -Encoding UTF8 "$script:Output/$Name.json"
@@ -185,7 +186,23 @@ function Selected($Candidate) {
     Assert-That ($items.Count -eq 1) 'UIA must expose exactly one selected candidate'
     return $items[0]
 }
-function Require-Candidate($Candidates, $State) {
+function Get-CandidateCorrelation($c, $State, $Anchor) {
+    $fields = 'sessionId','action','compositionId','sequence','composing'
+    $evidence = @{
+        candidate = $c | Select-Object sessionId,action,compositionId,observationSequence,composingBefore
+        ageMs = ([DateTime]::UtcNow - [DateTime]::Parse($c.time).ToUniversalTime()).TotalMilliseconds
+        state = $State | Select-Object -Property $fields
+        starts = @($State.events | Where-Object type -eq 'compositionstart' |
+            Select-Object type,trusted,sessionId,action,compositionId,sequence)
+    }
+    if ($Anchor) { $evidence.anchor = $Anchor | Select-Object -Property $fields }
+    try {
+        $json = ConvertTo-Json -InputObject $evidence -Depth 5 -Compress
+    } catch { throw 'Candidate correlation unavailable: serialization' }
+    return Invoke-CandidateCorrelation $json
+}
+
+function Require-Candidate($Candidates, $State, $Anchor=$null) {
     Assert-That ($Candidates.Count -eq 1) 'Missing or ambiguous visible native candidate window'
     $c = $Candidates[0]
     $modern = $c.automationId -eq 'IME_Candidate_Window' -and $c.pid -ne $script:FirefoxPid -and $c.process -match '^(TextInputHost|InputApp|ctfmon)$'
@@ -193,11 +210,9 @@ function Require-Candidate($Candidates, $State) {
     Assert-That ($modern -or $classic) 'Candidate owner/class is not an established Windows IME host or native Microsoft Candidate UI HWND'
     Assert-That ($c.bounds.width -gt 0 -and $c.bounds.height -gt 0) 'Candidate has no visible bounds'
     Assert-That $State.composing 'No current composition; older composition events cannot satisfy a new session'
-    Assert-That ($c.sessionId -eq $State.sessionId -and $c.action -eq $State.action -and $c.observationSequence -le $State.sequence) 'Candidate belongs to another page session/action or stale telemetry'
-    Assert-That (([DateTime]::UtcNow - [DateTime]::Parse($c.time).ToUniversalTime()).TotalSeconds -lt 15) 'Candidate observation is stale'
-    Assert-That ($c.compositionId -eq $State.compositionId -and $c.composingBefore) 'Candidate observation belongs to a different composition generation'
+    $reason = Get-CandidateCorrelation $c $State $Anchor
+    Assert-That ($reason -ceq 'matched') "Candidate correlation: $reason"
     Assert-That ($State.focused -and $State.documentFocused) 'Firefox textarea lost focus'
-    Assert-That (@($State.events | Where-Object { $_.type -eq 'compositionstart' -and $_.trusted -and $_.compositionId -eq $State.compositionId -and $_.sessionId -eq $State.sessionId }).Count -gt 0) 'No trusted native composition'
     $fgpid = [uint32]0
     [void][Native]::GetWindowThreadProcessId([Native]::GetForegroundWindow(),[ref]$fgpid)
     Assert-That ($fgpid -eq $script:FirefoxPid) 'Firefox is not foreground'

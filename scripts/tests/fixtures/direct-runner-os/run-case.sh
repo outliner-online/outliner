@@ -80,8 +80,23 @@ warm_observed_control() {
   echo OBSERVED_PREPARED_INPUTS_READY_PROBE_ABSENT
 }
 
-warm_microsoft_control() {
+stage_firefox_pool() {
   local snapshot=/fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs
+  node "$snapshot" capture
+  node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs verify
+  start_ubuntu_index_replay "$1"
+  shift
+  # Start with empty lists. Let native APT check signatures, freshness, and
+  # both index and package hashes over the same paths used by setup.
+  apt-get -o APT::Update::Error-Mode=any -o Acquire::Check-Date=true \
+    -o Acquire::Check-Valid-Until=true "$@" update
+  python3 -c 'import sys; sys.path.insert(0, "/fixture/scripts/ci"); import ubuntu_mirror_download as m; print(*m.required("firefox"), sep="\n")' \
+    > /tmp/firefox-packages
+  mapfile -t packages < /tmp/firefox-packages
+  node "$snapshot" packages "${packages[@]}"
+}
+
+warm_microsoft_control() {
   local index=/prepared/lists/archive.ubuntu.com_ubuntu_dists_resolute_main_binary-amd64_Packages.gz
   local -a freshness=()
   export PLAYWRIGHT_BROWSERS_PATH=/prepared/browsers
@@ -93,17 +108,7 @@ warm_microsoft_control() {
     # Exercise APT expiry with untouched signed bytes and a stricter lifetime.
     microsoft-input-expired) freshness=(-o Acquire::Max-ValidTime=1) ;;
   esac
-  node "$snapshot" capture
-  node /fixture/scripts/tests/fixtures/direct-runner-os/prepared-runtime.cjs verify
-  start_ubuntu_index_replay
-  # Start with empty lists. Let native APT check signatures, freshness, and
-  # both index and package hashes over the same paths used by setup.
-  apt-get -o APT::Update::Error-Mode=any -o Acquire::Check-Date=true \
-    -o Acquire::Check-Valid-Until=true "${freshness[@]}" update
-  python3 -c 'import sys; sys.path.insert(0, "/fixture/scripts/ci"); import ubuntu_mirror_download as m; print(*m.required("firefox"), sep="\n")' \
-    > /tmp/firefox-packages
-  mapfile -t packages < /tmp/firefox-packages
-  node "$snapshot" packages "${packages[@]}"
+  stage_firefox_pool "$1" "${freshness[@]}"
   DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "${packages[@]}"
   test "$(dpkg-query -W -f='${Status}' lsof)" = 'install ok installed'
   dpkg --remove --force-depends lsof >/dev/null 2>&1 || true
@@ -393,9 +398,16 @@ start_ubuntu_index_replay() {
     -addext 'subjectAltName=DNS:archive.ubuntu.com,DNS:security.ubuntu.com' \
     -keyout /tmp/ubuntu-snapshot.key -out /usr/local/share/ca-certificates/ubuntu-snapshot.crt >/dev/null 2>&1
   update-ca-certificates >/dev/null
-  node /fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs serve >> /tmp/ubuntu-snapshot.log 2>&1 &
-  snapshot_pid=$!
-  trap 'cat /tmp/ubuntu-snapshot.log; kill "$snapshot_pid" 2>/dev/null || true' EXIT
+  local replay=/fixture/scripts/tests/fixtures/direct-runner-os/ubuntu-index-snapshot.cjs
+  if [[ $1 == nonroot-* ]]; then
+    node "$replay" serve "$1" &
+    snapshot_pid=$!
+    trap 'kill "$snapshot_pid" 2>/dev/null || true' EXIT
+  else
+    node "$replay" serve >> /tmp/ubuntu-snapshot.log 2>&1 &
+    snapshot_pid=$!
+    trap 'cat /tmp/ubuntu-snapshot.log; kill "$snapshot_pid" 2>/dev/null || true' EXIT
+  fi
   for _ in {1..100}; do
     if curl --silent --fail --noproxy '*' http://127.0.0.1:18089/health >/dev/null; then break; fi
     sleep .05
@@ -890,8 +902,18 @@ PY
     assert_no_outage_phase /tmp/partial-fallback-setup.log
     echo OBSERVED_PARTIAL_FALLBACK_RETAINED_NATIVE_FAILURE
     ;;
-  nonroot-success)
+  nonroot-success|nonroot-unavailable)
+    echo NONROOT_SNAPSHOT_CHECK
+    stage_firefox_pool "$1"
+    # Discard planning state so setup must acquire its own authenticated lists and archives.
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+    if dpkg-query -W -f='${Status}' lsof 2>/dev/null | grep -q 'install ok installed'; then exit 1; fi
+    echo NONROOT_COLD_INSTALL
     runuser -u runner -- env E2E_BROWSER=firefox bash /fixture/scripts/setup-direct-runner-os.sh
+    for package in lsof libcairo2-dev; do
+      test "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed'
+    done
+    echo NONROOT_PACKAGES_VERIFIED
     test "$(stat -c %u /home/runner/.cache/ms-playwright)" = "$(id -u runner)"
     cd /fixture/client
     runuser -u runner -- node - <<'NODE'
@@ -903,7 +925,13 @@ const { firefox } = require('playwright');
   await page.setContent('<title>nonroot direct-runner</title>');
   if (await page.title() !== 'nonroot direct-runner') throw new Error('browser assertion failed');
   await browser.close();
-  console.log('INDEPENDENT_NONROOT_FIREFOX_EXECUTED');
+  const fs = require('node:fs');
+  const cache = '/home/runner/.cache/ms-playwright';
+  const executable = fs.realpathSync(firefox.executablePath());
+  const revision = /^\/firefox-(\d+)\//.exec(executable.slice(cache.length))?.[1];
+  const locked = require('./node_modules/playwright-core/browsers.json').browsers.find(b => b.name === 'firefox').revision;
+  if (!executable.startsWith(cache + '/') || revision !== locked) throw new Error('unexpected Firefox');
+  console.log('INDEPENDENT_NONROOT_FIREFOX_EXECUTED', process.getuid(), fs.statSync(cache).uid, revision, locked);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 NODE
     ;;

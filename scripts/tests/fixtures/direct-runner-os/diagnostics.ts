@@ -2,8 +2,17 @@ import { appendFileSync } from "node:fs";
 
 export const journal = process.env.DIRECT_RUNNER_OS_JOURNAL;
 
-export function record(scenario: string, phase: string, status?: number, reason?: string) {
-    if (journal) appendFileSync(journal, JSON.stringify({ scenario, phase, status, reason, time: Date.now() }) + "\n");
+export function record(
+    scenario: string,
+    phase: string,
+    status?: number,
+    reason?: string,
+    evidence?: Record<string, number>,
+) {
+    if (journal) {
+        appendFileSync(journal,
+            JSON.stringify({ scenario, phase, status, reason, evidence, time: Math.floor(performance.now()) }) + "\n");
+    }
 }
 
 export function provisioningFailure(reason: string, message: string): never {
@@ -40,8 +49,21 @@ function fixtureReason(log: string) {
     return "unknown-fixture-failure";
 }
 
-export function recordExit(scenario: string, status: number | null, log: string) {
-    record(scenario, "exit", status ?? -1, status === 80 ? fixtureReason(log) : undefined);
+export function recordExit(scenario: string, status: number | null, log: string, elapsed?: number) {
+    record(scenario, "exit", status ?? -1, status === 80 ? fixtureReason(log) : undefined,
+        elapsed === undefined ? undefined : { elapsed });
+}
+
+export function recordAcquisition(scenario: string, line: string) {
+    if (line === "NONROOT_SNAPSHOT_CHECK") record(scenario, "snapshot-check");
+    if (line === "NONROOT_COLD_INSTALL") record(scenario, "cold-install");
+    if (line === "NONROOT_PACKAGES_VERIFIED") record(scenario, "packages-verified");
+    if (line === "APT-MIRROR legacy-preflight=usable-ubuntu-index") record(scenario, "ubuntu-index");
+    if (line.startsWith("Setting up lsof ")) record(scenario, "lsof-installed");
+    const request = /^UBUNTU_SNAPSHOT_REQUEST status=(200|503) path=\/ubuntu\/pool\/[^ ]+\/lsof_[^/ ]+\.deb$/.exec(
+        line,
+    );
+    if (request) record(scenario, request[1] === "200" ? "ubuntu-lsof-served" : "ubuntu-lsof-unavailable");
 }
 
 function assertionFamily(error: unknown) {
