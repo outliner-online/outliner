@@ -13,8 +13,13 @@ that switching archive endpoints would have repaired the separate security sourc
 The installer gives primary and fallback attempts one shared GNU timeout:
 `APT_ACQUISITION_BUDGET_SECONDS` defaults to 180 seconds and
 `APT_ACQUISITION_SHUTDOWN_GRACE_SECONDS` to 5 seconds. Both are configurable
-positive integers. Native APT still uses two acquisition retries, 15-second HTTP
+positive integers. APT retains two acquisition retries, 15-second HTTP
 and HTTPS timeouts, IPv4, and normal signature and metadata verification.
+Primary installation first runs a download-only pass. Growth of partial
+packages and completed archives reset its 15-second inactivity timer.
+The aggregate deadline still bounds continuous transfers. Success permits
+installation from the authenticated cache. Failure leaves the existing
+fallback path available without interrupting dpkg to change archives.
 
 Each selection clears its old lists and runs native `apt-get update` with
 `APT::Update::Error-Mode=any`. A partial refresh now reports the source,
@@ -41,9 +46,7 @@ Run the existing Docker installer regression from the repository root:
 bash scripts/tests/test-container-os-packages.integration.sh
 ```
 
-The suite retains its original Playwright `v1.64.1-jammy` base. The production
-Dockerfile and scheduled runtime use their existing Playwright `v1.65.2-jammy`
-base. The shared executable is copied to the same production installer path.
+The partial-refresh suite retains its Playwright `v1.64.1-jammy` base. The shared executable is copied to the same production installer path.
 The signed-refresh fixture uses an internal Docker network with no external
 egress so that Jammy's IPv4 resolver has an interface. Local HTTP endpoints bind
 only to loopback. A fresh GPG key signs each Release; native APT reads its
@@ -66,3 +69,21 @@ harness guard covers all seven cases and fails if it interrupts the fixture.
 The pre-existing full-outage, slow-source, missing-package and installed-tool
 controls remain in the same suite. The direct-runner browser acquisition policy
 and dependency versions are independent of this Docker-layer correction.
+
+## Post-refresh package stalls
+
+Run `bash scripts/tests/test-container-package-fetch.sh` separately on the
+production Dockerfile base. The control verifies a real package and payload.
+The progress case streams the signed probe over 18 seconds while the fallback
+returns HTTP 404. It requires primary installation within 25 seconds.
+The recovery case withholds HTTP headers only for primary package requests.
+The outage case stalls both archives and checks that Docker exports no image.
+
+To replay the baseline, mount the installer from `2d6f0376` in place of the
+current installer in the control invocation and pass `baseline` to the fixture.
+The expected exit is 1 after 25 seconds. Both signed indexes were available,
+but Jammy requested the stalled primary package twice without reaching fallback.
+With a download inactivity timer the same fault reaches fallback and
+installs in about 16 seconds under the same 25-second test bound. This
+demonstrates a failure mechanism without identifying the cause of the
+original network stall.
