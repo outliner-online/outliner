@@ -19,7 +19,7 @@ export function assertSuccessfulServedIdentityControl({
     requiredInjectedFaults,
     maxAttempts,
 }) {
-    assert.equal(result.verified, true, "the verifier must report success");
+    assert.equal(result.verified, true, `the verifier must report success: ${JSON.stringify(result.attempts)}`);
     assert.equal(result.trackedModifications, "", "the tracked checkout must be clean");
 
     const requiredPaths = Object.keys(committedByPath);

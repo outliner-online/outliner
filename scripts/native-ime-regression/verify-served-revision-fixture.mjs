@@ -50,7 +50,9 @@ export async function runFixture(mode, maxAttempts = 3) {
     try {
         const output = join(checkout, "identity.json");
         const result = await verifyServedRevision(checkout, `http://127.0.0.1:${server.address().port}`, output, {
-            requestTimeoutMs: 150,
+            // Only the hang controls need a short deadline. Cold fetch initialization
+            // must not consume a retry before the fixture can inject its two resets.
+            requestTimeoutMs: mode === "hang" || mode === "hang-body" ? 150 : 2000,
             overallTimeoutMs: 5000,
             maxAttempts,
         });
