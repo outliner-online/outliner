@@ -17,6 +17,7 @@ import {
     provisioningFailure,
     provisioningTime,
     record,
+    recordAcquisition,
     recordExit,
     verifyFixture,
 } from "./fixtures/direct-runner-os/diagnostics";
@@ -51,6 +52,7 @@ const microsoftControls = {
 };
 const microsoftCase = "microsoft-unrelated-403";
 const offlineCases = new Set([microsoftCase, ...Object.keys(microsoftControls)]);
+const negative = "nonroot-unavailable";
 const preparedContainers = new Set<string>();
 const containerName = (scenario: string) => `outliner-direct-os-${process.pid}-${owner}-${scenario}`;
 let buildContext: string | undefined;
@@ -186,7 +188,8 @@ beforeAll(() => {
         expect(build.status).toBe(0);
         expect(output(build)).toContain("fixture-build cache=local-default");
     }
-    const cases = enabled.has(microsoftCase) ? [...scenarios, ...Object.keys(microsoftControls)] : scenarios;
+    const cases = enabled.has(microsoftCase) ? [...scenarios, ...Object.keys(microsoftControls)] : [...scenarios];
+    if (enabled.has("nonroot-success")) cases.push(negative);
     for (const scenario of cases) {
         const name = containerName(scenario);
         record(scenario, "create");
@@ -263,6 +266,7 @@ async function run(scenario: string, limit: number) {
         });
         if (journal) {
             createInterface({ input: stream }).on("line", line => {
+                if (scenario === "nonroot-success" || scenario === negative) recordAcquisition(scenario, line);
                 const phase = /^(?:Direct-runner stage: |APT-MIRROR stage=)([a-z-]+)(?: |$)/.exec(line)?.[1];
                 if (phase && !line.includes(" exit=")) record(scenario, phase);
                 if (line.startsWith("PREPARED_PUBLIC_WARMUP_UNAVAILABLE ")) record(scenario, "offline-install");
@@ -275,8 +279,10 @@ async function run(scenario: string, limit: number) {
     );
     const elapsed = performance.now() - started;
     const log = Buffer.concat([...stdout, ...stderr]).toString();
-    recordExit(scenario, result.status, log);
-    if (!journal) console.log(`${scenario}: elapsed=${elapsed}ms exit=${result.status}\n${log}`);
+    recordExit(scenario, result.status, log, Math.round(elapsed));
+    if (!journal && (scenario === "nonroot-success" || scenario === negative)) {
+        console.log(scenario, Math.round(elapsed), result.status);
+    } else if (!journal) console.log(`${scenario}: elapsed=${elapsed}ms exit=${result.status}\n${log}`);
     if (error || result.status !== 0) {
         spawnSync("docker", ["rm", "-f", name], { timeout: 10000, killSignal: "SIGKILL" });
     }
@@ -644,12 +650,39 @@ scenarioTest("missing")("a real warm browser cache cannot hide a removed require
     expect(negativeLog).not.toContain("stage=ready");
 }, 660000);
 
+scenarioTest("nonroot-success", negative)("a missing signed pool object stops nonroot installation", async () => {
+    const { result, elapsed, log } = await run(negative, 650000);
+    expect(result.status).toBe(100);
+    expect(elapsed).toBeLessThan(610000);
+    expect(log).toContain("APT-MIRROR legacy-preflight=usable-ubuntu-index");
+    expect(log).toContain("Direct-runner setup outcome: stage=apt-install");
+    expect(log).toMatch(/UBUNTU_SNAPSHOT_REQUEST status=503 path=\/ubuntu\/pool\/.*\/lsof_.*\.deb/);
+    expect(log).not.toMatch(/stage=ready|stage: ready|playwright-browser|INDEPENDENT_NONROOT|"status":"launched"/);
+}, 660000);
+
 scenarioTest("nonroot-success")("a nonroot runner retains its own cache and executes the locked Firefox", async () => {
     const { result, elapsed, log } = await run("nonroot-success", 650000);
     expect(result.status).toBe(0);
     expect(elapsed).toBeLessThan(610000);
     expect(log).toContain("stage=ready exit=0");
-    expect(log).toContain("INDEPENDENT_NONROOT_FIREFOX_EXECUTED");
+    expect(log).toContain("NONROOT_COLD_INSTALL");
+    expect(log).toContain("APT-MIRROR legacy-preflight=usable-ubuntu-index");
+    expect(log).toContain("Direct-runner stage: apt-install");
+    expect(log).toMatch(/UBUNTU_SNAPSHOT_REQUEST status=200 path=\/ubuntu\/pool\/.*\/lsof_.*\.deb/);
+    expect(log).toContain("Setting up lsof");
+    expect(log).toContain("NONROOT_PACKAGES_VERIFIED");
+    expect(log).toMatch(/"browserEngine":"firefox".*"status":"launched"/);
+    const proof = /^INDEPENDENT_NONROOT_FIREFOX_EXECUTED ([1-9]\d*) ([1-9]\d*) ([1-9]\d*) ([1-9]\d*)$/m.exec(log);
+    expect(proof).toBeTruthy();
+    const [, uid, owner, revision, locked] = proof!;
+    expect(uid).toBe(owner);
+    expect(revision).toBe(locked);
+    record("nonroot-success", "authenticated", undefined, undefined, {
+        uid: Number(uid),
+        owner: Number(owner),
+        revision: Number(revision),
+        locked: Number(locked),
+    });
 }, 660000);
 
 scenarioTest("nonroot-playwright-slow")(

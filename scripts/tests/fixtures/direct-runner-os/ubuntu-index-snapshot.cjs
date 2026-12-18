@@ -98,6 +98,12 @@ function serve() {
             if (!hosts.has(url.hostname) || !["http:", "https:"].includes(url.protocol)) {
                 throw new Error("unsupported replay request");
             }
+            if (process.argv[3] === "nonroot-unavailable" && /\/lsof_[^/]+\.deb$/.test(url.pathname)) {
+                response.writeHead(503);
+                response.end();
+                console.log("UBUNTU_SNAPSHOT_REQUEST status=503 path=" + url.pathname);
+                return;
+            }
             const target = path.resolve(directory, "." + decodeURIComponent(url.pathname));
             if (!target.startsWith(directory + "/ubuntu/") || !fs.statSync(target).isFile()) {
                 throw new Error("snapshot miss");
