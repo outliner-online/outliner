@@ -274,7 +274,8 @@ class Unsupported(unittest.TestCase):
             'missing-unusable-browser','prepared-inputs-missing','prepared-inputs-mismatched',
             'observed-azure-layout-failover','observed-azure-total-failure','observed-azure-unsafe-rejected','observed-azure-security-unavailable',
             'nonroot-success','nonroot-playwright-slow']))
-        self.assertIn(b'wait "$pid" || status=$?',infrastructure)
+        self.assertEqual([len(group) for group in groups], [9, 8, 5, 5])
+        self.assertIn(b'exec python3 scripts/ci/direct-runner-groups.py "${groups[@]}"', infrastructure)
         self.assertRegex(infrastructure, rb'path: \|\n\s+job_logs/direct-runner-os-regression\*\.log\n\s+job_logs/runner-public-apt-evidence\.json')
         self.assertIn(b'    timeout-minutes: 30\n',infrastructure)
         text=(ROOT/'scripts/setup-direct-runner-os.sh').read_text()
