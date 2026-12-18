@@ -12,7 +12,55 @@ const sha256 = value => createHash("sha256").update(value).digest("hex");
 
 // This is the test oracle for the real-transport fixture. It deliberately uses
 // fixture-owned bytes and transport observations rather than trusting verified.
-export function assertSuccessfulServedIdentityControl({
+export function assertSuccessfulServedIdentityControl(control) {
+    try {
+        checkControl(control);
+    } catch (error) {
+        // Never print assertion operands, URLs, exception text or response data.
+        throw new Error(JSON.stringify(diagnostic(control, error.operator)));
+    }
+}
+
+function diagnostic({ result, transportObservations, committedByPath }, operator) {
+    const limit = 24; // Eight required files, three attempts each.
+    const known = (value, choices) => choices.includes(value) ? value : "other";
+    const number = value => Number.isSafeInteger(value) ? value : undefined;
+    const code = value =>
+        value === undefined
+            ? undefined
+            : known(value, [...transientCodes, "OVERALL_TIMEOUT", "EPIPE", "ETIMEDOUT", "EPERM"]);
+    const identity = entry => ({
+        path: known(entry.path, Object.keys(committedByPath)),
+        attempt: number(entry.attempt),
+    });
+    const requests = transportObservations.slice(0, limit).map(request => ({
+        ...identity(request),
+        outcome: known(request.outcome, ["served", "reset", "missing", "hang", "hang-body"]),
+    }));
+    return {
+        kind: result.verified === true ? "oracle" : known(result.failure?.kind, ["unavailable", "mismatch"]),
+        code: code(result.failure?.code),
+        assertion: operator,
+        attemptCount: result.attempts.length,
+        requestCount: transportObservations.length,
+        attempts: result.attempts.slice(0, limit).map(entry => {
+            const matches = requests.filter(request =>
+                request.path === entry.path && request.attempt === entry.attempt
+            );
+            return {
+                ...identity(entry),
+                phase: known(entry.phase, ["request", "body", "received"]),
+                status: number(entry.status),
+                code: code(entry.error?.code),
+                elapsedMs: number(entry.elapsedMs),
+                fixture: matches.length > 1 ? "ambiguous" : matches[0]?.outcome ?? "unmatched",
+            };
+        }),
+        requests,
+    };
+}
+
+function checkControl({
     result,
     committedByPath,
     transportObservations,
@@ -43,6 +91,9 @@ export function assertSuccessfulServedIdentityControl({
     const attemptsByPath = new Map(requiredPaths.map(path => [path, []]));
     result.attempts.forEach((attempt, index) => {
         const transport = transportObservations[index];
+        assert.equal(attempt.path, requiredPaths[Math.max(0, index - requiredInjectedFaults)]);
+        assert.equal(attempt.attempt, transport.attempt, "fixture must observe the exact retry");
+        assert.equal(transport.outcome, index < requiredInjectedFaults ? "reset" : "served");
         assert.equal(attempt.path, transport.path, `attempt ${index + 1} must correspond to its transport request`);
         assert.ok(attemptsByPath.has(attempt.path), `attempt ${index + 1} must target a required file`);
         attemptsByPath.get(attempt.path).push(attempt);
