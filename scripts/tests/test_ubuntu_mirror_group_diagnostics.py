@@ -1,4 +1,5 @@
 """Feed controlled failures through the actual TypeScript journal and workflow step."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +48,31 @@ if (names.includes("success")) {
 
 
 class Diagnostics(unittest.TestCase):
+    def test_standalone_env_collects_real_acquisition_spec(self):
+        # Preserve the config ancestry without relying on the checkout's client
+        # install. A misplaced helper otherwise inherits client/$app settings.
+        spec = "env-direct-runner-os-acquisition-5921b0ad.spec.ts"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tests = root / "scripts/tests"
+            for path in ("client/tsconfig.json", "scripts/tsconfig.json", "scripts/tests/tsconfig.json",
+                         "scripts/tests/package.json", "scripts/tests/vitest.config.ts", f"scripts/tests/{spec}",
+                         "scripts/tests/fixtures/direct-runner-os/diagnostics.ts",
+                         "scripts/tests/fixtures/direct-runner-os/groups.json"):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, root / path)
+            (tests / "node_modules").symlink_to(ROOT / "scripts/tests/node_modules")
+            # Static listing reads source without transforming imported modules.
+            result = subprocess.run(
+                ["npx", "--no-install", "vitest", "list", spec, "--no-static-parse", "--json"],
+                cwd=tests, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cases = json.loads(result.stdout)
+            self.assertEqual(len(cases), 30)
+            self.assertEqual(len({case["name"] for case in cases}), 30)
+            self.assertEqual({Path(case["file"]) for case in cases}, {tests / spec})
+
+
     def test_attributed_failure_categories_without_payloads(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
