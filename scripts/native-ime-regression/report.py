@@ -89,18 +89,40 @@ WINDOWS_CONTROLS = {"production-1-confirm": 3, "production-1-cancel": 1, "produc
                     "production-2-cancel": 1}
 
 
-def standalone_verified(directory):
-    evidence = load(directory / "second-correlation.json") or {}
+def standalone_verified(directory, results):
+    # results is independently checked against the job, harness and served revision.
+    expected = {key: results.get(key) for key in ("sha", "run", "attempt")}
+    expected.update(sessionId=results.get("standaloneSessionId"), action="standalone")
+    if not all(isinstance(value, str) and value.strip() for value in expected.values()):
+        return False
+
+    def current(record):
+        return isinstance(record, dict) and all(record.get(k) == v for k, v in expected.items())
+
+    evidence = load(directory / "second-correlation.json")
+    if not current(evidence):
+        return False
     order = [evidence.get(k) for k in ("anchorSequence", "candidateSequence", "finalSequence")]
     if (evidence.get("selected") is not True or type(evidence.get("generation")) is not int
             or evidence["generation"] < 2 or not all(type(n) is int for n in order)
             or not 0 < order[0] <= order[1] <= order[2]):
         return False
-    controls = ("direct-latin", "missing-candidate", "unchanged-selection", "stale-candidate",
-                "captured-after-disappearance", "committed-unicode-only", "direct-latin-after-japanese",
-                "old-generation", "session-mismatch", "action-mismatch", "stale-observation",
-                "before-anchor", "after-state")
-    return all((load(directory / f"control-{name}.json") or {}).get("rejected") is True for name in controls)
+    absent = "Missing or ambiguous visible native candidate window"
+    inactive = "No current composition; older composition events cannot satisfy a new session"
+    reasons = {
+        "direct-latin": absent, "missing-candidate": absent, "stale-candidate": absent,
+        "direct-latin-after-japanese": absent, "captured-after-disappearance": inactive,
+        "committed-unicode-only": inactive, "unchanged-selection": "Unchanged selection cannot count as navigation",
+        "old-generation": "Candidate correlation: generation-mismatch",
+    }
+    for name in ("session-mismatch", "action-mismatch", "stale-observation", "before-anchor", "after-state"):
+        reasons[name] = f"Candidate correlation: {name}"
+    for name, reason in reasons.items():
+        control = load(directory / f"control-{name}.json")
+        if (not current(control) or control.get("control") != name or control.get("rejected") is not True
+                or control.get("reason") != reason):
+            return False
+    return True
 
 
 def current_windows_run(results, revision, identity):
@@ -160,7 +182,7 @@ def windows(directory):
         if action in actions and (len(rejected) != count or not all(rejected)):
             actions[action] = "FAILED"
     ok = (current
-          and standalone_verified(directory) and len(scenarios) == len(WINDOWS_CONTROLS)
+          and standalone_verified(directory, results) and len(scenarios) == len(WINDOWS_CONTROLS)
           and set("ABCDEFGHIJK") <= set(proven) and all(v == "PROVEN" for v in proven.values())
           and all(actions.get(action) == "PROVEN" for action in WINDOWS_CONTROLS))
     lines = ["## Windows Firefox + Microsoft Japanese IME native regression", "",

@@ -74,14 +74,19 @@ user_pref("marionette.port", 2828);
     Start-Sleep -Seconds 1
     Send-Romaji 'abc'
     $latin = Wait-State { param($s) $s.value -eq 'abc' -and $s.focused -and $s.documentFocused } 'Latin SendInput did not reach Firefox within 10 seconds'
+    $standaloneSessionId = $latin.sessionId
+    Assert-That ($standaloneSessionId -cmatch '^[0-9a-f-]{36}$' -and $latin.action -ceq 'standalone') 'Invalid standalone fixture identity'
+    $missingWindow = 'Missing or ambiguous visible native candidate window'
+    $inactive = 'No current composition; older composition events cannot satisfy a new session'
     Save-Json 'latin-desktop-probe' $latin
     Assert-That ($latin.focused -and $latin.documentFocused -and $latin.value -eq 'abc') 'Real desktop keyboard input did not reach focused Firefox textarea'
     Save-Json 'interactive-desktop' @{proven=$true; desktop=[Native]::InputDesktop(); foreground=[Native]::ForegroundProfile(); dpi=[Native]::GetDpiForWindow($script:FirefoxWindow); oracle='OS mouse focus and SendInput abc observed by Firefox'}
     $latinControlsProven = $false
     try {
         $absent = @(Candidate 'latin')
-        Expect-Rejection 'direct-latin' { Require-Candidate $absent $latin }
-        Expect-Rejection 'missing-candidate' { Require-Candidate @() $latin }
+        Assert-That ($absent.Count -eq 0) 'Native candidate visible during initial Latin input'
+        Expect-Rejection 'direct-latin' { Require-Candidate $absent $latin } $missingWindow $latin
+        Expect-Rejection 'missing-candidate' { Require-Candidate @() $latin } $missingWindow $latin
         $latinControlsProven = $true
     } catch {
         Save-Json 'negative-latin-uia-error' @{error="$($_.Exception.Message)"}
@@ -141,7 +146,7 @@ user_pref("marionette.port", 2828);
     Send-Key 0x28
     $next = Require-Candidate @(Candidate 'navigation') (State)
     $chosen = Selected $next
-    Expect-Rejection 'unchanged-selection' { Require-Navigation $initial $initial }
+    Expect-Rejection 'unchanged-selection' { Require-Navigation $initial $initial } 'Unchanged selection cannot count as navigation' $candidate
     Require-Navigation $initial $chosen
     Assert-That (-not [string]::IsNullOrWhiteSpace($chosen.name)) 'Selected candidate text is empty'
     Send-Key 0x0D
@@ -149,9 +154,9 @@ user_pref("marionette.port", 2828);
     Save-Json 'confirmation' $commit
     $afterConfirm = @(Candidate 'after-confirm')
     Assert-That ($afterConfirm.Count -eq 0) 'Candidate window did not disappear on confirmation'
-    Expect-Rejection 'stale-candidate' { Require-Candidate $afterConfirm $commit }
-    Expect-Rejection 'captured-after-disappearance' { Require-Candidate @($candidate) $commit }
-    Expect-Rejection 'committed-unicode-only' { Require-Candidate @($candidate) $commit }
+    Expect-Rejection 'stale-candidate' { Require-Candidate $afterConfirm $commit } $missingWindow $commit
+    Expect-Rejection 'captured-after-disappearance' { Require-Candidate @($candidate) $commit } $inactive $commit
+    Expect-Rejection 'committed-unicode-only' { Require-Candidate @($candidate) $commit } $inactive $commit
     Assert-That (@($commit.events | Where-Object { $_.type -eq 'compositionend' -and $_.trusted -and $_.data -eq $commit.value }).Count -gt 0) 'No trusted composition confirmation matching committed text'
     Assert-That ($chosen.name -eq $commit.value) 'UIA selected candidate does not exactly match committed text; naming may require investigated parsing'
     Screen-Capture 'candidate-confirmed'
@@ -174,7 +179,7 @@ user_pref("marionette.port", 2828);
     Save-Json 'control-direct-latin-state' $direct
     $directCandidates = @(Candidate 'direct-latin-restored')
     Assert-That ($directCandidates.Count -eq 0) 'Native candidate visible during direct Latin input'
-    Expect-Rejection 'direct-latin-after-japanese' { Require-Candidate $directCandidates $direct }
+    Expect-Rejection 'direct-latin-after-japanese' { Require-Candidate $directCandidates $direct } $missingWindow $direct
     foreach ($unused in 1..3) { Send-Key 8 }
     Send-Key 0x16
     Send-Key 0xF2
@@ -192,12 +197,12 @@ user_pref("marionette.port", 2828);
     $new = Require-Candidate $secondCandidates $secondState $anchor
     $selection = Selected $new
     Assert-That (-not [string]::IsNullOrWhiteSpace($selection.name)) 'Second native selection empty'
-    Save-Json 'second-correlation' @{
+    Save-Json 'second-correlation' ((Get-StandaloneIdentity $secondState) + @{
         generation=$secondState.compositionId; anchorSequence=$anchor.sequence
         candidateSequence=$new.observationSequence; finalSequence=$secondState.sequence
         selected=$selection.selected
-    }
-    Expect-Rejection 'old-generation' { Require-Candidate @($candidate) $secondState $anchor } 'generation-mismatch'
+    })
+    Expect-Rejection 'old-generation' { Require-Candidate @($candidate) $secondState $anchor } 'Candidate correlation: generation-mismatch' $secondState
     # Mutate only copies of the just-accepted live record. An unrelated failure cannot pass a control.
     foreach ($case in @(
         @{field='sessionId'; value='foreign'; reason='session-mismatch'}
@@ -208,7 +213,7 @@ user_pref("marionette.port", 2828);
     )) {
         $altered = $new.PSObject.Copy()
         $altered.($case.field) = $case.value
-        Expect-Rejection $case.reason { Require-Candidate @($altered) $secondState $anchor } $case.reason
+        Expect-Rejection $case.reason { Require-Candidate @($altered) $secondState $anchor } "Candidate correlation: $($case.reason)" $secondState
     }
     $restored = Cancel-NativeComposition $commit
     Assert-That ($restored.start -eq $commit.start -and $restored.end -eq $commit.end) 'Second cancellation did not restore caret'
@@ -249,7 +254,7 @@ user_pref("marionette.port", 2828);
 } finally {
     if (Get-Command Save-Json -ErrorAction SilentlyContinue) {
         Save-Json 'input-trace' $script:InputTrace
-        Save-Json 'results' @{capabilities=$results; completedSessions=$completedSessions; attempt=$env:GITHUB_RUN_ATTEMPT; sha=$harnessSha; run="https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}
+        Save-Json 'results' @{capabilities=$results; standaloneSessionId=$standaloneSessionId; completedSessions=$completedSessions; attempt=$env:GITHUB_RUN_ATTEMPT; sha=$harnessSha; run="https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"}
     }
     foreach ($p in $script:AppProcesses) {
         if ($null -ne $p) { taskkill /PID $p.Id /T /F 2>&1 | Out-File -Append "$script:Output/application-cleanup.txt" }

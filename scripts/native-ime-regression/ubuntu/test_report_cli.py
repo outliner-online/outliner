@@ -36,15 +36,24 @@ def complete_windows_evidence(directory):
     save("application-identity", dict(verified=True, sha=SHA))
     save("application-revision", dict(applicationSha=SHA, applicationImageLabel=SHA, harnessSha=SHA,
                                       run=RUN, attempt="2"))
-    save("results", dict(sha=SHA, run=RUN, attempt="2", completedSessions=sessions,
+    identity = dict(sha=SHA, run=RUN, attempt="2", sessionId="c64caf16-20d3-4f04-922b-ae477f297322",
+                    action="standalone")
+    save("results", dict(standaloneSessionId=identity["sessionId"], sha=SHA, run=RUN, attempt="2", completedSessions=sessions,
                          capabilities={key: {"status": "PROVEN"} for key in "ABCDEFGHIJK"}))
-    save("second-correlation", dict(generation=3, anchorSequence=176, candidateSequence=177,
+    save("second-correlation", dict(identity, generation=3, anchorSequence=176, candidateSequence=177,
                                     finalSequence=177, selected=True))
-    for name in ("direct-latin", "missing-candidate", "unchanged-selection", "stale-candidate",
-                 "captured-after-disappearance", "committed-unicode-only", "direct-latin-after-japanese",
-                 "old-generation", "session-mismatch", "action-mismatch", "stale-observation",
-                 "before-anchor", "after-state"):
-        save("control-" + name, dict(rejected=True))
+
+    def rejection(name, reason):
+        save("control-" + name, dict(identity, control=name, rejected=True, reason=reason))
+
+    for name in ("direct-latin", "missing-candidate", "stale-candidate", "direct-latin-after-japanese"):
+        rejection(name, "Missing or ambiguous visible native candidate window")
+    for name in ("captured-after-disappearance", "committed-unicode-only"):
+        rejection(name, "No current composition; older composition events cannot satisfy a new session")
+    rejection("unchanged-selection", "Unchanged selection cannot count as navigation")
+    rejection("old-generation", "Candidate correlation: generation-mismatch")
+    for name in ("session-mismatch", "action-mismatch", "stale-observation", "before-anchor", "after-state"):
+        rejection(name, "Candidate correlation: " + name)
 
 
 def run_cli(directory, summary_path, attempt="2"):

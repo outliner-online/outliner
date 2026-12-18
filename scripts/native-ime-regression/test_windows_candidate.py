@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from report import standalone_verified, windows, WINDOWS_CONTROLS
+from report import windows, WINDOWS_CONTROLS
+from ubuntu.test_report_cli import complete_windows_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts/poc/windows-native-ime/candidate-correlation.mjs"
@@ -85,38 +86,45 @@ class Candidate(unittest.TestCase):
             def save(name, data):
                 (directory / f"{name}.json").write_text(json.dumps(data), encoding="utf8")
 
-            save("second-correlation", dict(generation=3, anchorSequence=176, candidateSequence=177,
-                                            finalSequence=177, selected=True))
-            self.assertFalse(standalone_verified(directory))
-            for name in ("direct-latin", "missing-candidate", "unchanged-selection", "stale-candidate",
-                         "captured-after-disappearance", "committed-unicode-only", "direct-latin-after-japanese",
-                         "old-generation", "session-mismatch", "action-mismatch", "stale-observation",
-                         "before-anchor", "after-state"):
-                save("control-" + name, dict(rejected=True))
-            self.assertTrue(standalone_verified(directory))
-            save("control-old-generation", dict(rejected=False))
-            self.assertFalse(standalone_verified(directory))
-            for action in WINDOWS_CONTROLS:
-                save(action + "-selected", recorded(action + "-selected"))
             save("production-scenarios", scenarios)
-            self.assertFalse(windows(directory)[0])  # A retry and archived scenarios alone prove nothing.
-            save("control-old-generation", dict(rejected=True))
-            sha = os.environ["NATIVE_IME_APPLICATION_SHA"]
-            run = "https://github.com/example/outliner/actions/runs/42"
-            sessions = {s["baseline"]["action"]: s["baseline"]["sessionId"] for s in scenarios}
-            results = dict(sha=sha, run=run, attempt="2", completedSessions=sessions,
-                           capabilities={k: dict(status="PROVEN") for k in "ABCDEFGHIJK"})
-            revision = dict(applicationSha=sha, applicationImageLabel=sha, harnessSha=sha, run=run, attempt="2")
-            save("results", results)
-            save("application-revision", revision)
-            save("application-identity", dict(verified=True, sha=sha))
-            with zipfile.ZipFile(ROOT / "docs/poc/assets/windows-native-ime-evidence.zip") as archive:
-                for path in archive.namelist():
-                    if path.startswith("runs/37802796925/windows-native-ime/production-") and "-control-" in path:
-                        save(Path(path).stem, recorded(Path(path).stem))
+            self.assertFalse(windows(directory)[0])  # Archived scenarios alone prove nothing.
+            complete_windows_evidence(directory)
+            results = json.loads((directory / "results.json").read_text())
+            sessions = results["completedSessions"]
+            revision = json.loads((directory / "application-revision.json").read_text())
+            run = revision["run"]
             ok, report, _ = windows(directory)
             self.assertTrue(ok)
             self.assertEqual(report["scenarios"], dict.fromkeys(WINDOWS_CONTROLS, "PROVEN"))
+            # Hold the independently current job, application and product records fixed.
+            correlation = "second-correlation"
+            controls = [path.stem for path in directory.glob("control-*.json")]
+            self.assertEqual(len(controls), 13)
+            standalone = {name: json.loads((directory / f"{name}.json").read_text())
+                          for name in [correlation, *controls]}
+
+            def reject(names, **changes):
+                for name in names:
+                    save(name, {**standalone[name], **changes})
+                self.assertFalse(windows(directory)[0], (names, changes))
+                for name in names:
+                    save(name, standalone[name])
+
+            for changes in [dict(attempt="1"), dict(run=run + "0"), dict(sha="b" * 40),
+                            dict(sessionId="foreign"), dict(action="other")]:
+                reject(standalone, **changes)
+                reject([correlation], **changes)
+                reject(["control-old-generation"], **changes)
+            for name in controls:
+                reject([name], reason="Candidate correlation: wrong-reason")
+            reject(["control-old-generation"], reason="Candidate correlation: session-mismatch")
+            reject(["control-old-generation"], rejected=False)
+            reject(["control-missing-candidate"], control="direct-latin")
+            reject([correlation], candidateSequence=178)
+            (directory / "control-old-generation.json").unlink()
+            self.assertFalse(windows(directory)[0])
+            save("control-old-generation", standalone["control-old-generation"])
+            self.assertTrue(windows(directory)[0])
             action = scenarios[0]["baseline"]["action"]
             for env in [dict(GITHUB_RUN_ATTEMPT="3"), dict(GITHUB_RUN_ID="43"),
                         dict(NATIVE_IME_APPLICATION_SHA="b" * 40)]:
