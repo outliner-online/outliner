@@ -3,6 +3,14 @@ name: CI infrastructure regressions
 on:
   workflow_call:
     inputs:
+      # Only an explicit selector "false" opts out. Standalone scheduled
+      # and manual runs have neither input and exercise both sets of checks.
+      run_acquisition:
+        type: string
+        default: 'true'
+      run_ci_infrastructure:
+        type: string
+        default: 'true'
       include_docker_suite:
         type: boolean
         default: false
@@ -25,6 +33,7 @@ concurrency:
 
 jobs:
   direct-runner-os-regression:
+    if: inputs.run_acquisition != 'false'
     name: Verify bounded direct-runner OS acquisition
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -101,6 +110,7 @@ jobs:
           retention-days: 2
 
   direct-runner-os-provisioning-failure:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Verify fixture failure blocks scenario acquisition
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -143,6 +153,7 @@ jobs:
           test ! -e job_logs/unexpected-scenario-launch
 
   direct-runner-os-provisioning-deadline:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Verify fixture build shares the provisioning deadline
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -227,6 +238,7 @@ jobs:
           test ! -e job_logs/unexpected-scenario-launch
 
   direct-runner-os-preparation-deadline:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Verify fixture preparation shares the provisioning deadline
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -303,6 +315,7 @@ jobs:
           test ! -e job_logs/unexpected-scenario-launch
 
   artifact-roundtrip:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Verify E2E artifact round trip
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -450,6 +463,7 @@ jobs:
           fi
 
   runner-recovery:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Runner recovery evidence
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -463,7 +477,7 @@ jobs:
       - run: npm ci --prefix scripts/tests --ignore-scripts --no-audit --no-fund
       - name: Verify runner recovery evidence
         working-directory: scripts/tests
-        run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts env-rerun-small-pages-2d9f4b17.spec.ts env-ci-infrastructure-selection-d8ac2714.spec.ts
+        run: npx --no-install vitest run env-rerun-starved-runs-2d9f4b17.spec.ts env-rerun-job-evidence-2d9f4b17.spec.ts env-rerun-small-pages-2d9f4b17.spec.ts env-ci-infrastructure-selection-d8ac2714.spec.ts env-ci-infrastructure-selection-workflow-d8ac2714.spec.ts
       - name: Verify immutable Docker control source
         run: node --test scripts/tests/server-debug-source-revision.test.cjs
       - name: Verify immutable Docker dispatch evidence
@@ -471,6 +485,7 @@ jobs:
         run: npx --no-install vitest run env-server-debug-negative-gate-evidence-6f53a10c.spec.ts env-server-debug-source-binding-6119c0de.spec.ts env-server-debug-negative-queue-6143b17c.spec.ts
 
   dependabot-docker-selection:
+    if: inputs.run_ci_infrastructure != 'false'
     name: Dependabot Docker Selection
     uses: ./.github/workflows/ci-dependabot-docker-selection.yml
 

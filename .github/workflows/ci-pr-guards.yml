@@ -31,6 +31,8 @@ on:
         value: ${{ jobs.context.outputs.base_sha }}
       labels:
         value: ${{ jobs.context.outputs.labels }}
+      run_acquisition:
+        value: ${{ jobs.pr-guards.outputs.run_acquisition }}
       run_ci_infrastructure:
         description: Whether the CI-only regression suite is needed for this revision
         value: ${{ jobs.pr-guards.outputs.run_ci_infrastructure }}
@@ -71,6 +73,7 @@ jobs:
     needs: context
     runs-on: ubuntu-latest
     outputs:
+      run_acquisition: ${{ steps.infrastructure.outputs.run_acquisition }}
       run_ci_infrastructure: ${{ steps.infrastructure.outputs.run_ci_infrastructure }}
     steps:
       - uses: actions/checkout@v7
