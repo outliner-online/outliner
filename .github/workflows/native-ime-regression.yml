@@ -60,26 +60,39 @@ jobs:
       IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - name: Require a same-repository pull request
+      - name: Select Linux pull request revision
+        id: revision
         if: github.event_name == 'pull_request'
         env:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" && "$HEAD_FORK" == false ]]
           [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$PR_HEAD" == "$EXPECTED_HEAD" ]]
+          if [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" ]]; then
+            [[ "$HEAD_FORK" == false ]]
+            revision=$PR_HEAD
+          else
+            # Forks exercise GitHub's synthetic merge, without standalone head evidence.
+            [[ -n "$HEAD_REPOSITORY" && "$HEAD_FORK" == true ]]
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" != "$PR_HEAD" ]]
+            revision=$GITHUB_SHA
+          fi
+          echo "ref=$revision" >> "$GITHUB_OUTPUT"
+          echo "EXPECTED_HEAD=$revision" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || '' }}
+          ref: ${{ steps.revision.outputs.ref }}
       - name: Record execution identity
         run: |
           mkdir -p "$IME_ARTIFACTS"
-          git rev-parse HEAD > "$IME_ARTIFACTS/checkout-sha.txt"
+          head=$(git rev-parse HEAD)
+          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+          echo "$head" > "$IME_ARTIFACTS/checkout-sha.txt"
           echo "$IME_RUN_URL" > "$IME_ARTIFACTS/run-url.txt"
           cat /etc/os-release > "$IME_ARTIFACTS/os-release.txt"
       - name: Served identity verifier controls
-        run: node --test scripts/native-ime-regression/verify-served-revision.test.mjs
+        run: node --test scripts/native-ime-regression/{linux-checkout,verify-served-revision}.test.mjs
       - name: Verdict unit controls
         working-directory: scripts/native-ime-regression/ubuntu
         run: python3 -m unittest discover -p 'test_*.py' -v
@@ -149,16 +162,18 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 90
     env:
-      NATIVE_IME_APPLICATION_SHA: ${{ github.sha }}
+      NATIVE_IME_APPLICATION_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       # Forward the evaluated revision into WSL for Compose interpolation during collection.
       WSLENV: NATIVE_IME_APPLICATION_SHA/u
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.NATIVE_IME_APPLICATION_SHA }}
       # The application under test is checked out separately from the harness, at the
       # revision this workflow run evaluates.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.NATIVE_IME_APPLICATION_SHA }}
           path: work/native-ime-app
       - uses: actions/setup-node@v7
         with:
@@ -171,6 +186,13 @@ jobs:
       - name: Windows localhost readiness controls
         shell: powershell
         run: node --test scripts/native-ime-regression/windows-readiness.test.mjs
+      - name: Windows candidate correlation and fixture controls
+        run: python scripts/native-ime-regression/test_windows_candidate.py
+      - name: Windows PowerShell candidate correlation transport
+        shell: powershell
+        run: ./scripts/poc/windows-native-ime/candidate-correlation.test.ps1
+      - name: Standalone telemetry controls
+        run: node --test scripts/poc/windows-native-ime/fixture-server.test.mjs
       - name: Provision WSL2 Ubuntu and native Linux Docker Engine
         shell: powershell
         run: ./scripts/poc/windows-linux-backend/provision-wsl2.ps1

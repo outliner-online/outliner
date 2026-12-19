@@ -33,6 +33,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       - name: Use Node.js 22
         uses: actions/setup-node@v7
         with:
@@ -71,6 +73,8 @@ jobs:
       - name: Exercise real isolated package acquisition
         shell: bash
         env:
+          SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          EXPECTED_SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
           # The hosted Buildx cache backend authenticates cache import/export.
           # The ENV suite still creates one fresh container per scenario.
           DIRECT_RUNNER_OS_PREBUILT_IMAGE: outliner-direct-os-regression:ci

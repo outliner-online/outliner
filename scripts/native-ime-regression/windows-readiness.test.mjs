@@ -39,10 +39,22 @@ async function exercise(t, mode, seconds, ready) {
     const output = join(dir, "windows-localhost-readiness.json");
     const fifthRequests = [];
     const hits = [0, 0, 0, 0, 0];
+    const firstSweep = new Set();
+    let heldFirst = false;
     const server = createServer((req, res) => {
-        const id = Number(req.url.slice(1));
-        const round = ++hits[id];
+        const [path, phase] = req.url.split("?");
+        const id = Number(path.slice(1));
+        const round = phase === "probe" ? 0 : ++hits[id];
         res.setHeader("X-Private", secret);
+        // Once all five gate requests have arrived, withhold EOF on every
+        // subsequent request, even if a probe expires before the sweep does.
+        if (mode === "truncated" && phase !== "probe") {
+            if (firstSweep.size === urls.length) {
+                if (id === 0) heldFirst = true;
+                return res.write(secret);
+            }
+            firstSweep.add(id);
+        }
         if (mode === "alternate" && id === 3 + round % 2) res.statusCode = 503;
         if (id === 4) {
             fifthRequests.push(performance.now());
@@ -73,6 +85,14 @@ async function exercise(t, mode, seconds, ready) {
     const command = [
         "$ErrorActionPreference = 'Stop'",
         '. "$env:HELPER"',
+        // Check body handling with a fresh request budget per URL, independently
+        // of the last-sweep evidence emitted by Wait-LocalhostReadiness.
+        ...(mode === "truncated"
+            ? [
+                '$samples = foreach ($url in ($env:TARGETS -split ",")) { Test-LocalhostService ($url + "?probe") ([Diagnostics.Stopwatch]::StartNew()) 3000 }',
+                'ConvertTo-Json -InputObject $samples | Set-Content -LiteralPath "$env:EVIDENCE.probes"',
+            ]
+            : []),
         'Wait-LocalhostReadiness -Urls ($env:TARGETS -split ",") -Source $env:REVISION -EvidencePath $env:EVIDENCE'
         + " -DeadlineSeconds " + seconds,
         "Write-Output 'identity-gate-reached'",
@@ -110,6 +130,14 @@ async function exercise(t, mode, seconds, ready) {
     assert.ok(hits.every(n => n > 0));
     const samples = urls.map(url => evidence.diagnostics[url]);
     assert.deepEqual(urls.map(url => evidence.services[url]), samples.map(s => s.result === "ok"));
+    if (mode === "truncated") {
+        const probes = readFileSync(output + ".probes", "utf8").replace(/^\uFEFF/, "");
+        assert.equal(probes.includes(secret), false);
+        assert.deepEqual([...firstSweep], [0, 1, 2, 3, 4]);
+        assert.ok(heldFirst, "expected a held request after the full sweep");
+        assertIncompleteSweep(samples);
+        return { hits, samples, probes: JSON.parse(probes) };
+    }
     for (const sample of samples.slice(0, mode === "alternate" ? 3 : 4)) {
         assert.deepEqual(sample, { result: "ok", statusCode: 200 });
     }
@@ -129,7 +157,6 @@ for (const [mode, expected, seconds = 2] of [
     ["error", { result: "non-200", statusCode: 503 }],
     ["empty", { result: "non-200", statusCode: 204 }],
     ["reset", { result: "transport" }],
-    ["truncated", { result: "transport" }],
     ["hang", { result: "timeout" }, 5],
     ["stall", { result: "timeout" }, 5],
     ["late", { result: "timeout" }, 1],
@@ -140,6 +167,34 @@ for (const [mode, expected, seconds = 2] of [
         if (mode !== "late") assert.ok(hits[4] >= 2);
     });
 }
+
+function assertIncompleteSweep(samples) {
+    assert.ok(samples.some(sample => sample.result === "timeout"), "expected a held probe to expire");
+    for (const sample of samples) {
+        assert.ok(["timeout", "deadline"].includes(sample.result), "unexpected sample in held sweep");
+    }
+}
+
+test("held sweep allows different numbers of expired probes", () => {
+    for (const count of [1, 2]) {
+        assertIncompleteSweep(Array.from({ length: 5 }, (_, i) => ({ result: i < count ? "timeout" : "deadline" })));
+    }
+});
+
+test("held sweep rejects stale successes from the first four services", () => {
+    const stale = [...Array(4).fill({ result: "ok", statusCode: 200 }), { result: "timeout" }];
+    assert.throws(() => assertIncompleteSweep(stale), /unexpected sample in held sweep/);
+});
+
+test("four of five must fail: truncated", async t => {
+    // Allow a full 3s probe plus retry progress. Later probes can consume
+    // whatever remains of this fixture budget without completing a body.
+    const { probes } = await exercise(t, "truncated", 5, false);
+    assert.deepEqual(probes, [
+        ...Array(4).fill({ result: "ok", statusCode: 200 }),
+        { result: "transport" },
+    ]);
+});
 
 test("alternating failures never accumulate into readiness", async t => {
     const { hits, samples } = await exercise(t, "alternate", 2, false);
