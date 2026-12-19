@@ -183,3 +183,13 @@ jobs:
           FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:59099
           FIREBASE_PROJECT_ID: outliner-d57b0
           GCLOUD_PROJECT: outliner-d57b0
+
+      - name: Run agent account lifecycle regression
+        shell: bash
+        run: bash scripts/run-server-test-command.sh tests/agent-accounts.emulator.ts
+        env:
+          NODE_ENV: test
+          SERVER_TEST_FILES_ONLY: "1"
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:58080
+          FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:59099
+          GCLOUD_PROJECT: outliner-d57b0
