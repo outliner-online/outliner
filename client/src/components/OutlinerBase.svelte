@@ -12,7 +12,6 @@ const logger = getLogger("OutlinerBase");
     import OutlinerTree from "./OutlinerTree.svelte";
     import PresenceAvatars from "./PresenceAvatars.svelte";
     import SlashCommandPalette from "./SlashCommandPalette.svelte";
-    import AliasPicker from "./AliasPicker.svelte";
     import DiagramChooser from "./diagram/DiagramChooser.svelte";
     import CalendarMembershipScope from "./calendar/CalendarMembershipScope.svelte";
     import { yjsStore } from "../stores/yjsStore.svelte";
@@ -115,7 +114,6 @@ const logger = getLogger("OutlinerBase");
     <!-- Global Text Area -->
     <GlobalTextArea />
     <SlashCommandPalette />
-    <AliasPicker />
     <DiagramChooser />
     <PresenceAvatars />
 </div>

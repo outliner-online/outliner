@@ -34,6 +34,36 @@ describe("GlobalTextArea", () => {
     afterEach(() => {
         vi.useRealTimers();
     });
+    it("preserves local carets on focus readback but accepts a changed native range", async () => {
+        const { container } = render(GlobalTextArea);
+        const proxy = container.querySelector("textarea")!;
+        const other = document.body.appendChild(document.createElement("input"));
+        try {
+            store.setCursor({ itemId: "first", offset: 1, isActive: true });
+            store.addCursor({ itemId: "second", offset: 1, isActive: true });
+            const ids = Object.keys(store.cursors);
+            expect(ids).toHaveLength(2);
+            proxy.value = "text";
+            proxy.setSelectionRange(1, 1);
+            document.dispatchEvent(new Event("selectionchange"));
+            other.focus();
+            await vi.advanceTimersByTimeAsync(100);
+            expect(document.activeElement).toBe(other);
+            expect(Object.keys(store.cursors)).toEqual(ids);
+            proxy.focus();
+            document.dispatchEvent(new Event("selectionchange"));
+            await vi.advanceTimersByTimeAsync(32);
+            expect(Object.keys(store.cursors)).toEqual(ids);
+            proxy.setSelectionRange(1, 3);
+            document.dispatchEvent(new Event("selectionchange"));
+            await vi.advanceTimersByTimeAsync(32);
+            expect(Object.values(store.selections)).toMatchObject([{ startOffset: 1, endOffset: 3 }]);
+        } finally {
+            store.clearCursorAndSelection("local", true);
+            other.remove();
+        }
+    });
+
     it("does not restore focus if blur relatedTarget is inside component-wrapper", async () => {
         const { container } = render(GlobalTextArea);
         const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
