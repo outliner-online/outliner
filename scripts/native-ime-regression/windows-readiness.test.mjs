@@ -39,6 +39,8 @@ async function exercise(t, mode, seconds, ready) {
     const output = join(dir, "windows-localhost-readiness.json");
     const fifthRequests = [];
     const hits = [0, 0, 0, 0, 0];
+    const holdNextSweep = mode === "truncated" || mode === "reset";
+    const probeTargets = new Set();
     const firstSweep = new Set();
     let heldFirst = false;
     const server = createServer((req, res) => {
@@ -46,13 +48,13 @@ async function exercise(t, mode, seconds, ready) {
         const id = Number(path.slice(1));
         const round = phase === "probe" ? 0 : ++hits[id];
         res.setHeader("X-Private", secret);
-        // Once all five gate requests have arrived, withhold EOF on every
-        // subsequent request, even if a probe expires before the sweep does.
-        if (mode === "truncated" && phase !== "probe") {
-            if (firstSweep.size === urls.length) {
-                if (id === 0) heldFirst = true;
-                return res.write(secret);
-            }
+        if (phase === "probe") {
+            probeTargets.add(id);
+        } else if (holdNextSweep) {
+            // HttpWebRequest can retry a reset on a fresh connection. Keep
+            // resetting those retries until the gate starts its next sweep.
+            if (firstSweep.size === urls.length && id === 0) heldFirst = true;
+            if (heldFirst) return res.write(secret); // Withhold EOF through the deadline.
             firstSweep.add(id);
         }
         if (mode === "alternate" && id === 3 + round % 2) res.statusCode = 503;
@@ -62,7 +64,7 @@ async function exercise(t, mode, seconds, ready) {
             if (mode === "redirect") res.writeHead(302, { Location: "/0" });
             if (mode === "error") res.writeHead(503, secret);
             if (mode === "empty") res.statusCode = 204;
-            if (mode === "reset") return req.socket.destroy();
+            if (mode === "reset") return req.socket.resetAndDestroy();
             if (mode === "hang") return;
             if (mode === "late") {
                 const timer = setTimeout(() => res.end(secret), 1800);
@@ -87,7 +89,7 @@ async function exercise(t, mode, seconds, ready) {
         '. "$env:HELPER"',
         // Check body handling with a fresh request budget per URL, independently
         // of the last-sweep evidence emitted by Wait-LocalhostReadiness.
-        ...(mode === "truncated"
+        ...(holdNextSweep
             ? [
                 '$samples = foreach ($url in ($env:TARGETS -split ",")) { Test-LocalhostService ($url + "?probe") ([Diagnostics.Stopwatch]::StartNew()) 3000 }',
                 'ConvertTo-Json -InputObject $samples | Set-Content -LiteralPath "$env:EVIDENCE.probes"',
@@ -130,9 +132,10 @@ async function exercise(t, mode, seconds, ready) {
     assert.ok(hits.every(n => n > 0));
     const samples = urls.map(url => evidence.diagnostics[url]);
     assert.deepEqual(urls.map(url => evidence.services[url]), samples.map(s => s.result === "ok"));
-    if (mode === "truncated") {
+    if (holdNextSweep) {
         const probes = readFileSync(output + ".probes", "utf8").replace(/^\uFEFF/, "");
         assert.equal(probes.includes(secret), false);
+        assert.deepEqual([...probeTargets], [0, 1, 2, 3, 4]);
         assert.deepEqual([...firstSweep], [0, 1, 2, 3, 4]);
         assert.ok(heldFirst, "expected a held request after the full sweep");
         assertIncompleteSweep(samples);
@@ -156,7 +159,6 @@ for (const mode of ["healthy", "retry", "redirect"]) {
 for (const [mode, expected, seconds = 2] of [
     ["error", { result: "non-200", statusCode: 503 }],
     ["empty", { result: "non-200", statusCode: 204 }],
-    ["reset", { result: "transport" }],
     ["hang", { result: "timeout" }, 5],
     ["stall", { result: "timeout" }, 5],
     ["late", { result: "timeout" }, 1],
@@ -181,20 +183,27 @@ test("held sweep allows different numbers of expired probes", () => {
     }
 });
 
+test("held sweep rejects a prior reset mixed with deadline results", () => {
+    const mixed = [{ result: "timeout" }, ...Array(3).fill({ result: "deadline" }), { result: "transport" }];
+    assert.throws(() => assertIncompleteSweep(mixed), /unexpected sample in held sweep/);
+});
+
 test("held sweep rejects stale successes from the first four services", () => {
     const stale = [...Array(4).fill({ result: "ok", statusCode: 200 }), { result: "timeout" }];
     assert.throws(() => assertIncompleteSweep(stale), /unexpected sample in held sweep/);
 });
 
-test("four of five must fail: truncated", async t => {
-    // Allow a full 3s probe plus retry progress. Later probes can consume
-    // whatever remains of this fixture budget without completing a body.
-    const { probes } = await exercise(t, "truncated", 5, false);
-    assert.deepEqual(probes, [
-        ...Array(4).fill({ result: "ok", statusCode: 200 }),
-        { result: "transport" },
-    ]);
-});
+for (const mode of ["reset", "truncated"]) {
+    test("four of five must fail: " + mode, async t => {
+        // Allow a full 3s probe plus retry progress. Only the independent
+        // probes can establish fixture health and classify the original fault.
+        const { probes } = await exercise(t, mode, 5, false);
+        assert.deepEqual(probes, [
+            ...Array(4).fill({ result: "ok", statusCode: 200 }),
+            { result: "transport" },
+        ]);
+    });
+}
 
 test("alternating failures never accumulate into readiness", async t => {
     const { hits, samples } = await exercise(t, "alternate", 2, false);
