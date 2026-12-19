@@ -62,6 +62,11 @@ test.describe("Mobile keyboard caret visibility", () => {
 
         await page.waitForTimeout(500);
 
+        // The tap briefly focuses the row. Refocusing the proxy must already
+        // have revealed the caret in the layout viewport before keyboard resize.
+        await expect(page.locator("textarea.global-textarea")).toBeFocused();
+        await expect(page.locator(".cursor.active")).toBeInViewport({ ratio: 1 });
+
         // Simulate keyboard opening
         await page.evaluate(() => {
             (globalThis as any).__simulateKeyboard();

@@ -46,12 +46,13 @@ function clearCompositionPresentation() {
     }
 }
 
-function releaseIdleSurface() {
+function releaseIdleSurface(keepPosition = false) {
     if (!textareaRef?.hasAttribute("data-idle-text")) return;
     textareaRef.removeAttribute("data-idle-text");
     restoreCompositionTextStyle?.();
     restoreCompositionTextStyle = undefined;
     textareaRef.style.width = textareaRef.style.height = "1px";
+    if (keepPosition) return;
     textareaRef.style.removeProperty("left");
     textareaRef.style.removeProperty("top");
 }
@@ -424,7 +425,10 @@ function handleBlur(event: FocusEvent) {
         cancelAnimationFrame(selectionSyncRafId);
         selectionSyncRafId = null;
     }
-    releaseIdleSurface();
+    // A tap can focus the row briefly before returning to the proxy. The
+    // browser scrolls to the proxy's existing coordinates before firing focus.
+    const row = event.relatedTarget instanceof Element ? event.relatedTarget.closest(".outliner-item") : undefined;
+    releaseIdleSurface(!!row && row.getAttribute("data-item-id") === store.idleTextItem());
     if (outlineCompositionSession) clearCompositionPresentation();
     const activeItemId = store.getActiveItem();
     // Do not restore focus while alias picker is visible
