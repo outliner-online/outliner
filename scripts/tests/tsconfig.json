@@ -11,5 +11,11 @@
         "verbatimModuleSyntax": false,
         "noEmit": true
     },
-    "include": ["*.spec.ts", "*.test.ts", "helpers/*.ts", "vitest.config.ts"]
+    "include": [
+        "*.spec.ts",
+        "*.test.ts",
+        "helpers/*.ts",
+        "fixtures/direct-runner-os/diagnostics.ts",
+        "vitest.config.ts"
+    ]
 }
