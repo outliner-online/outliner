@@ -167,3 +167,28 @@ Expected output includes the Hocuspocus server listening log and a Cloudflare Tu
    ```
 
 # Cloudflare's edge provides both IPv4 and IPv6 access even from an IPv6-only uplink.
+
+## Cloud agent accounts
+
+Send a human Firebase ID token as a Bearer token. Call `POST /api/agents/enroll`
+once, then force an ID token refresh with `getIdToken(true)`. Enrollment sets the
+server-owned `agentOwnerIncarnation` custom claim. Preserve it when updating
+claims on the same account. Never copy it to a recreated account. The server
+checks the token against the current Firebase user and the stored incarnation.
+
+- `POST /api/agents` accepts `{"name":"Assistant"}`. The server assigns the ID and owner.
+- `GET /api/agents` lists the owner's accounts including deleted attribution records.
+- `PATCH /api/agents/:id` accepts a name or a state of `suspended` or `active`.
+- `DELETE /api/agents/:id` permanently retires the ID.
+
+For authorization use `lookupActiveAgent(id)` and require the returned generation
+to match the generation at grant time. Each suspension and deletion increments
+it. A missing result denies access. Listing metadata alone confers no authority.
+
+Run the focused regression from the repository root with the local Firebase CLI
+and Java installed.
+
+```sh
+firebase emulators:exec --project demo-agent-6217 --only auth,firestore \
+  'SERVER_TEST_FILES_ONLY=1 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:59099 FIRESTORE_EMULATOR_HOST=127.0.0.1:58080 bash scripts/run-server-test-command.sh tests/agent-accounts.emulator.ts'
+```
