@@ -48,7 +48,7 @@ describe("agent accounts with Auth and Firestore emulators", function() {
         for (const host of [process.env.FIREBASE_AUTH_EMULATOR_HOST, process.env.FIRESTORE_EMULATOR_HOST]) {
             expect(host).to.match(/^127\.0\.0\.1:\d+$/);
         }
-        process.env.GCLOUD_PROJECT = "demo-agent-6217";
+        process.env.GCLOUD_PROJECT ??= "demo-agent-6217";
         const app = initializeApp({ projectId: process.env.GCLOUD_PROJECT });
         try {
             await start();
