@@ -25,7 +25,7 @@ class NativeSelectionReport(unittest.TestCase):
                       reference=dict(reading_visibility=visibility),
                       verdict=dict(ok=True, displacement_px=0, vertical_displacement_px=0, anchor_index=0,
                                    covered=dict(width=0, height=0)))
-        return dict(status="PASSED", application=dict(verified=True, sha="abc"),
+        return dict(status="PASSED", application=dict(verified=True, sha="abc", tree="def"), harness=dict(sha="abc"),
                     assertions=[dict(name="native-selection", passed=True)],
                     scenarios=[dict(label=label + "-application", samples=[sample] * 3,
                                     wrapped=dict(verified=True, line_counts=[2, 3, 2]))
@@ -35,7 +35,7 @@ class NativeSelectionReport(unittest.TestCase):
     def prediction(self, browser):
         def prediction_panel(reading):
             before = dict(source="fcitx5-candidate-list", pid=10, focused=True, context=[1], sequence=1)
-            observations = {phase: dict(window=20, owner=10, focused=True, composing=True, epoch=2,
+            observations = {phase: dict(window=20, elapsed=3 if phase == "dwell" else 0, owner=10, focused=True, composing=True, epoch=2,
                 native=dict(before, sequence=2, size=1, cursor=-1, selected="", pieces=[dict(text=reading)]))
                 for phase in ("mapped", "afterRelease", "dwell")}
             return dict(before=before, observations=observations, window=20, pid=10, previousEpoch=1,
@@ -57,7 +57,82 @@ class NativeSelectionReport(unittest.TestCase):
                 rows=1 if label == "mid" else 2, visibility=dict(ok=True, checked_glyphs=5),
                 after=dict(canonical=text, rendered=text, selections=0, id="i",
                            cursors=[dict(itemId="i", offset=len(text), isActive=True)]), checks=checks)
-        return dict(browser=browser, version="test", ime="Mozc", scenarios=scenarios, control=dict(checks, mapped=False))
+        edge = scenarios["edge"]
+        for key in ("application", "reference"):
+            for phase in ("afterRelease", "dwell"):
+                panel = edge[key]
+                panel["observations"][phase]["bounds"] = dict(
+                    phase=phase, window=20, screen=[300, 200], panel=[166, 125, 80, 50], size=[80, 50],
+                    border=0, rects=[edge["current"].copy()])
+        from verdict import PROBES
+        points = [dict(commanded=list(p), reported=list(p)) for p in PROBES]
+        for i, case in enumerate(scenarios.values()):
+            for j, key in enumerate(("priorPanel", "application", "reference")):
+                case[key]["command"] = 3+3*i+j
+        return dict(revisionCommand=0, sha="abc", tree="def", dpr=1, tolerance=[0, 0],
+                    calibration=dict(reference=points, application=points),
+                    browser=browser, version="test", ime="Mozc", scenarios=scenarios, control=dict(checks, mapped=False))
+
+    def test_prediction_limits(self):
+        def passes(evidence):
+            return self.summarize(self.result(PLACEMENT + SELECTION), evidence["browser"], evidence)[0]
+
+        for browser in ("chrome", "firefox"):
+            for label in ("mid", "edge", "cancel"):
+                for phase in ("mapped", "afterRelease", "dwell"):
+                    edge = browser == "chrome" and label == "edge" and phase != "mapped"
+                    for axis in (0, 1):
+                        for delta in ((16, 17) if edge and not axis else (1, 3)):
+                            evidence = self.prediction(browser)
+                            app = evidence["scenarios"][label]["application"]
+                            app[phase][axis] += delta
+                            if edge:
+                                app["observations"][phase]["bounds"]["panel"][:2] = app[phase]
+                            self.assertEqual(passes(evidence), delta == 16)
+        for phase in ("afterRelease", "dwell"):
+            for key in ("application", "reference"):
+                for field, value in (("screen", [245, 200]), ("rects", []), ("border", 1),
+                                     ("phase", "mapped"), ("panel", [150, 125, 80, 50]),
+                                     ("size", [0, 50]), ("window", 21)):
+                    evidence = self.prediction("chrome")
+                    panel = evidence["scenarios"]["edge"][key]
+                    panel["observations"][phase]["bounds"][field] = value
+                    self.assertFalse(passes(evidence))
+                evidence = self.prediction("chrome")
+                case = evidence["scenarios"]["edge"]
+                bounds = case[key]["observations"][phase]["bounds"]
+                bounds["size"][0] = bounds["panel"][2] = 135
+                self.assertFalse(passes(evidence))
+                bounds["size"][0] = bounds["panel"][2] = 80
+                for side in ("application", "reference"):
+                    panel = case[side]
+                    panel[phase] = [150 if side == key else 166, 123]
+                    panel["observations"][phase]["bounds"]["panel"][:2] = panel[phase]
+                self.assertFalse(passes(evidence))
+        evidence = self.prediction("chrome")
+        case = evidence["scenarios"]["edge"]
+        app = case["application"]
+        for phase in ("afterRelease", "dwell"):
+            app[phase][0] = app["observations"][phase]["bounds"]["panel"][0] = 150
+        self.assertTrue(passes(evidence))
+        app["observations"]["dwell"]["elapsed"] = 2.99
+        self.assertFalse(passes(evidence))
+        app["observations"]["dwell"]["elapsed"] = 3
+        app["observations"]["afterRelease"]["epoch"] += 1
+        self.assertFalse(passes(evidence))
+        evidence = self.prediction("firefox")
+        evidence["calibration"]["application"] = json.loads(json.dumps(evidence["calibration"]["reference"]))
+        evidence["calibration"]["application"][1]["reported"][0] += 1
+        evidence["tolerance"] = [1, 0]
+        point = evidence["scenarios"]["mid"]["application"]["mapped"]
+        point[0] += 1
+        self.assertTrue(passes(evidence))
+        point[0] += 1
+        self.assertFalse(passes(evidence))
+        for field, value in (("revisionCommand", 1), ("sha", "old"), ("tree", "old"), ("tolerance", [2, 2]), ("calibration", {})):
+            evidence = self.prediction("chrome")
+            evidence[field] = value
+            self.assertFalse(passes(evidence))
 
     def test_predictions_required_even_with_passing_conversion(self):
         result = self.result(PLACEMENT + SELECTION)
@@ -79,7 +154,7 @@ class NativeSelectionReport(unittest.TestCase):
             case["application"]["afterRelease"][0] += 60
             self.assertFalse(self.summarize(self.result(PLACEMENT + SELECTION), browser, evidence)[0])
             from verdict import prediction_checks
-            self.assertEqual(prediction_checks(case), dict(case["checks"], afterRelease=False))
+            self.assertEqual(prediction_checks(case, browser, evidence["tolerance"]), dict(case["checks"], afterRelease=False))
 
     def test_each_prediction_stage_requires_coordinates_and_identity(self):
         for surface in ("application", "reference", "priorPanel"):
@@ -106,6 +181,11 @@ class NativeSelectionReport(unittest.TestCase):
                 prediction = evidence if browser == target else self.prediction(browser)
                 if prediction:
                     (directory / browser).mkdir()
+                    commands = [dict(args=["git", "-C", ".", "rev-parse", ref], output=sha)
+                                for ref, sha in (("HEAD", "abc"), ("HEAD^{tree}", "def"))] + [{}]
+                    commands += [dict(args=["xdotool", "type", "--clearmodifiers", "--delay", "60", char])
+                                for char in "iaa"*3]
+                    (directory / browser / "commands.json").write_text(json.dumps(commands))
                     (directory / browser / "prediction.json").write_text(json.dumps(prediction))
             return report.ubuntu(directory)
 

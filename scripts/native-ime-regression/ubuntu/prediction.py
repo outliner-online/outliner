@@ -4,13 +4,16 @@ import shutil
 import sys
 import time
 from Xlib import X
-from verdict import prediction_checks, prediction_identity
+from verdict import PROBES, prediction_checks, prediction_identity, prediction_limits
 import regression as r
+
+
+calibration = {}
 
 
 def calibrate():
     points = []
-    for x, y in [(320, 320), (700, 400), (1100, 600), (450, 500)]:
+    for x, y in PROBES:
         r.command("xdotool", "mousemove", str(x), str(y))
         p = r.wait(lambda: r.when(r.driver.execute_script("return window.__nativeImeProbe.pointer"),
                    lambda v: v and v["trusted"] and [v["screenX"], v["screenY"]] == [x, y]), "trusted pointer")
@@ -20,6 +23,7 @@ def calibrate():
     r.record("screen-origin", r.calibration_verdict(points)["ok"] and
              r.driver.execute_script("window.__nativeImeProbe.origin=arguments[0]; return devicePixelRatio", origin) == 1,
              points=points)
+    calibration["reference" if not calibration else "application"] = points
     r.park_pointer("calibration")
     return origin
 
@@ -68,7 +72,7 @@ def prediction_sample(selector, window):
                               epoch=state["compositions"], focused=state["focused"], composing=state["composing"])
 
 
-def observe(selector, label, key="a", reading="あ"):
+def observe(selector, label, key="a", reading="あ", measure=None):
     r.ime(True)
     before = r.state(selector)
     receiver = geometry(selector)
@@ -128,16 +132,27 @@ def observe(selector, label, key="a", reading="あ"):
         if phase == "afterRelease":
             panel = first
         sample[phase] = [panel["x"], panel["y"]]
+        observation["elapsed"] = time.monotonic()-started
+        if measure:
+            root = r.desktop.root.get_geometry()
+            rects = measure()["rects"]
+            win = display.create_resource_object("window", panel["id"])
+            geom = win.get_geometry()
+            pos = r.desktop.root.translate_coords(win, 0, 0)
+            observation["bounds"] = dict(
+                phase=phase, window=panel["id"], screen=[root.width, root.height], panel=[pos.x, pos.y, geom.width, geom.height],
+                border=geom.border_width, size=[panel["width"], panel["height"]], rects=rects)
         path = r.capture(label+"-"+phase)
         region = r.crop(path, dict(left=panel["x"], top=panel["y"], right=panel["x"]+panel["width"],
                                     bottom=panel["y"]+panel["height"]), label+"-"+phase+"-panel")
         r.record(label+"-"+phase+"-rendered", len(region.getcolors(region.width * region.height) or []) > 8)
+    sample["seconds"] = time.monotonic()-started
     r.record(label+"-identity", prediction_identity(sample, reading), sample=sample)
     trace = r.driver.execute_script("return window.__nativeImeProbe.trace")
     r.record(label+"-session", sum(e["type"] == "compositionstart" for e in trace) == 1
              and all(e["trusted"] and e["focused"] and e["type"] not in ("blur", "focus", "compositionend")
                      for e in trace), trace=trace)
-    return dict(sample, receiver=receiver, idle=before, trace=trace, seconds=time.monotonic()-started, keys=[c["args"][-1] for c in r.log[mark:]],
+    return dict(sample, command=mark, receiver=receiver, idle=before, trace=trace, keys=[c["args"][-1] for c in r.log[mark:]],
                 preedit=state["preedit"], selection=[state["selectionStart"], state["selectionEnd"]])
 
 
@@ -168,7 +183,9 @@ def scenario(label, edge, confirm, origin):
     r.wait(lambda: r.app_item()["canonical"] == prefix and r.app_state()["selectionStart"] == len(prefix), "prefix")
     start = geometry(host)
     r.record(label+"-baseline", r.app_state()["value"] == prefix and r.app_state()["selectionEnd"] == len(prefix))
-    app = observe(r.APP_RECEIVER, label+"-app")
+    check_edge = label == "edge" and r.driver.capabilities["browserName"] == "chrome"
+    app = observe(r.APP_RECEIVER, label+"-app",
+                  measure=(lambda: r.app_line(item, len(prefix), 1)) if check_edge else None)
     line = r.app_line(item, len(prefix), 1)
     current = line["rects"][0]
     session = r.app_state()["compositions"]
@@ -197,7 +214,8 @@ def scenario(label, edge, confirm, origin):
     ref_start = geometry("#reference")
     r.record(label+"-reference", all(r.state("#reference")[k] == len(prefix) for k in ("selectionStart", "selectionEnd"))
              and r.state("#reference")["value"] == prefix)
-    ref = observe("#reference", label+"-ref")
+    ref = observe("#reference", label+"-ref",
+                  measure=(lambda: r.reference_line("あ")) if check_edge else None)
     glyph = r.reference_line("あ")["rects"][0]
 
     r.key("Escape")
@@ -214,12 +232,16 @@ if __name__ == "__main__":
     try:
         origin = start_browser(browser)
         caps = r.driver.capabilities
+        limits = prediction_limits(calibration)
         result = dict(browser=caps["browserName"], version=caps["browserVersion"], origin=origin,
+                      calibration=calibration, tolerance=limits, dpr=r.driver.execute_script("return devicePixelRatio"),
+                      revisionCommand=len(r.log), sha=r.command("git", "-C", str(r.ROOT), "rev-parse", "HEAD"),
+                      tree=r.command("git", "-C", str(r.ROOT), "rev-parse", "HEAD^{tree}"),
                       ime=r.command("dpkg-query", "-W", "fcitx5", "fcitx5-mozc"), scenarios={})
         r.record("actual-browser", result["browser"] == browser)
         for label in ("mid", "edge", "cancel"):
             case = scenario(label, label != "mid", label != "cancel", origin)
-            case["checks"] = prediction_checks(case)
+            case["checks"] = prediction_checks(case, browser, limits)
             result["scenarios"][label] = case
             r.save("prediction", result)
         # Preserve cancellation evidence even when a completed placement comparison
@@ -229,7 +251,7 @@ if __name__ == "__main__":
         # Only the first map is displaced. A correct later panel cannot repair it.
         bad = dict(case, application=dict(case["application"], mapped=case["reference"]["mapped"].copy()))
         bad["application"]["mapped"][0] += 60
-        result["control"] = prediction_checks(bad)
+        result["control"] = prediction_checks(bad, browser, limits)
         r.record("displaced-map", [k for k,v in result["control"].items() if not v] == ["mapped"])
         r.save("prediction", result)
     finally:

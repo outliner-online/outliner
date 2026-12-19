@@ -174,6 +174,11 @@ def prediction_identity(sample, reading):
             and before["pid"] == pid and before["source"] == "fcitx5-candidate-list"
             and sample["window"] > 0):
         return False
+    release = sample["observations"]["afterRelease"]["elapsed"]
+    dwell = sample["observations"]["dwell"]["elapsed"]
+    if not (all(type(t) in (int, float) for t in (release, dwell, sample["seconds"]))
+            and 0 <= release <= dwell-3 and dwell <= sample["seconds"] < float("inf")):
+        return False
     for phase in ("mapped", "afterRelease", "dwell"):
         observation = sample["observations"][phase]
         native = observation["native"]
@@ -190,7 +195,49 @@ def prediction_identity(sample, reading):
     return True
 
 
-def prediction_checks(case):
+PROBES = [(320, 320), (700, 400), (1100, 600), (450, 500)]
+
+
+def prediction_limits(calibration):
+    # Bound relative error by the sum of measured per-surface residuals on each axis.
+    limits = [0, 0]
+    for surface in ("reference", "application"):
+        points = calibration[surface]
+        if ([p["commanded"] for p in points] != [list(xy) for xy in PROBES]
+                or any(type(p["reported"]) is not list or len(p["reported"]) != 2
+                       or any(type(n) is not int for n in p["reported"]) for p in points)
+                or not calibration_verdict(points)["ok"]):
+            raise ValueError("invalid screen calibration")
+        for i in range(2):
+            limits[i] += max(abs(p["reported"][i]-p["commanded"][i]) for p in points)
+    return limits
+
+
+def clear_edge(sample, phase, glyph):
+    try:
+        b = sample["observations"][phase]["bounds"]
+        w, h = b["screen"]
+        if not all(type(n) is int for n in b["size"]):
+            return False
+        x, y, width, height = b["panel"]
+        if not all(type(n) is int for n in (w, h, x, y, width, height, b["border"])):
+            return False
+        if (b["phase"] != phase or b["window"] != sample["window"]
+                or b["border"] != 0 or [x, y] != sample[phase] or [width, height] != b["size"]
+                or not (0 <= x < x+width <= w and 0 <= y < y+height <= h)):
+            return False
+        rect, = b["rects"]
+        if rect != glyph:
+            return False
+        left, top, right, bottom = (rect[k] for k in ("left", "top", "right", "bottom"))
+        return (all(type(n) in (float, int) for n in (left, top, right, bottom))
+                and 0 <= left < right <= w and 0 <= top < bottom <= h
+                and (x+width <= left or x >= right or y+height <= top or y >= bottom))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def prediction_checks(case, browser, limits):
     """Same calibrated viewport and item origin, so compare absolute X11 pixels."""
     app, ref = case["application"], case["reference"]
     current, prior = case["current"], case["prior"]
@@ -216,6 +263,13 @@ def prediction_checks(case):
         if not all(panel_point(s, phase) for s in (app, ref)):
             checks[phase] = False
             continue
-        checks[phase] = all(abs(app[phase][i]-ref[phase][i]) <= limit
-                            for i, limit in enumerate((HORIZONTAL_TOLERANCE_PX, VERTICAL_TOLERANCE_PX)))
+        edge = (browser == "chrome" and case["label"] == "edge" and case["confirmed"] is True
+                and phase in ("afterRelease", "dwell"))
+        checks[phase] = (abs(app[phase][1]-ref[phase][1]) <= limits[1]
+                         and abs(app[phase][0]-ref[phase][0]) <= (16 if edge else limits[0]))
+        if edge:
+            checks[phase] &= (clear_edge(app, phase, current)
+                              and clear_edge(ref, phase, case["referenceCaret"])
+                              and app["observations"][phase]["bounds"]["screen"]
+                              == ref["observations"][phase]["bounds"]["screen"])
     return checks
