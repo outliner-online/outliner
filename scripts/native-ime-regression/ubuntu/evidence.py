@@ -6,7 +6,7 @@ from pathlib import Path
 from selection import selection_changed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from report import ubuntu  # noqa: E402
+from report import firefox_conversion  # noqa: E402
 
 
 def require(condition):
@@ -44,7 +44,7 @@ def reference(result, sha):
 def application(directory, sha):
     result = json.loads((directory / "results.json").read_text())
     require(result["harness"]["sha"] == result["application"]["sha"] == sha
-            and not result["scenario_errors"] and ubuntu(directory)[0])
+            and not result["scenario_errors"] and firefox_conversion(directory)[0])
     return f"browser=firefox engine=fcitx5-mozc scenarios={len(result['scenarios'])} controls=passed"
 
 

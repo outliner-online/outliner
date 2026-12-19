@@ -7,6 +7,10 @@ ROOT=$(git rev-parse --show-toplevel)
 HERE="$ROOT/scripts/native-ime-regression/ubuntu"
 export IME_ARTIFACTS=${IME_ARTIFACTS:-$ROOT/job_logs/native-ime-regression/ubuntu}
 mkdir -p "$IME_ARTIFACTS"
+# A failed browser or session launch must not leave a passing previous run.
+if [[ ${1:-} == --prediction ]]; then
+  rm -f "$IME_ARTIFACTS/prediction.json"
+fi
 if [[ ${IME_DBUS_SESSION:-0} != 1 ]]; then
   exec dbus-run-session -- env IME_DBUS_SESSION=1 bash "$0" "$@"
 fi
@@ -96,7 +100,9 @@ pids+=("$!")
 } > "$IME_ARTIFACTS/versions.txt" 2>&1
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$HERE" > "$IME_ARTIFACTS/reference-server.log" 2>&1 &
 pids+=("$!")
-if [[ ${1:-} == --check-selection ]]; then
+if [[ ${1:-} == --prediction ]]; then
+  "$ROOT/work/native-ime/venv/bin/python" "$HERE/prediction.py" "$2"
+elif [[ ${1:-} == --check-selection ]]; then
   "$ROOT/work/native-ime/venv/bin/python" "$HERE/check-selection.py"
 else
   "$ROOT/work/native-ime/venv/bin/python" "$HERE/regression.py"

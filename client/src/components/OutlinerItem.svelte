@@ -2732,6 +2732,11 @@ export function setSelectionPosition(start: number, end: number = start) {
     min-width: 1px;
 }
 
+/* Keep the empty Text receiver aligned with the line its first glyph will occupy. */
+.item-text.editing:empty {
+    min-height: 1lh;
+}
+
 .referring-aliases-container {
     opacity: 0;
     transition: opacity 0.2s;

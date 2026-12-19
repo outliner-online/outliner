@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { verifyServedRevision } from "./verify-served-revision.mjs";
 
 export const paths = [
@@ -19,7 +20,7 @@ export const paths = [
 ];
 export const committedByPath = Object.fromEntries(paths.map(path => [path, `committed ${path}\n`]));
 
-export async function runFixture(mode, maxAttempts = 3) {
+export async function runFixture(mode, maxAttempts) {
     const checkout = mkdtempSync(join(tmpdir(), "served-revision-"));
     try {
         return await verifyFixture(checkout, mode, maxAttempts);
@@ -41,6 +42,29 @@ async function verifyFixture(checkout, mode, maxAttempts) {
 
     const output = join(checkout, "identity.json");
     const transportObservations = [];
+    if (mode === "reset-twice" || mode === "reset-always") {
+        // Count calls independently of the verifier's persisted attempt numbers.
+        // Only the transport is simulated. Keep the real Git, retry and byte checks.
+        const base = "https://fixture.invalid";
+        const counts = new Map();
+        const transport = mock.method(globalThis, "fetch", async url => {
+            const path = paths.find(candidate => url === `${base}/${candidate.slice("client/".length)}?raw`);
+            assert.ok(path);
+            const attempt = (counts.get(path) ?? 0) + 1;
+            counts.set(path, attempt);
+            const reset = path === paths[0] && (mode === "reset-always" || attempt <= 2);
+            transportObservations.push({ path, attempt, outcome: reset ? "reset" : "served" });
+            if (reset) throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+            return new Response(`export default ${JSON.stringify(committedByPath[path])};\n`);
+        });
+        try {
+            const result = await verifyServedRevision(checkout, base, output, { maxAttempts });
+            assert.equal(readFileSync(output, "utf8"), JSON.stringify(result, null, 2));
+            return { result, transportObservations };
+        } finally {
+            transport.mock.restore();
+        }
+    }
     let dropConnection = mode === "before-http";
 
     const server = createServer((request, response) => {
@@ -48,7 +72,7 @@ async function verifyFixture(checkout, mode, maxAttempts) {
         const attempt = Number(request.headers["x-fixture-attempt"]);
         const observe = outcome => transportObservations.push({ path, attempt, outcome });
         const reset = mode === "reset"
-            || (["reset-twice", "before-http"].includes(mode) && transportObservations.length < 2);
+            || (mode === "before-http" && transportObservations.length < 2);
         if (!path || (mode === "missing" && path === paths.at(-1))) {
             observe("missing");
             response.writeHead(404);

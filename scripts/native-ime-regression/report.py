@@ -19,7 +19,59 @@ def load(path):
         return None
 
 
-def ubuntu(directory):
+def predictions(directory):
+    sys.path.insert(0, str(Path(__file__).parent / "ubuntu"))
+    from verdict import prediction_checks, prediction_limits
+    results = load(directory / "results.json") or {}
+    identity = results.get("application") or {}
+    rows = ["### First Mozc prediction (X11 screen pixels)", ""]
+    ok = True
+    for browser in ("firefox", "chrome"):
+        result = load(directory / browser / "prediction.json") or {}
+        try:
+            rows.append(f"- {browser} {result['version']} {result['ime'].replace(chr(10), ' ')}")
+            ok &= result["browser"] == browser and bool(result["version"] and result["ime"])
+            limits = prediction_limits(result["calibration"])
+            commands = load(directory / browser / "commands.json")
+            ok &= (result["dpr"] == 1 and result["tolerance"] == limits
+                   and result["sha"] == identity["sha"] == results["harness"]["sha"]
+                   and result["tree"] == identity["tree"] and bool(result["tree"] and result["sha"]))
+            rows.append(f"  - {result['sha']} tree {result['tree']} DPR 1 X/Y tolerance {limits} px "
+                        "(sum of maximum absolute pointer residuals per surface)")
+            previous = result["revisionCommand"]
+            ok &= type(previous) is int
+            for ref, field in (("HEAD", "sha"), ("HEAD^{tree}", "tree")):
+                entry = commands[previous]
+                ok &= (previous >= 0 and entry["args"][0:2] == ["git", "-C"]
+                       and entry["args"][3:] == ["rev-parse", ref] and entry["output"].strip() == result[field])
+                previous += 1
+            for label in ("mid", "edge", "cancel"):
+                case = result["scenarios"][label]
+                checks = prediction_checks(case, browser, limits)
+                for key, char in (("priorPanel", "i"), ("application", "a"), ("reference", "a")):
+                    index = case[key]["command"]
+                    ok &= (type(index) is int and index > previous and commands[index]["args"]
+                           == ["xdotool", "type", "--clearmodifiers", "--delay", "60", char])
+                    previous = index
+                if browser == "chrome" and label == "edge":
+                    for phase in ("afterRelease", "dwell"):
+                        for key in ("application", "reference"):
+                            rows.append(f"  - {phase} {key} {case[key]['observations'][phase]['bounds']}")
+                passed = (case["label"] == label and case["confirmed"] == (label != "cancel")
+                          and checks == case["checks"] and all(checks.values()))
+                ok &= passed
+                caret = [(round(case[k]["left"]), round(case[k]["top"])) for k in ("prior", "current")]
+                panels = [(case[k]["mapped"], case[k]["afterRelease"], case[k]["dwell"]) for k in ("application", "reference")]
+                rows.append(f"  - {label} {case['application']['preedit']} prior/current {caret}, "
+                            f"map/release/dwell (app, reference) {panels} {'PASS' if passed else 'FAIL'}")
+            ok &= result["control"] == dict(checks, mapped=False)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
+            rows.append(f"- {browser} missing or invalid prediction evidence")
+            ok = False
+    return ok, rows
+
+
+def firefox_conversion(directory):
     results = load(directory / "results.json") or {}
     identity = results.get("application") or {}
     assertions = results.get("assertions") or []
@@ -83,6 +135,16 @@ def ubuntu(directory):
     if versions.exists():
         lines += ["", "```", versions.read_text(errors="replace").strip(), "```"]
     return ok, dict(platform="ubuntu", ok=ok, failed=failed, application=identity), lines
+
+
+def ubuntu(directory):
+    # The Firefox conversion checkpoint runs before the two prediction profiles.
+    conversion, verdict, lines = firefox_conversion(directory)
+    observed, prediction_rows = predictions(directory)
+    ok = conversion and observed
+    verdict["ok"] = ok
+    lines[2] = f"**Verdict: {'PASSED' if ok else 'FAILED'}**"
+    return ok, verdict, lines + [""] + prediction_rows
 
 
 WINDOWS_CONTROLS = {"production-1-confirm": 3, "production-1-cancel": 1, "production-2-confirm": 4,

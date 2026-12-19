@@ -88,6 +88,31 @@ export function maskCompositionGlyphs(html: string, start: number, length: numbe
     return template.innerHTML;
 }
 
+/** Set native caret metrics before the OS asks for its first prediction anchor. */
+export function alignTextSurface(textarea: HTMLTextAreaElement, textElement: HTMLElement, mirror?: HTMLElement) {
+    const textRect = textElement.getBoundingClientRect();
+    if (!Number.isFinite(textRect.width) || textRect.width <= 0) return undefined;
+
+    const style = getComputedStyle(textElement);
+    for (const property of TEXT_LAYOUT_PROPERTIES) {
+        const value = style.getPropertyValue(property);
+        setStyle(textarea, property, value);
+        if (mirror) setStyle(mirror, property, value);
+    }
+    setStyle(textarea, "color", style.color);
+    setStyle(textarea, "caret-color", style.color);
+    setStyle(textarea, "width", `${textRect.width}px`);
+    if (mirror) setStyle(mirror, "width", `${textRect.width}px`);
+    setStyle(textarea, "left", `${textRect.left + window.scrollX}px`, "important");
+    setStyle(textarea, "top", `${textRect.top + window.scrollY}px`, "important");
+
+    if (!mirror) {
+        setStyle(textarea, "height", `${textRect.height}px`);
+        textarea.scrollLeft = textarea.scrollTop = 0;
+    }
+    return textRect;
+}
+
 /**
  * Align the persistent textarea with the primary item's full raw-text region.
  * Native value, selection, composition and clause paint remain browser-owned.
@@ -103,21 +128,9 @@ export function layoutCompositionTextarea(
     compositionLength: number,
 ): CompositionCaretGeometry | undefined {
     if (!textarea.isConnected || !textElement.isConnected || !mirror.isConnected) return undefined;
-    const textRect = textElement.getBoundingClientRect();
-    if (!Number.isFinite(textRect.width) || textRect.width <= 0) return undefined;
-
+    const textRect = alignTextSurface(textarea, textElement, mirror);
+    if (!textRect) return undefined;
     const style = getComputedStyle(textElement);
-    for (const property of TEXT_LAYOUT_PROPERTIES) {
-        const value = style.getPropertyValue(property);
-        setStyle(textarea, property, value);
-        setStyle(mirror, property, value);
-    }
-    setStyle(textarea, "color", style.color);
-    setStyle(textarea, "caret-color", style.color);
-    setStyle(textarea, "width", `${textRect.width}px`);
-    setStyle(mirror, "width", `${textRect.width}px`);
-    setStyle(textarea, "left", `${textRect.left + window.scrollX}px`, "important");
-    setStyle(textarea, "top", `${textRect.top + window.scrollY}px`, "important");
 
     // Preserve the final empty line when the native value ends in a newline.
     // The sentinel belongs only to this measurement surface.

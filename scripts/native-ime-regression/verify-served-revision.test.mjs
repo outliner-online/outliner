@@ -5,6 +5,7 @@ import { committedByPath, runFixture } from "./verify-served-revision-fixture.mj
 
 test("served revision: two recoverable resets use bounded causal evidence", async () => {
     const control = await runFixture("reset-twice");
+    assert.deepEqual(control.result.attempts.slice(0, 2).map(a => a.error?.code), ["ECONNRESET", "ECONNRESET"]);
     const options = { ...control, committedByPath, requiredInjectedFaults: 2, maxAttempts: 3 };
     assertSuccessfulServedIdentityControl(options);
     const missingFile = structuredClone(control.result);
@@ -28,11 +29,25 @@ test("served revision: two recoverable resets use bounded causal evidence", asyn
 });
 
 test("served revision: disabling retry recovery is detected", async () => {
-    const { result } = await runFixture("reset-twice", 1);
+    await assertResetLimit("reset-twice", 1);
+});
+
+test("served revision: persistent resets exhaust exactly three attempts", async () => {
+    await assertResetLimit("reset-always", 3);
+});
+
+async function assertResetLimit(mode, limit) {
+    const { result, transportObservations } = await runFixture(mode, mode === "reset-always" ? undefined : limit);
     assert.equal(result.verified, false);
     assert.equal(result.failure.kind, "unavailable");
-    assert.equal(result.attempts.length, 1);
-});
+    assert.equal(result.failure.code, "ECONNRESET");
+    assert.equal(result.files.length, 0);
+    const path = Object.keys(committedByPath)[0];
+    const attempts = Array.from({ length: limit }, (_, i) => i + 1);
+    assert.deepEqual(transportObservations, attempts.map(attempt => ({ path, attempt, outcome: "reset" })));
+    assert.deepEqual(result.attempts.map(a => [a.path, a.attempt, a.error?.code]),
+        attempts.map(attempt => [path, attempt, "ECONNRESET"]));
+}
 
 for (const mode of ["matching", "reset", "hang", "hang-body", "wrong", "wrong-layout-helper", "dirty"]) {
     test(`served revision: ${mode}`, async () => {
