@@ -127,7 +127,7 @@ class Workflow(unittest.TestCase):
 
     def test_native_process_and_results_are_independent_requirements(self):
         job = WORKFLOW.split("  direct-runner-os-regression:\n")[1].split("  direct-runner-os-provisioning-failure:")[0]
-        self.assertNotRegex(job, r"(?m)^    if:")
+        self.assertEqual(re.findall(r"(?m)^    if: (.*)$", job), ["inputs.run_acquisition != 'false'"])
         self.assertIn("    steps:\n      - name: Checkout code\n        uses: actions/checkout@v7\n", job)
         same = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
         source = "${{ " + same + " && github.event.pull_request.head.sha || github.sha }}"

@@ -198,7 +198,9 @@ jobs:
   ci-infrastructure:
     name: CI infrastructure
     needs: [pr-guards, format]
-    if: needs.format.outputs.changes_pushed != 'true' && needs.pr-guards.outputs.run_ci_infrastructure != 'false'
+    if: needs.format.outputs.changes_pushed != 'true' && (needs.pr-guards.outputs.run_ci_infrastructure != 'false' || needs.pr-guards.outputs.run_acquisition != 'false')
     uses: ./.github/workflows/ci-infrastructure.yml
     with:
       include_docker_suite: false
+      run_acquisition: ${{ needs.pr-guards.outputs.run_acquisition }}
+      run_ci_infrastructure: ${{ needs.pr-guards.outputs.run_ci_infrastructure }}

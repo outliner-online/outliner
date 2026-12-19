@@ -65,9 +65,9 @@ test.each([
     f.write(file);
     f.commit();
     for (const trigger of ["pull_request", "handoff", "push"]) {
-        expect(f.select(trigger)).toBe("run_ci_infrastructure=false\n");
+        expect(f.select(trigger)).toBe("run_ci_infrastructure=false\nrun_acquisition=false\n");
     }
-    expect(f.select("workflow_dispatch")).toBe("run_ci_infrastructure=true\n");
+    expect(f.select("workflow_dispatch")).toBe("run_ci_infrastructure=true\nrun_acquisition=true\n");
 });
 
 test.each([
@@ -79,14 +79,33 @@ test.each([
     "scripts/tests/fixtures/direct-runner-os/Dockerfile",
     "scripts/tests/package-lock.json",
     "client/package-lock.json",
-    "server/Dockerfile.debug",
+    ".github/actions/bounded-buildx/index.mjs",
+    ".github/workflows/ci-infrastructure.yml",
+    ".github/workflows/ci-pr-guards.yml",
+    ".github/workflows/ci.yml",
+    "scripts/ci/direct-runner-groups.py",
+    "scripts/ci/mirror-browser-packages.cjs",
+    "scripts/ci/run-bounded-e2e.py",
+    "scripts/ci/runner-public-apt-evidence.cjs",
+    "scripts/run-env-tests.sh",
+    "scripts/tests/fixtures/apt-deadline/functions.sh",
+    "scripts/tests/test_ubuntu_mirror_groups.py",
+    "scripts/tests/env-direct-runner-os-acquisition-5921b0ad.spec.ts",
 ])("every related change is verified before merge: %s", file => {
     const f = fixture();
     f.write(file);
     f.commit();
     for (const trigger of ["pull_request", "handoff", "push"]) {
-        expect(f.select(trigger)).toBe("run_ci_infrastructure=true\n");
+        expect(f.select(trigger)).toBe("run_ci_infrastructure=true\nrun_acquisition=true\n");
     }
+});
+
+test("server Docker changes retain the infrastructure suite and push behavior", () => {
+    const f = fixture();
+    f.write("server/Dockerfile.debug");
+    f.commit();
+    expect(f.select("pull_request")).toBe("run_ci_infrastructure=true\nrun_acquisition=false\n");
+    expect(f.select("push")).toBe("run_ci_infrastructure=true\nrun_acquisition=true\n");
 });
 
 test("rename/deletion, late files, and unknown evidence cannot bypass verification", () => {
@@ -97,10 +116,14 @@ test("rename/deletion, late files, and unknown evidence cannot bypass verificati
     f.git("mv", "scripts/common-functions.sh", "unrelated.txt");
     for (let index = 0; index < 305; index++) f.write(`aaa/file-${index}`);
     f.commit();
-    expect(f.select("pull_request", { CI_PR_BASE_SHA: original })).toBe("run_ci_infrastructure=true\n");
-    expect(f.select("handoff", { CI_PR_HEAD_SHA: f.base })).toBe("run_ci_infrastructure=true\n");
-    expect(f.select("pull_request", { CI_PR_BASE_SHA: "1".repeat(40) })).toBe("run_ci_infrastructure=true\n");
-    expect(f.select("pull_request", { CI_PR_BASE_SHA: "" })).toBe("run_ci_infrastructure=true\n");
+    expect(f.select("pull_request", { CI_PR_BASE_SHA: original })).toBe(
+        "run_ci_infrastructure=true\nrun_acquisition=true\n",
+    );
+    expect(f.select("handoff", { CI_PR_HEAD_SHA: f.base })).toBe("run_ci_infrastructure=true\nrun_acquisition=true\n");
+    expect(f.select("pull_request", { CI_PR_BASE_SHA: "1".repeat(40) })).toBe(
+        "run_ci_infrastructure=true\nrun_acquisition=true\n",
+    );
+    expect(f.select("pull_request", { CI_PR_BASE_SHA: "" })).toBe("run_ci_infrastructure=true\nrun_acquisition=true\n");
 });
 
 test("an older unrelated PR is compared against its actual merge tree, not the stale source tree", () => {
@@ -116,10 +139,10 @@ test("an older unrelated PR is compared against its actual merge tree, not the s
     const base = f.git("rev-parse", "HEAD");
     f.git("merge", "--no-ff", "-qm", "synthetic merge", "topic");
     expect(f.select("pull_request", { CI_PR_BASE_SHA: base, CI_PR_HEAD_SHA: prHead })).toBe(
-        "run_ci_infrastructure=false\n",
+        "run_ci_infrastructure=false\nrun_acquisition=false\n",
     );
     expect(f.select("pull_request", { CI_PR_BASE_SHA: f.base, CI_PR_HEAD_SHA: prHead })).toBe(
-        "run_ci_infrastructure=true\n",
+        "run_ci_infrastructure=true\nrun_acquisition=true\n",
     );
 });
 
@@ -130,11 +153,11 @@ test("application CI keeps native tests, while infrastructure is gated and has s
     const app = workflow("ci-test-e2e.yml");
     const infra = workflow("ci-infrastructure.yml");
     for (const id of ["unit-test", "integration-test", "server-test", "e2e-test", "firebase-rollout-contract"]) {
-        expect(ci.jobs[id].if).not.toContain("run_ci_infrastructure");
+        expect(ci.jobs[id].if).not.toMatch(/run_ci_infrastructure|run_acquisition/);
     }
     expect(ci.jobs["ci-infrastructure"]).toMatchObject({
         needs: ["pr-guards", "format"],
-        if: "needs.format.outputs.changes_pushed != 'true' && needs.pr-guards.outputs.run_ci_infrastructure != 'false'",
+        if: "needs.format.outputs.changes_pushed != 'true' && (needs.pr-guards.outputs.run_ci_infrastructure != 'false' || needs.pr-guards.outputs.run_acquisition != 'false')",
         uses: "./.github/workflows/ci-infrastructure.yml",
         with: { include_docker_suite: false },
     });
@@ -189,7 +212,11 @@ test("application CI keeps native tests, while infrastructure is gated and has s
         "dependabot-docker-selection",
     ]) {
         expect(infra.jobs[id]).toBeDefined();
-        expect(infra.jobs[id].if).toBeUndefined();
+        expect(infra.jobs[id].if).toBe(
+            id === "direct-runner-os-regression"
+                ? "inputs.run_acquisition != 'false'"
+                : "inputs.run_ci_infrastructure != 'false'",
+        );
         expect(infra.jobs[id]["continue-on-error"]).toBeUndefined();
     }
     expect(infra.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
