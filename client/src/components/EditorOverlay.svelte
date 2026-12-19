@@ -234,7 +234,7 @@ function updateTextareaPosition() {
         const textareaRef = store.getTextareaRef();
         if (!textareaRef || !overlayRef) return;
         const owner = store.compositionOwner;
-        const nativeCaret = owner ? store.refreshCompositionLayout() : undefined;
+        const nativeCaret = store.refreshCompositionLayout();
         if (owner && !nativeCaret) return;
         const lastCursor = owner ? store.cursors[owner.cursorId] : store.getLastActiveCursor();
         if (!lastCursor) return;
@@ -249,15 +249,13 @@ function updateTextareaPosition() {
         if (!treeContainer) return;
         const treeContainerRect = treeContainer.getBoundingClientRect();
 
-        // The captured Text owner is laid out by GlobalTextArea as a complete
-        // native surface. Idle input and unrelated editor bridges keep their
-        // existing positioning path.
+        // Focused Text uses the same full surface before and during composition.
         const anchorOffset = store.isComposing && !owner
             ? Math.max(0, lastCursor.offset - store.compositionLength)
             : lastCursor.offset;
         const pos = calculateCursorPixelPosition(lastCursor.itemId, anchorOffset);
         if (!pos) return;
-        if (!owner) {
+        if (!owner && !textareaRef.hasAttribute("data-idle-text")) {
             const lineTop = caretLineTop(itemInfo, anchorOffset);
             textareaRef.style.setProperty('left', `${treeContainerRect.left + pos.left + window.scrollX}px`, 'important');
             textareaRef.style.setProperty('top', `${(lineTop ?? treeContainerRect.top + pos.top) + window.scrollY}px`, 'important');

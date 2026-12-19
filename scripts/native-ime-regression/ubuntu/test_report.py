@@ -32,10 +32,81 @@ class NativeSelectionReport(unittest.TestCase):
                                for label in SCENARIOS],
                     negative_controls=[dict(name=name, failed=["expected-check"], rejected=True) for name in controls])
 
-    def summarize(self, result):
+    def prediction(self, browser):
+        def prediction_panel(reading):
+            before = dict(source="fcitx5-candidate-list", pid=10, focused=True, context=[1], sequence=1)
+            observations = {phase: dict(window=20, owner=10, focused=True, composing=True, epoch=2,
+                native=dict(before, sequence=2, size=1, cursor=-1, selected="", pieces=[dict(text=reading)]))
+                for phase in ("mapped", "afterRelease", "dwell")}
+            return dict(before=before, observations=observations, window=20, pid=10, previousEpoch=1,
+                        receiver=dict(width=350), idle=dict(focused=True, value="prefix", selectionStart=6, selectionEnd=6),
+                        keys=["a"], seconds=3, preedit=reading, selection=[7, 7],
+                        mapped=[150, 125], afterRelease=[166, 125], dwell=[166, 125])
+
+        scenarios = {}
+        for label in ("mid", "edge", "cancel"):
+            prefix, confirmed = "prefix", label != "cancel"
+            text = prefix + ("あ"*5 if confirmed else "")
+            glyph = dict(left=150, top=100, right=166, bottom=124)
+            checks = dict(geometry=True, moved=True, single=True, continuation=True,
+                          editing=True, mapped=True, afterRelease=True, dwell=True)
+            scenarios[label] = dict(label=label, prefix=prefix, confirmed=confirmed,
+                prior=dict(left=50, top=60), current=glyph, referenceCaret=glyph.copy(),
+                priorPanel=prediction_panel("い"), application=prediction_panel("あ"),
+                reference=prediction_panel("あ"), start=dict(width=350), referenceStart=dict(width=350),
+                rows=1 if label == "mid" else 2, visibility=dict(ok=True, checked_glyphs=5),
+                after=dict(canonical=text, rendered=text, selections=0, id="i",
+                           cursors=[dict(itemId="i", offset=len(text), isActive=True)]), checks=checks)
+        return dict(browser=browser, version="test", ime="Mozc", scenarios=scenarios, control=dict(checks, mapped=False))
+
+    def test_predictions_required_even_with_passing_conversion(self):
+        result = self.result(PLACEMENT + SELECTION)
+        for browser in ("chrome", "firefox"):
+            self.assertFalse(self.summarize(result, browser, None)[0])
+            for field, value in (("mapped", None), ("mapped", [90, 125]), ("dwell", [166, 95]),
+                                 ("keys", ["a", "space"]), ("seconds", 0)):
+                evidence = self.prediction(browser)
+                evidence["scenarios"]["edge"]["application"][field] = value
+                self.assertFalse(self.summarize(result, browser, evidence)[0])
+            evidence = self.prediction(browser)
+            evidence["scenarios"]["mid"]["referenceStart"]["width"] += 10
+            self.assertFalse(self.summarize(result, browser, evidence)[0])
+
+    def test_release_only_displacement(self):
+        for browser in ("chrome", "firefox"):
+            evidence = self.prediction(browser)
+            case = evidence["scenarios"]["edge"]
+            case["application"]["afterRelease"][0] += 60
+            self.assertFalse(self.summarize(self.result(PLACEMENT + SELECTION), browser, evidence)[0])
+            from verdict import prediction_checks
+            self.assertEqual(prediction_checks(case), dict(case["checks"], afterRelease=False))
+
+    def test_each_prediction_stage_requires_coordinates_and_identity(self):
+        for surface in ("application", "reference", "priorPanel"):
+            for phase in ("mapped", "afterRelease", "dwell"):
+                for field, value in (("focused", False), ("context", [2]), ("sequence", 1), ("cursor", 0),
+                                     ("owner", 11), ("window", 21), ("epoch", 1), ("missing", None)):
+                    evidence = self.prediction("chrome")
+                    panel = evidence["scenarios"]["mid"][surface]
+                    observation = panel["observations"][phase]
+                    if field == "missing":
+                        del panel[phase]
+                    elif field in observation and field != "focused":
+                        observation[field] = value
+                    else:
+                        observation["native"][field] = value
+                    with self.subTest(surface=surface, phase=phase, field=field):
+                        self.assertFalse(self.summarize(self.result(PLACEMENT + SELECTION), "chrome", evidence)[0])
+
+    def summarize(self, result, target=None, evidence=None):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             (directory / "results.json").write_text(json.dumps(result))
+            for browser in ("firefox", "chrome"):
+                prediction = evidence if browser == target else self.prediction(browser)
+                if prediction:
+                    (directory / browser).mkdir()
+                    (directory / browser / "prediction.json").write_text(json.dumps(prediction))
             return report.ubuntu(directory)
 
     def test_old_placement_only_evidence_cannot_pass(self):

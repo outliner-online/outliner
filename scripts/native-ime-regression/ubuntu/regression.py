@@ -755,7 +755,8 @@ def refocus_application(label, prefix):
       const range = document.createRange(); range.selectNodeContents(el);
       const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
       const x = el.textContent.length ? text.right + 2 : box.left + 4;
-      return [mozInnerScreenX + x, mozInnerScreenY + box.top + box.height / 2];
+      const origin = window.__nativeImeProbe.origin;
+      return [(origin?.x ?? mozInnerScreenX) + x, (origin?.y ?? mozInnerScreenY) + box.top + box.height / 2];
     """, target)
     os_click(*point)
     current = wait(lambda: when(app_state(), lambda s: s["focused"]),
@@ -839,15 +840,16 @@ def matched_pair(label, prefix, end, mutation=None, expect_failure=None):
 
 # --- Scenarios -----------------------------------------------------------------------------
 
-def enter_application():
+def enter_application(calibrate_page=screen):
     tab("application")
     driver.get(APP_URL)
     driver.execute_script((HERE / "probe.js").read_text())
     driver.execute_script((HERE / "layout.js").read_text())
     items = wait(lambda: (f if len(f := driver.find_elements(By.CSS_SELECTOR, ".outliner-item .item-content")) >= 2
                           else None), "ordinary editor items", 120)
+    origin = calibrate_page()
     rect = driver.execute_script("const r=arguments[0].getBoundingClientRect();"
-                                 "return [mozInnerScreenX+r.left+r.width/2, mozInnerScreenY+r.top+r.height/2]", items[1])
+                                 "return [arguments[1].x+r.left+r.width/2, arguments[1].y+r.top+r.height/2]", items[1], origin)
     os_click(*rect)
     wait(lambda: app_state()["focused"], "OS click focuses the app-created production receiver")
     last_item["id"] = app_item()["id"]

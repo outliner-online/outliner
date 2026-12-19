@@ -18,10 +18,10 @@
         "textIndent",
     ];
     const screenRect = r => ({
-        left: mozInnerScreenX + r.left,
-        top: mozInnerScreenY + r.top,
-        right: mozInnerScreenX + r.right,
-        bottom: mozInnerScreenY + r.bottom,
+        left: (window.__nativeImeProbe.origin?.x ?? mozInnerScreenX) + r.left,
+        top: (window.__nativeImeProbe.origin?.y ?? mozInnerScreenY) + r.top,
+        right: (window.__nativeImeProbe.origin?.x ?? mozInnerScreenX) + r.right,
+        bottom: (window.__nativeImeProbe.origin?.y ?? mozInnerScreenY) + r.bottom,
     });
     const typography = element => {
         const computed = getComputedStyle(element);
@@ -73,10 +73,10 @@
             segmentRects: rectangles(element, from, to),
             region: screenRect(region),
             viewport: {
-                left: mozInnerScreenX,
-                top: mozInnerScreenY,
-                right: mozInnerScreenX + innerWidth,
-                bottom: mozInnerScreenY + innerHeight,
+                left: window.__nativeImeProbe.origin?.x ?? mozInnerScreenX,
+                top: window.__nativeImeProbe.origin?.y ?? mozInnerScreenY,
+                right: (window.__nativeImeProbe.origin?.x ?? mozInnerScreenX) + innerWidth,
+                bottom: (window.__nativeImeProbe.origin?.y ?? mozInnerScreenY) + innerHeight,
             },
             text,
             font: typography(element),

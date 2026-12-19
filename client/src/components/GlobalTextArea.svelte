@@ -14,7 +14,7 @@ import { aliasPickerStore } from "../stores/AliasPickerStore.svelte";
 import { commandPaletteStore } from "../stores/CommandPaletteStore.svelte";
 import { keepsEditorFocus } from "../lib/editorFocus";
 import { diagramComposition } from "../services/diagram/diagramComposition.svelte";
-import { layoutCompositionTextarea, preserveCompositionTextareaStyle } from "../lib/compositionTextareaLayout";
+import { alignTextSurface, layoutCompositionTextarea, preserveCompositionTextareaStyle } from "../lib/compositionTextareaLayout";
 import { escapeId } from "../utils/domUtils";
 
 let textareaRef: HTMLTextAreaElement;
@@ -22,6 +22,7 @@ let compositionMeasureRef: HTMLDivElement;
 let outlineCompositionSession = false;
 let completedTextCompositionCursorId: string | undefined;
 let compositionEpoch = 0;
+let pendingReading: CompositionEvent | undefined;
 let compositionLayoutScheduled = false;
 let compositionResizeObserver: ResizeObserver | undefined;
 let observedCompositionElement: HTMLElement | undefined;
@@ -29,6 +30,7 @@ let restoreCompositionTextStyle: (() => void) | undefined;
 
 function clearCompositionPresentation() {
     completedTextCompositionCursorId = undefined;
+    pendingReading = undefined;
     compositionEpoch++;
     compositionLayoutScheduled = false;
     compositionResizeObserver?.disconnect();
@@ -44,9 +46,35 @@ function clearCompositionPresentation() {
     }
 }
 
+function releaseIdleSurface() {
+    if (!textareaRef?.hasAttribute("data-idle-text")) return;
+    textareaRef.removeAttribute("data-idle-text");
+    restoreCompositionTextStyle?.();
+    restoreCompositionTextStyle = undefined;
+    textareaRef.style.width = textareaRef.style.height = "1px";
+    textareaRef.style.removeProperty("left");
+    textareaRef.style.removeProperty("top");
+}
+
+function prepareIdleSurface() {
+    if (store.isComposing || !textareaRef) return;
+    const id = document.activeElement === textareaRef && store.idleTextItem();
+    const host = id && document.querySelector<HTMLElement>(
+        `.outliner-item[data-item-id="${escapeId(id)}"][data-text-editable="true"] .item-text`,
+    );
+    if (!host || !host.getBoundingClientRect().width) return releaseIdleSurface();
+    restoreCompositionTextStyle ??= preserveCompositionTextareaStyle(textareaRef);
+    textareaRef.setAttribute("data-idle-text", "");
+    alignTextSurface(textareaRef, host);
+}
+
 function updateOutlineCompositionLayout() {
+    if (!store.isComposing) {
+        prepareIdleSurface();
+        return;
+    }
     const owner = store.compositionOwner;
-    if (!outlineCompositionSession || !store.isComposing || !owner || !compositionMeasureRef) return;
+    if (pendingReading || !outlineCompositionSession || !store.isComposing || !owner || !compositionMeasureRef) return;
     const textElement = document.querySelector(
         `.outliner-item[data-item-id="${escapeId(owner.itemId)}"] .item-text`,
     ) as HTMLElement | null;
@@ -209,6 +237,7 @@ function updateCompositionWidth(text: string) {
 
 function handleCompositionStart(event: CompositionEvent) {
     completedTextCompositionCursorId = undefined;
+    pendingReading = undefined;
     compositionEpoch++;
     compositionLayoutScheduled = false;
     const localCursors = store.getLocalCursorInstances();
@@ -217,7 +246,9 @@ function handleCompositionStart(event: CompositionEvent) {
     store.setIsComposing(true);
     outlineCompositionSession = !hasDiagramParticipant && (!!store.compositionOwner || activeTextTarget);
     if (textareaRef) {
-        if (outlineCompositionSession) restoreCompositionTextStyle = preserveCompositionTextareaStyle(textareaRef);
+        if (!outlineCompositionSession) releaseIdleSurface();
+        textareaRef.removeAttribute("data-idle-text");
+        if (outlineCompositionSession) restoreCompositionTextStyle ??= preserveCompositionTextareaStyle(textareaRef);
         textareaRef.classList.add("ime-input");
         textareaRef.style.opacity = "1";
         // Non-Text editors retain their existing input bridge. An unavailable
@@ -240,10 +271,6 @@ function handleCompositionStart(event: CompositionEvent) {
     compositionStartOffset = textareaRef?.selectionStart ?? 0;
     if (!outlineCompositionSession) updateCompositionWidth(event.data || "");
     KeyEventHandler.handleCompositionStart(event);
-    if (outlineCompositionSession) {
-        store.observeNativeComposition();
-        void scheduleCompositionLayout();
-    }
 }
 
 // Delegate keydown event to KeyEventHandler
@@ -271,6 +298,7 @@ function handleInput(event: Event) {
 
 
     KeyEventHandler.handleInput(event);
+    if (pendingReading) return;
     if (store.isComposing) {
         if (outlineCompositionSession) {
             store.observeNativeComposition();
@@ -307,12 +335,32 @@ function handleCompositionEnd(event: CompositionEvent) {
     // A native composition edits one insertion point, whereas several local
     // carets can have changed the same canonical item. Prepare that full value
     // and the original primary caret for the next independent composition.
-    if (completedTextCompositionCursorId) store.syncTextareaToActiveItem(completedTextCompositionCursorId);
+    if (completedTextCompositionCursorId) {
+        store.syncTextareaToActiveItem(completedTextCompositionCursorId);
+        prepareIdleSurface();
+    }
 }
 
 // Delegate CompositionUpdate event to KeyEventHandler
 function handleCompositionUpdate(event: CompositionEvent) {
     if (!outlineCompositionSession) updateCompositionWidth(event.data || "");
+    // Let the browser publish its first native caret before the synchronous
+    // Yjs edit and layout. A subsequent update supersedes the pending reading.
+    pendingReading = undefined;
+    if (outlineCompositionSession && store.compositionOwner && !store.compositionLength && event.data.length === 1
+        && store.getLocalCursorInstances().length === 1 && textareaRef.selectionStart === textareaRef.selectionEnd) {
+        pendingReading = event;
+        setTimeout(() => {
+            if (pendingReading !== event) return;
+            pendingReading = undefined;
+            applyReading(event);
+        }, 0);
+        return;
+    }
+    applyReading(event);
+}
+
+function applyReading(event: CompositionEvent) {
     KeyEventHandler.handleCompositionUpdate(event);
     if (outlineCompositionSession) {
         store.observeNativeComposition();
@@ -344,6 +392,7 @@ async function handlePaste(event: ClipboardEvent) {
 
 // Add processing for focus loss
 function handleBlur(event: FocusEvent) {
+    releaseIdleSurface();
     if (outlineCompositionSession) clearCompositionPresentation();
     const activeItemId = store.getActiveItem();
     // Do not restore focus while alias picker is visible
@@ -461,6 +510,7 @@ function handleBlur(event: FocusEvent) {
             }
         }
     }}
+    onfocus={prepareIdleSurface}
     onblur={handleBlur}
 ></textarea>
 <div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true">{store.compositionNativeValue === undefined ? "" : `${store.compositionNativeValue}\u200b`}</div>
@@ -486,6 +536,7 @@ function handleBlur(event: FocusEvent) {
     /* Prevent the hidden textarea from extending the document width and causing horizontal scrollbars */
     contain: layout;
 }
+.global-textarea[data-idle-text],
 .global-textarea.wrapped-ime {
     box-sizing: border-box;
     padding: 0;

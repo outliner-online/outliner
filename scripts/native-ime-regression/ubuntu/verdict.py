@@ -158,3 +158,64 @@ def placement_verdict(app, reference, screen_height):
 
 def failed_checks(verdict):
     return [c["name"] for c in verdict["checks"] if not c["passed"]]
+
+
+def panel_point(sample, phase):
+    point = sample.get(phase)
+    return isinstance(point, list) and len(point) == 2 and all(type(n) is int for n in point)
+
+
+def prediction_identity(sample, reading):
+    """An unselected prediction belongs to a fresh focused input epoch."""
+    before = sample["before"]
+    pid = sample["pid"]
+    sequence = before["sequence"]
+    if not (pid > 0 and before["focused"] is True and before["context"]
+            and before["pid"] == pid and before["source"] == "fcitx5-candidate-list"
+            and sample["window"] > 0):
+        return False
+    for phase in ("mapped", "afterRelease", "dwell"):
+        observation = sample["observations"][phase]
+        native = observation["native"]
+        if not (observation["window"] == sample["window"] and observation["owner"] == pid
+                and observation["focused"] is True and observation["composing"] is True
+                and observation["epoch"] == sample["previousEpoch"] + 1
+                and native["context"] == before["context"] and native["pid"] == pid
+                and native["source"] == before["source"] and native["focused"] is True
+                and native["sequence"] > before["sequence"] and native["sequence"] >= sequence
+                and native["size"] > 0 and native["cursor"] == -1 and native["selected"] == ""
+                and "".join(piece["text"] for piece in native["pieces"]) == reading):
+            return False
+        sequence = native["sequence"]
+    return True
+
+
+def prediction_checks(case):
+    """Same calibrated viewport and item origin, so compare absolute X11 pixels."""
+    app, ref = case["application"], case["reference"]
+    current, prior = case["current"], case["prior"]
+    start, prefix = case["start"], case["prefix"]
+    expected = prefix + ("あ"*5 if case["confirmed"] else "")
+    after = case["after"]
+    checks = dict(
+        geometry=start == app["receiver"] == ref["receiver"] == case["referenceStart"] and start["width"] > 0
+                 and all(abs(current[k] - case["referenceCaret"][k]) <= 1/32
+                         for k in ("left", "top", "right", "bottom")),
+        moved=prediction_identity(case["priorPanel"], "い")
+              and all(panel_point(case["priorPanel"], phase) for phase in ("mapped", "afterRelease", "dwell"))
+              and abs(current["left"]-prior["left"]) > 40 and abs(current["top"]-prior["top"]) > 20,
+        single=all(s["idle"]["focused"] is True and s["idle"]["value"] == prefix
+                   and s["idle"]["selectionStart"] == s["idle"]["selectionEnd"] == len(prefix)
+                   and s["keys"] == ["a"] and s["preedit"] == "あ" and s["seconds"] >= 3
+                   and s["selection"] == [len(prefix)+1]*2 and prediction_identity(s, "あ") for s in (app, ref)),
+        continuation=case["visibility"]["ok"] and case["visibility"]["checked_glyphs"] == 5
+                     and (case["rows"] == 1 if case["label"] == "mid" else case["rows"] >= 2),
+        editing=after["canonical"] == after["rendered"] == expected and not after["selections"]
+                and after["cursors"] == [dict(itemId=after["id"], offset=len(expected), isActive=True)])
+    for phase in ("mapped", "afterRelease", "dwell"):
+        if not all(panel_point(s, phase) for s in (app, ref)):
+            checks[phase] = False
+            continue
+        checks[phase] = all(abs(app[phase][i]-ref[phase][i]) <= limit
+                            for i, limit in enumerate((HORIZONTAL_TOLERANCE_PX, VERTICAL_TOLERANCE_PX)))
+    return checks

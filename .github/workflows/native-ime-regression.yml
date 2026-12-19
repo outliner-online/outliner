@@ -126,6 +126,7 @@ jobs:
           (cd server && npm run build)
           bash scripts/ci-e2e-start.sh
       - name: Verify the served application revision
+        id: served
         run: node scripts/native-ime-regression/verify-served-revision.mjs . http://127.0.0.1:7090 "$IME_ARTIFACTS/application-identity.json"
       - name: Native Firefox/Fcitx5 placement regression
         run: |
@@ -140,6 +141,14 @@ jobs:
           if (( status != 0 )); then exit "$status"; fi
           details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py firefox-native "$after" "$IME_ARTIFACTS")
           echo "AC_TEST_PASS firefox-native $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
+      - name: Native first prediction in Firefox and Google Chrome
+        if: always() && steps.served.outcome == 'success'
+        run: |
+          failed=0
+          for browser in firefox chrome; do
+            IME_ARTIFACTS="$IME_ARTIFACTS/$browser" bash scripts/native-ime-regression/ubuntu/run.sh --prediction "$browser" || failed=1
+          done
+          exit "$failed"
       - name: Verdict and report
         if: always()
         run: python3 scripts/native-ime-regression/report.py ubuntu "$IME_ARTIFACTS"
