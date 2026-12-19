@@ -183,7 +183,7 @@ export class EditorOverlayStore {
     private compositionLayoutUpdater: (() => CompositionCaretGeometry | undefined) | undefined;
     private pendingCompositionItemId: string | undefined;
     // Holds the textarea element of GlobalTextArea
-    textareaRef: HTMLTextAreaElement | null = null;
+    textareaRef = $state.raw<HTMLTextAreaElement | null>(null);
     suppressSelectionResync = false;
     _selectionSyncTimeout: number | null = null;
     lastSetSelection = { start: -1, end: -1, direction: "none" as "none" | "forward" | "backward" };
@@ -464,10 +464,12 @@ export class EditorOverlayStore {
 
                 // Set focus using requestAnimationFrame and tick
                 requestAnimationFrame(() => {
+                    if (textarea !== this.textareaRef || isForeignInput(document.activeElement)) return;
                     textarea.focus();
 
                     tick().then(() => {
                         setTimeout(() => {
+                            if (textarea !== this.textareaRef || isForeignInput(document.activeElement)) return;
                             textarea.focus();
 
                             // Debug info

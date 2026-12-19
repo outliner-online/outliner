@@ -123,3 +123,29 @@ test("moving the Text caret prepares the same native surface before the first ka
         await expect.poll(() => itemText(page, id)).toBe(text);
     }
 });
+
+test("the native caret advances before the first edge reading redraws the item", async ({ page }, info) => {
+    const text = "x".repeat(100);
+    await TestHelpers.seedProjectAndNavigate(page, info, [text]);
+    const id = await activateItemByText(page, text);
+    const { rows } = await readWrappedComposition(page, id);
+    const offset = rows[0].end - 3;
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press("Home");
+    for (let i = 0; i < offset; i++) await page.keyboard.press("ArrowRight");
+    const input = page.locator("textarea.global-textarea");
+    const observation = await input.evaluateHandle((el: HTMLTextAreaElement, id) => ({
+        frame: new Promise(resolve => {
+            el.addEventListener("input", () => requestAnimationFrame(() => {
+                const item = document.querySelector(`.outliner-item[data-item-id="${id}"] .item-text`);
+                resolve([document.activeElement === el, el.selectionStart, el.selectionEnd, item?.textContent]);
+            }), { once: true });
+        }),
+    }), id);
+    const session = await nativeIme(page);
+    await session.compose("あ");
+    expect(await observation.evaluate(o => o.frame)).toEqual([true, offset + 1, offset + 1, text]);
+    await expect.poll(() => itemText(page, id)).toBe(text.slice(0, offset) + "あ" + text.slice(offset));
+    await session.cancel();
+    await expect.poll(() => itemText(page, id)).toBe(text);
+});

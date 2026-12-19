@@ -78,7 +78,7 @@ def observe(selector, label, key="a", reading="あ"):
       probe.listener?.abort();
       probe.listener = new AbortController();
       for (const type of ["focus", "blur", "compositionstart", "compositionupdate",
-                          "compositionend", "beforeinput", "input"]) {
+                          "compositionend", "beforeinput", "input", "keyup"]) {
         el.addEventListener(type, event => probe.trace.push({
           type, trusted:event.isTrusted, time:event.timeStamp, data:event.data,
           focused:document.activeElement === el, selection:[el.selectionStart, el.selectionEnd],
@@ -222,6 +222,9 @@ if __name__ == "__main__":
             case["checks"] = prediction_checks(case)
             result["scenarios"][label] = case
             r.save("prediction", result)
+        # Preserve cancellation evidence even when a completed placement comparison
+        # failed. Missing observations still abort immediately.
+        for label, case in result["scenarios"].items():
             r.record(label+"-prediction", all(case["checks"].values()), checks=case["checks"])
         # Only the first map is displaced. A correct later panel cannot repair it.
         bad = dict(case, application=dict(case["application"], mapped=case["reference"]["mapped"].copy()))

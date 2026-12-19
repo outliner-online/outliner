@@ -96,11 +96,15 @@ function updateOutlineCompositionLayout() {
 }
 
 async function scheduleCompositionLayout() {
-    if (!outlineCompositionSession || !store.isComposing || compositionLayoutScheduled) return;
+    if (pendingReading || !outlineCompositionSession || !store.isComposing || compositionLayoutScheduled) return;
     compositionLayoutScheduled = true;
     const epoch = compositionEpoch;
     await tick();
     if (epoch !== compositionEpoch) return;
+    if (pendingReading) {
+        compositionLayoutScheduled = false;
+        return;
+    }
     // compositionupdate may precede the browser writing its new native value.
     store.observeNativeComposition();
     await tick();
@@ -120,10 +124,26 @@ let measureCtx: CanvasRenderingContext2D | null = null;
 
 let selectionSyncRafId: number | null = null;
 
+// Refocusing the proxy can emit selectionchange without a native edit.
+// Reading that single range back would replace the retained local caret set.
+let focusSelection: { start: number; end: number; direction: string } | undefined;
+
+function handleFocus() {
+    focusSelection = store.getLocalCursorInstances().length ? {
+        start: textareaRef.selectionStart,
+        end: textareaRef.selectionEnd,
+        direction: textareaRef.selectionDirection,
+    } : undefined;
+    prepareIdleSurface();
+}
+
 function handleSelectionChange() {
     if (typeof document === 'undefined') return;
     if (document.activeElement !== textareaRef) return;
     if (store.isComposing) {
+        // selectionchange also publishes the mirror used by OutlinerItem. Keep
+        // it in step with the pending edit and its preedit mask.
+        if (pendingReading) return;
         store.observeNativeComposition();
         void scheduleCompositionLayout();
         return;
@@ -131,13 +151,17 @@ function handleSelectionChange() {
     if (aliasPickerStore.isVisible) return;
     if (commandPaletteStore.isVisible) return;
     if (store.suppressSelectionResync) return;
+    const initial = focusSelection;
+    if (initial && initial.start === textareaRef.selectionStart && initial.end === textareaRef.selectionEnd
+        && initial.direction === textareaRef.selectionDirection) return;
+    focusSelection = undefined;
 
     if (selectionSyncRafId !== null) {
         cancelAnimationFrame(selectionSyncRafId);
     }
     selectionSyncRafId = requestAnimationFrame(() => {
         selectionSyncRafId = null;
-        store.syncSelectionFromTextarea();
+        if (document.activeElement === textareaRef && document.hasFocus()) store.syncSelectionFromTextarea();
     });
 }
 
@@ -344,17 +368,21 @@ function handleCompositionEnd(event: CompositionEvent) {
 // Delegate CompositionUpdate event to KeyEventHandler
 function handleCompositionUpdate(event: CompositionEvent) {
     if (!outlineCompositionSession) updateCompositionWidth(event.data || "");
-    // Let the browser publish its first native caret before the synchronous
-    // Yjs edit and layout. A subsequent update supersedes the pending reading.
+    // A zero-delay task can start the synchronous Yjs redraw before the browser
+    // renders the new selection. Leave one rendering opportunity for the native
+    // caret to reach the IME. New readings, completion and blur retire this event.
     pendingReading = undefined;
     if (outlineCompositionSession && store.compositionOwner && !store.compositionLength && event.data.length === 1
         && store.getLocalCursorInstances().length === 1 && textareaRef.selectionStart === textareaRef.selectionEnd) {
         pendingReading = event;
-        setTimeout(() => {
+        requestAnimationFrame(() => {
             if (pendingReading !== event) return;
-            pendingReading = undefined;
-            applyReading(event);
-        }, 0);
+            requestAnimationFrame(() => {
+                if (pendingReading !== event) return;
+                pendingReading = undefined;
+                applyReading(event);
+            });
+        });
         return;
     }
     applyReading(event);
@@ -392,6 +420,10 @@ async function handlePaste(event: ClipboardEvent) {
 
 // Add processing for focus loss
 function handleBlur(event: FocusEvent) {
+    if (selectionSyncRafId !== null) {
+        cancelAnimationFrame(selectionSyncRafId);
+        selectionSyncRafId = null;
+    }
     releaseIdleSurface();
     if (outlineCompositionSession) clearCompositionPresentation();
     const activeItemId = store.getActiveItem();
@@ -510,7 +542,7 @@ function handleBlur(event: FocusEvent) {
             }
         }
     }}
-    onfocus={prepareIdleSurface}
+    onfocus={handleFocus}
     onblur={handleBlur}
 ></textarea>
 <div bind:this={compositionMeasureRef} class="composition-measure" aria-hidden="true">{store.compositionNativeValue === undefined ? "" : `${store.compositionNativeValue}\u200b`}</div>
