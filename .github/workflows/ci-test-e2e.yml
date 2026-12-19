@@ -82,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           cd scripts/tests
-          npx vitest run env-playwright-collects-every-spec-7d41ae62.spec.ts env-firefox-selection-coverage-78ad2b91.spec.ts env-firefox-ci-promotion-934d0f2a.spec.ts env-new3-shard-partition-8624c6a1.spec.ts env-new2-native-shards-8c3de7a2.spec.ts env-new4-native-shards-5997c1a0.spec.ts env-new4-rerun-provenance-5997c1a0.spec.ts env-new4-required-check-failure-5997c1a0.spec.ts env-new4-required-evidence-5997c1a0.spec.ts 2>&1 | tee ../../job_logs/selection-coverage.log
+          npx vitest run env-playwright-named-evidence-55bfc2a1.spec.ts env-playwright-collects-every-spec-7d41ae62.spec.ts env-firefox-selection-coverage-78ad2b91.spec.ts env-firefox-ci-promotion-934d0f2a.spec.ts env-new3-shard-partition-8624c6a1.spec.ts env-new2-native-shards-8c3de7a2.spec.ts env-new4-native-shards-5997c1a0.spec.ts env-new4-rerun-provenance-5997c1a0.spec.ts env-new4-required-check-failure-5997c1a0.spec.ts env-new4-required-evidence-5997c1a0.spec.ts 2>&1 | tee ../../job_logs/selection-coverage.log
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s . -p 'test_bounded_e2e*.py' -v 2>&1 | tee ../../job_logs/bounded-e2e-contract.log
 
       - name: Upload collection guard logs
@@ -132,6 +132,7 @@ jobs:
 
     steps:
       - name: Checkout code
+        id: checkout
         uses: actions/checkout@v7
         with:
           clean: true
@@ -241,7 +242,7 @@ jobs:
           echo 'startup_verified=true' >> "$GITHUB_OUTPUT"
           project="${{ matrix.project }}"
           if [ "$project" = "onprem" ]; then
-            scripts/test-onprem-client.sh --reporter=list 2>&1 | tee -a "job_logs/e2e-${E2E_BROWSER}-${project}-${E2E_EXECUTION_ID}.log"
+            PW_EVIDENCE_CHECKOUT="${{ steps.checkout.outputs.commit }}" scripts/test-onprem-client.sh 2>&1 | tee -a "job_logs/e2e-${E2E_BROWSER}-${project}-${E2E_EXECUTION_ID}.log"
           elif [ "$E2E_BROWSER" = "firefox" ]; then
             node scripts/run-firefox-selection.mjs --project="$project" \
               2>&1 | tee "job_logs/e2e-${E2E_BROWSER}-${project}-${E2E_EXECUTION_ID}.log"
