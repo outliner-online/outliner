@@ -1,11 +1,15 @@
 import { expect } from "chai";
 import { deleteApp, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
 import { type ChildProcess, fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import request from "supertest";
+import { checkContainerAccess, findAccessibleProjectIds } from "../src/access-control.js";
 import { lookupActiveAgent } from "../src/agent-accounts.js";
+import { getAuthorizedProjectDescriptorForWrite, listAccessibleProjectDescriptors } from "../src/project-directory.js";
 
 describe("agent accounts with Auth and Firestore emulators", function() {
     this.timeout(120000);
@@ -152,6 +156,160 @@ describe("agent accounts with Auth and Firestore emulators", function() {
         } finally {
             if (worker?.exitCode === null && !worker.killed) await stop();
             await deleteApp(app);
+        }
+    });
+    describe("independent agent project membership", () => {
+        const api = request("http://127.0.0.1:57000");
+        let app: ReturnType<typeof initializeApp>;
+        before(async () => {
+            for (const host of [process.env.FIREBASE_AUTH_EMULATOR_HOST, process.env.FIRESTORE_EMULATOR_HOST]) {
+                expect(host).to.match(/^127\.0\.0\.1:\d+$/);
+            }
+            app = initializeApp({ projectId: process.env.GCLOUD_PROJECT });
+            await start();
+        });
+        after(async () => {
+            await stop();
+            await deleteApp(app);
+        });
+        const post = (endpoint: string, token: string, body: object) =>
+            api.post("/api/" + endpoint).send({ ...body, idToken: token.slice(7) });
+        async function project(token: string) {
+            const projectId = randomUUID();
+            const title = "Agent test " + projectId;
+            await post("saveProject", token, { projectId, title }).expect(200);
+            const link = await post("generateProjectShareLink", token, { projectId }).expect(200);
+            const ref = getFirestore().collection("projectUsers").doc(projectId);
+            return {
+                projectId,
+                title,
+                ref,
+                data: async () => (await ref.get()).data(),
+                accept: (auth: string, agentId?: string) =>
+                    post("acceptProjectShareLink", auth, { token: link.body.token, agentId }),
+                remove: (auth: string, agentId: string) => post("removeProjectAgent", auth, { projectId, agentId }),
+                leave: (auth: string) => post("deleteProject", auth, { projectId }).expect(200),
+            };
+        }
+        async function agent(token: string): Promise<string> {
+            return (await request(url).post(path).set("Authorization", token).send({ name: "reader" }).expect(201)).body
+                .id;
+        }
+        const index = async (id: string) =>
+            (await getFirestore().collection("userProjects").doc(id).get()).data()?.accessibleProjectIds;
+
+        it("grants only the chosen active agent and keeps owner joins and departures independent", async () => {
+            const member = await owner();
+            const human = await owner();
+            const p = await project(member.token);
+            const id = await agent(human.token);
+            expect(await checkContainerAccess(await agent(member.token), p.projectId)).to.equal(false);
+            await p.accept(member.token, id).expect(403);
+            const state = (state: string) =>
+                request(url).patch(path + "/" + id).set("Authorization", human.token).send({ state }).expect(200);
+            await state("suspended");
+            await p.accept(human.token, id).expect(403);
+            expect((await p.data())?.accessibleUserIds).to.deep.equal([member.uid]);
+            await state("active");
+            await p.accept(human.token, id).expect(200);
+            await p.accept(human.token, id).expect(200);
+            expect((await p.data())?.accessibleUserIds).to.deep.equal([member.uid, id]);
+            expect(await index(id)).to.deep.equal([p.projectId]);
+            expect(await checkContainerAccess(human.uid, p.projectId)).to.equal(false);
+            expect(await findAccessibleProjectIds(id)).to.deep.equal([p.projectId]);
+            await p.accept(human.token).expect(200);
+            expect((await p.data())?.accessibleUserIds).to.deep.equal([member.uid, id, human.uid]);
+            await p.leave(human.token);
+            expect(await checkContainerAccess(id, p.projectId)).to.equal(true);
+            await state("suspended");
+            expect(await checkContainerAccess(id, p.projectId)).to.equal(false);
+        });
+
+        it("restricts withdrawal to human owner or site admin and preserves the final project and other grants", async () => {
+            const member = await owner();
+            const human = await owner();
+            const admin = await owner();
+            const id = await agent(human.token);
+            const p = await project(member.token);
+            const other = await project(member.token);
+            await p.accept(human.token, id).expect(200);
+            await other.accept(human.token, id).expect(200);
+            const account = getFirestore().collection("agentAccounts").doc(id);
+            const original = (await account.get()).data();
+            const before = await p.data();
+            await p.remove("", id).expect(401);
+            await p.remove(member.token, id).expect(403);
+            await p.remove(admin.token, id).expect(403);
+            const claims = (await getAuth().getUser(human.uid)).customClaims;
+            await getAuth().setCustomUserClaims(human.uid, { ...claims, agentId: id, role: "admin" });
+            await p.remove(await human.signIn(), id).expect(401);
+            await getAuth().setCustomUserClaims(human.uid, claims ?? {});
+            expect(await p.data()).to.deep.equal(before);
+            expect(await index(id)).to.have.members([p.projectId, other.projectId]);
+            await getAuth().setCustomUserClaims(admin.uid, { role: "admin" });
+            await p.remove(await admin.signIn(), id).expect(204);
+            expect(await p.data()).to.deep.equal({ ...before, accessibleUserIds: [member.uid] });
+            expect(await checkContainerAccess(id, p.projectId)).to.equal(false);
+            expect(await index(id)).to.deep.equal([other.projectId]);
+            await p.accept(human.token, id).expect(200);
+            await p.leave(member.token);
+            const last = await p.data();
+            await p.remove(human.token, id).expect(204);
+            expect(await p.data()).to.deep.equal({ ...last, accessibleUserIds: [] });
+            expect(await index(id)).to.deep.equal([other.projectId]);
+            expect(await checkContainerAccess(id, other.projectId)).to.equal(true);
+            expect((await account.get()).data()).to.deep.equal(original);
+        });
+
+        for (const external of [true, false]) {
+            const cause = external ? "external Firebase owner deletion" : "agent deletion";
+            it("denies access before cleanup and reconciles concurrent acceptance after " + cause, async () => {
+                const member = await owner();
+                const human = await owner();
+                const id = await agent(human.token);
+                const survivor = await agent(member.token);
+                const p = await project(member.token);
+                const shared = await project(member.token);
+                const racing = await project(member.token);
+                await p.accept(human.token, id).expect(200);
+                await shared.accept(human.token, id).expect(200);
+                await shared.accept(member.token, survivor).expect(200);
+                await p.leave(member.token);
+                const last = await p.data();
+                expect(last?.accessibleUserIds).to.deep.equal([id]);
+                expect(await checkContainerAccess(id, p.projectId)).to.equal(true);
+                expect(await listAccessibleProjectDescriptors(id)).to.deep.include({
+                    projectId: p.projectId,
+                    title: p.title,
+                });
+                const [grant] = await Promise.all([
+                    racing.accept(human.token, id),
+                    external
+                        ? getAuth().deleteUser(human.uid)
+                        : request(url).delete(path + "/" + id).set("Authorization", human.token).expect(200),
+                ]);
+                expect(grant.status).to.be.oneOf([200, 403]);
+                expect(await checkContainerAccess(id, p.projectId)).to.equal(false);
+                const denial = await getAuthorizedProjectDescriptorForWrite(id, p.projectId).catch(error => error);
+                expect(denial).to.have.property("code", "forbidden");
+                expect(await listAccessibleProjectDescriptors(id)).to.deep.equal([]);
+                expect(await findAccessibleProjectIds(id)).to.deep.equal([]);
+                expect(await p.data()).to.deep.equal(last);
+                expect(await index(id)).to.include(p.projectId);
+                // Drive the deployed scheduler entry point against the same emulators.
+                const { reconcileAgentMemberships } = createRequire(import.meta.url)("../../functions/index.js");
+                await Promise.all([
+                    reconcileAgentMemberships.run({}),
+                    racing.accept(human.token, id).expect(403),
+                ]);
+                await reconcileAgentMemberships.run({});
+                expect(await p.data()).to.deep.equal({ ...last, accessibleUserIds: [] });
+                expect((await shared.data())?.accessibleUserIds).to.deep.equal([member.uid, survivor]);
+                expect((await racing.data())?.accessibleUserIds).to.deep.equal([member.uid]);
+                expect(await index(id)).to.deep.equal([]);
+                expect(await index(survivor)).to.deep.equal([shared.projectId]);
+                await p.accept(human.token, id).expect(403);
+            });
         }
     });
 });

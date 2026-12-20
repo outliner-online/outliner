@@ -1,4 +1,5 @@
 import { Firestore, getFirestore } from "firebase-admin/firestore";
+import { isAgentId, lookupActiveAgent } from "./agent-accounts.js";
 import { getServiceAccount } from "./firebase-init.js";
 import { logger } from "./logger.js";
 
@@ -17,7 +18,8 @@ export async function checkContainerAccess(
 ): Promise<boolean> {
     logger.info(`[AccessControl] Checking container access for user: ${userId}, container: ${containerId}`);
     // In test/dev environment, allow access if explicitly allowed or strictly in test mode
-    if (process.env.ALLOW_TEST_ACCESS === "true") {
+    const agent = isAgentId(userId);
+    if (!agent && process.env.ALLOW_TEST_ACCESS === "true") {
         logger.warn({ event: "access_check_bypass", userId, containerId, reason: "ALLOW_TEST_ACCESS_ENABLED" });
         return true;
     }
@@ -38,12 +40,15 @@ export async function checkContainerAccess(
             );
 
             if (hasAccess) {
+                if (agent) return !!await lookupActiveAgent(userId);
                 logger.info(`[AccessControl] Access granted via projectUsers collection`);
                 return true;
             }
         } else {
             logger.info(`[AccessControl] projectUsers check: docExists=false for container ${containerId}`);
         }
+
+        if (agent) return false;
 
         // REMOVED: Check userProjects collection (user -> projects)
         // SECURITY: userProjects is writable by users in Firestore rules, so it cannot be trusted for authorization.
@@ -88,6 +93,13 @@ export async function findAccessibleProjectIds(
 ): Promise<string[]> {
     try {
         const db = firestoreInstance || getFirestore();
+
+        if (isAgentId(userId)) {
+            if (!await lookupActiveAgent(userId)) return [];
+            const projects = await db.collection("projectUsers").where("accessibleUserIds", "array-contains", userId)
+                .get();
+            return projects.docs.map(doc => doc.id);
+        }
 
         const [projectUsersSnapshot, containerUsersSnapshot] = await Promise.all([
             db.collection("projectUsers")
