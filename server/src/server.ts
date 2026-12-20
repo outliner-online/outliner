@@ -10,6 +10,7 @@ import { Socket } from "net";
 import WebSocket, { WebSocketServer } from "ws";
 import * as Y from "yjs";
 import { checkContainerAccess as firestoreCheckContainerAccess } from "./access-control.js";
+import { createAgentRouter } from "./agent-accounts.js";
 import { requireAuth } from "./auth-middleware.js";
 import { type Config } from "./config.js";
 import { createDemoRouter } from "./demo-api.js";
@@ -451,6 +452,8 @@ export async function startServer(
     app.get("/metrics", requireAuth, (_req, res) => {
         res.json(getMetrics(hocuspocus as unknown as import("@hocuspocus/server").Server));
     });
+
+    app.use("/api/agents", createAgentRouter());
 
     // Seed API - use Hocuspocus's openDirectConnection for proper document lifecycle
     app.use("/api", createSeedRouter(hocuspocus, { directory }));
