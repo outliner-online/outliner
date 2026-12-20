@@ -62,6 +62,12 @@ test("empty items and active formatting share native text metrics during growth 
                 for (let index = 0; index < seed.length; index++) await page.keyboard.press("Backspace");
             }
             const prefix = seed === "seed" ? "" : seed;
+            if (!prefix) {
+                const idle = await readWrappedComposition(page, id);
+                expect(idle.focused).toBe(true);
+                expect(idle.native.height).toBe(idle.rowHeight);
+                expect(idle.native.top).toBe(idle.body.top);
+            }
             const session = await nativeIme(page);
             for (const reading of ["に", "日本語の入力を続けます".repeat(7), "日本"]) {
                 await session.compose(reading);

@@ -956,6 +956,14 @@ export class EditorOverlayStore {
             : undefined;
     }
 
+    idleTextItem() {
+        if (this.isComposing || this.getLocalCursorInstances().some(cursor => cursor.isOnDiagramOccurrence())) {
+            return undefined;
+        }
+        const active = this.getActiveItem();
+        return active ? this.resolveNativeCompositionOwner(active)?.itemId : undefined;
+    }
+
     setIsComposing(value: boolean) {
         if (value) {
             // Diagram sessions own their whole captured cursor set, including
@@ -1030,7 +1038,6 @@ export class EditorOverlayStore {
     }
 
     refreshCompositionLayout(): CompositionCaretGeometry | undefined {
-        if (!this.isComposing || !this.compositionOwner) return undefined;
         return this.compositionLayoutUpdater?.();
     }
 

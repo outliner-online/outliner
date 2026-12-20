@@ -154,6 +154,56 @@ describe("GlobalTextArea", () => {
         host.remove();
     });
 
+    it.each(["cancel", "blur"])("retires a pending first reading on %s before the second frame", async action => {
+        const project = Project.createInstance("Pending native reading");
+        const page = project.addPage("Page", "tester");
+        const item = page.items.addNode("tester");
+        item.updateText("prefixsuffix");
+        generalStore.project = project;
+        generalStore.currentPage = page;
+        const host = document.createElement("div");
+        host.className = "outliner-item";
+        host.dataset.itemId = item.id;
+        host.dataset.textEditable = "true";
+        host.innerHTML = '<span class="item-text">prefixsuffix</span>';
+        document.body.append(host);
+        const { container, unmount } = render(GlobalTextArea);
+        try {
+            const input = container.querySelector("textarea") as HTMLTextAreaElement;
+            store.setCursor({ itemId: item.id, offset: 6, isActive: true, userId: "local" });
+            input.value = "prefixsuffix";
+            input.setSelectionRange(6, 6);
+            input.focus();
+            await fireEvent.compositionStart(input, { data: "" });
+            expect(store.compositionOwner?.itemId).toBe(item.id);
+            await fireEvent.compositionUpdate(input, { data: "あ" });
+            input.value = "prefixあsuffix";
+            input.setSelectionRange(7, 7);
+            await fireEvent.input(input, { inputType: "insertCompositionText", data: "あ", isComposing: true });
+            document.dispatchEvent(new Event("selectionchange"));
+            vi.advanceTimersToNextFrame();
+            expect(store.compositionNativeValue).toBe("prefixsuffix");
+            expect(item.text.toString()).toBe("prefixsuffix");
+            if (action === "cancel") {
+                await fireEvent.compositionEnd(input, { data: "" });
+            } else {
+                input.blur();
+            }
+            await vi.advanceTimersByTimeAsync(64);
+            expect(store.compositionOwner).toBeUndefined();
+            expect(store.compositionNativeValue).toBeUndefined();
+            expect(item.text.toString()).toBe("prefixsuffix");
+            expect(store.getLocalCursorInstances()[0].offset).toBe(6);
+        } finally {
+            unmount();
+            store.clearCursorAndSelection();
+            generalStore.currentPage = undefined;
+            generalStore.project = undefined;
+            project.ydoc.destroy();
+            host.remove();
+        }
+    });
+
     it("reconciles the completed native mirror at the primary caret, including a trailing composition input", async () => {
         const project = Project.createInstance("Completed native composition");
         const page = project.addPage("Page", "tester");

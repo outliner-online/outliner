@@ -20,9 +20,10 @@ test("one persistent input returns to idle after confirm/cancel and captures eac
         const originalNode = await textarea.elementHandle();
         const bridgeStyles = () =>
             textarea.evaluate(el => [el.style.whiteSpace, el.style.wordBreak, el.style.overflowWrap]);
+        const firstId = await activateItemByText(page, first);
+        await expect(textarea).toHaveAttribute("data-idle-text", "");
         const idleStyles = await bridgeStyles();
         const idleWidth = (await readProxyLayout(page)).clientWidth;
-        const firstId = await activateItemByText(page, first);
         await page.keyboard.press("End");
         const session = await nativeIme(page);
         await session.compose("長い未確定入力".repeat(10));
@@ -31,7 +32,11 @@ test("one persistent input returns to idle after confirm/cancel and captures eac
         await expect.poll(() => itemText(page, firstId)).toBe(first + "日本");
         await expect(textarea).toHaveAttribute("wrap", "off");
         expect((await readProxyLayout(page)).clientWidth).toBe(idleWidth);
-        expect(await textarea.evaluate(el => el.style.width)).toBe("1px");
+        expect(await textarea.evaluate(el => el.style.width)).toBe(
+            await page.locator(`.outliner-item[data-item-id="${firstId}"] .item-text`).evaluate(el =>
+                el.getBoundingClientRect().width + "px"
+            ),
+        );
         expect(await bridgeStyles()).toEqual(idleStyles);
         const secondId = await activateItemByText(page, second);
         await page.keyboard.press("End");
@@ -70,6 +75,7 @@ test("blur retires the presentation and a later composition uses current geometr
     await expect.poll(() => page.evaluate(() => (globalThis as any).editorOverlayStore.compositionOwner ?? null))
         .toBeNull();
     await expect(page.locator("textarea.global-textarea")).toHaveAttribute("wrap", "off");
+    expect(await page.locator("textarea.global-textarea").evaluate(el => el.style.width)).toBe("1px");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("search-panel")).toBeHidden();
     const secondId = await activateItemByText(page, "second");
@@ -78,4 +84,68 @@ test("blur retires the presentation and a later composition uses current geometr
     expectWrappedComposition(await readWrappedComposition(page, secondId));
     await session.cancel();
     await expect.poll(() => itemText(page, secondId)).toBe("second");
+});
+
+test("moving the Text caret prepares the same native surface before the first kana", async ({ page }, info) => {
+    const text = "あいうえお".repeat(11);
+    await TestHelpers.seedProjectAndNavigate(page, info, ["prior", text]);
+    await activateItemByText(page, "prior");
+    const receiver = await page.locator("textarea.global-textarea").elementHandle();
+    const session = await nativeIme(page);
+    await session.compose("い");
+    await session.commit("い");
+    const id = await activateItemByText(page, text);
+    await page.keyboard.press("Home");
+    const { rows } = await readWrappedComposition(page, id);
+    expect(rows.length).toBeGreaterThan(2);
+    let position = 0;
+    for (const offset of [5, rows[1].end - 1]) {
+        while (position < offset) {
+            await page.keyboard.press("ArrowRight");
+            position++;
+        }
+        await expect.poll(async () => (await readWrappedComposition(page, id)).selection, { timeout: 3000 }).toEqual([
+            offset,
+            offset,
+        ]);
+        const idle = await readWrappedComposition(page, id);
+        expect(idle.focused).toBe(true);
+        expect(idle.opacity).toBe(0);
+        expect(idle.nativeMetrics).toEqual(idle.bodyMetrics);
+        expect(idle.native).toEqual({ ...idle.body, right: undefined });
+        await session.compose("あ");
+        await expect.poll(() => itemText(page, id)).toBe(text.slice(0, offset) + "あ" + text.slice(offset));
+        const composing = await readWrappedComposition(page, id);
+        expectWrappedComposition(composing);
+        expect(composing.native).toEqual(idle.native);
+        expect(await receiver!.evaluate(node => node === document.activeElement)).toBe(true);
+        await session.cancel();
+        await expect.poll(() => itemText(page, id)).toBe(text);
+    }
+});
+
+test("the native caret advances before the first edge reading redraws the item", async ({ page }, info) => {
+    const text = "x".repeat(100);
+    await TestHelpers.seedProjectAndNavigate(page, info, [text]);
+    const id = await activateItemByText(page, text);
+    const { rows } = await readWrappedComposition(page, id);
+    const offset = rows[0].end - 3;
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press("Home");
+    for (let i = 0; i < offset; i++) await page.keyboard.press("ArrowRight");
+    const input = page.locator("textarea.global-textarea");
+    const observation = await input.evaluateHandle((el: HTMLTextAreaElement, id) => ({
+        frame: new Promise(resolve => {
+            el.addEventListener("input", () => requestAnimationFrame(() => {
+                const item = document.querySelector(`.outliner-item[data-item-id="${id}"] .item-text`);
+                resolve([document.activeElement === el, el.selectionStart, el.selectionEnd, item?.textContent]);
+            }), { once: true });
+        }),
+    }), id);
+    const session = await nativeIme(page);
+    await session.compose("あ");
+    expect(await observation.evaluate(o => o.frame)).toEqual([true, offset + 1, offset + 1, text]);
+    await expect.poll(() => itemText(page, id)).toBe(text.slice(0, offset) + "あ" + text.slice(offset));
+    await session.cancel();
+    await expect.poll(() => itemText(page, id)).toBe(text);
 });

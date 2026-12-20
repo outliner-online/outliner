@@ -13,6 +13,25 @@ Both jobs record the application revision separately from the harness revision.
 clean tracked application source trees.
 Missing identity, assertions or required observations fail the job.
 
+## First prediction in Chrome and Firefox (#6180)
+
+The Ubuntu job also requires Google Chrome and a matching chromedriver on PATH.
+Each browser runs in a fresh X11 session. After committing at a different caret,
+the test types one `a` through XTest and observes Mozc's unselected prediction
+list for `あ`. It reconstructs the panel position at the X server's MapNotify
+event, before later moves can hide displacement. It compares three positions
+independently against an ordinary textarea at map time, immediately after key
+release and after three seconds without input. The prior caret must also produce
+a visible prediction before commit. Each observation requires the same XRes-owned
+window, a fresh Fcitx sequence in the focused input context, an unselected list
+(cursor -1) and the same browser composition epoch throughout that reading.
+
+The two-pixel allowance covers integer screen rounding and pointer calibration
+at DPR 1. The glyph comparison allows two 1/64 CSS pixel layout units for range
+rounding across separate text nodes. Missing observations fail the report.
+Each browser's `prediction.json` includes both caret positions, the comparison,
+wrapped reading visibility, final document state and a displaced-map control.
+
 ## Ubuntu/X11 Firefox + Fcitx5 (AS-002, IME-7d2c6a91)
 
 The harness runs graphical Mozilla Firefox under Xvfb (1600×1600, 96 DPI, DPR 1)
@@ -185,6 +204,9 @@ bash scripts/native-ime-regression/ubuntu/run.sh --check-selection
 (cd server && npm run build) && bash scripts/ci-e2e-start.sh
 node scripts/native-ime-regression/verify-served-revision.mjs . http://127.0.0.1:7090 job_logs/native-ime-regression/ubuntu/application-identity.json
 bash scripts/native-ime-regression/ubuntu/run.sh
+for browser in firefox chrome; do
+  IME_ARTIFACTS="$PWD/job_logs/native-ime-regression/ubuntu/$browser" bash scripts/native-ime-regression/ubuntu/run.sh --prediction "$browser"
+done
 python3 scripts/native-ime-regression/report.py ubuntu job_logs/native-ime-regression/ubuntu
 ```
 

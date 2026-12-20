@@ -13,7 +13,7 @@ test.describe("IME-0002: IME candidate globalThis follows active cursor", () => 
         await TestHelpers.seedProjectAndNavigate(page, testInfo);
     });
 
-    test("hidden textarea is positioned at cursor", async ({ page }) => {
+    test("hidden textarea selection is positioned at cursor", async ({ page }) => {
         const item = page.locator(".outliner-item.page-title");
         if ((await item.count()) === 0) {
             const visibleItems = page
@@ -164,16 +164,23 @@ test.describe("IME-0002: IME candidate globalThis follows active cursor", () => 
             ) as HTMLElement | null;
             const ta = document.querySelector(
                 "textarea.global-textarea",
-            ) as HTMLElement | null;
+            ) as HTMLTextAreaElement | null;
             if (!cursor || !ta) return null;
+            // For this single-line title the anchor is the native selection
+            // inside the full Text surface, including the measured prefix.
+            const context = document.createElement("canvas").getContext("2d")!;
+            const style = getComputedStyle(ta);
+            context.font = style.font;
+            context.letterSpacing = style.letterSpacing;
+            const prefix = context.measureText(ta.value.slice(0, ta.selectionStart)).width;
             const cursorRect = cursor.getBoundingClientRect();
             const taRect = ta.getBoundingClientRect();
 
             return {
                 cursorLeft: cursorRect.left,
                 cursorTop: cursorRect.top,
-                taLeft: taRect.left,
-                taTop: taRect.top,
+                taLeft: taRect.left + prefix - ta.scrollLeft,
+                taTop: taRect.top - ta.scrollTop,
             };
         });
 
