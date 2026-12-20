@@ -42,7 +42,7 @@ describe("agent accounts with Auth and Firestore emulators", function() {
         const original = await signIn();
         await request(url).post(path + "/enroll").set("Authorization", original).expect(204);
         await request(url).get(path).set("Authorization", original).expect(403);
-        return { uid, token: await signIn() };
+        return { uid, token: await signIn(), signIn };
     }
     it("preserves attribution and revokes authority across processes, transitions and UID reuse", async () => {
         for (const host of [process.env.FIREBASE_AUTH_EMULATOR_HOST, process.env.FIRESTORE_EMULATOR_HOST]) {
@@ -52,7 +52,7 @@ describe("agent accounts with Auth and Firestore emulators", function() {
         const app = initializeApp({ projectId: process.env.GCLOUD_PROJECT });
         try {
             await start();
-            const { uid, token } = await owner();
+            const { uid, token, signIn } = await owner();
             const other = await owner();
             const users = async () => (await getAuth().listUsers()).users.map(u => u.uid).sort();
             const before = await users();
@@ -85,7 +85,22 @@ describe("agent accounts with Auth and Firestore emulators", function() {
             await patch({ ownerUid: other.uid, name: "spoof" }).expect(400);
             expect(await list()).to.have.deep.members([a, b]);
 
-            await patch({ name: "new" }).expect(200);
+            // Keep the same enrolled owner so neither ownership nor incarnation can explain a denial.
+            const claims = (await getAuth().getUser(uid)).customClaims ?? {};
+            expect(claims.agentOwnerIncarnation).to.be.a("string");
+            await getAuth().setCustomUserClaims(uid, { ...claims, agentId: a.id });
+            const agentToken = await signIn();
+            const decoded = await getAuth().verifyIdToken(agentToken.slice("Bearer ".length), true);
+            expect(decoded).to.include({ uid, agentId: a.id, agentOwnerIncarnation: claims.agentOwnerIncarnation });
+            await request(url).post(path).set("Authorization", agentToken).send({ name: "spoof" }).expect(403);
+            await request(url).get(path).set("Authorization", agentToken).expect(403);
+            await patch({ name: "new" }, agentToken).expect(403);
+            await request(url).delete(item).set("Authorization", agentToken).expect(403);
+
+            await getAuth().setCustomUserClaims(uid, claims);
+            const humanToken = await signIn();
+            expect(await list(humanToken)).to.have.deep.members([a, b]);
+            await patch({ name: "new" }, humanToken).expect(200);
             const suspend = () => patch({ state: "suspended" }).expect(200);
             const activate = () => patch({ state: "active" }).expect(200);
             const suspended = { ...a, name: "new", generation: 1, state: "suspended" };
