@@ -300,3 +300,5 @@ ln -s ../../scripts/pre_push.sh .git/hooks/pre-push
 ```
 
 If there are unformatted files, the push will be rejected.
+
+<!-- Temporary CI readiness test; do not merge. -->
