@@ -72,9 +72,12 @@ describe("serial Firebase rollout executable contract", () => {
         expect(f.receipt().functions[0].phase).toBe("VERIFYING");
     });
 
-    test("new static Function declarations are included instead of silently omitted", () => {
+    test.each([
+        "onRequest(() => {})",
+        "onSchedule({schedule: 'every 15 minutes'}, () => {})",
+    ])("new static Function declarations are included instead of silently omitted: %s", declaration => {
         const f = rolloutFixture(root, "success",
-            "exports.first = onRequest(() => {}); exports.second = onRequest(() => {}); exports.added = onRequest(() => {});");
+            `exports.first = onRequest(() => {}); exports.second = onRequest(() => {}); exports.added = ${declaration};`);
         expect(f.execute().status).toBe(0);
         expect(f.calls().filter(c => c[0] === "firebase").map(c => c[1])).toEqual([
             "functions:first",
@@ -96,6 +99,9 @@ describe("serial Firebase rollout executable contract", () => {
         "exports.x = onRequest(() => {}); exports.x = onRequest(() => {});",
         "exports[key] = onRequest(() => {});",
         "module.exports = { x: onRequest(() => {}) };",
+        "exports.x = onSchedule(options, () => {});",
+        "exports.x = onSchedule({schedule: 'daily', region: 'other'}, () => {});",
+        "exports.x = unknownTrigger(() => {});",
         "exports.x = onRequest(options, () => {});",
         "exports.x = onRequest({region: 'other'}, () => {});",
         "exports.x = onRequest(() => {}); Object.assign(exports, more);",
@@ -107,12 +113,15 @@ describe("serial Firebase rollout executable contract", () => {
     });
 });
 
-test("actual repository inventory covers all 26 current Functions without executing initialization", () => {
+test("actual repository inventory covers all 28 current Functions without executing initialization", () => {
     const result = spawnSync("node", [resolve(root, "scripts/firebase-function-targets.cjs")], { encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
     const targets = JSON.parse(result.stdout);
-    expect(targets).toHaveLength(26);
-    expect(new Set(targets.map((t: { name: string; }) => t.name)).size).toBe(26);
+    expect(targets).toHaveLength(28);
+    const names = new Set(targets.map((t: { name: string; }) => t.name));
+    expect(names.size).toBe(28);
+    expect(names.has("removeProjectAgent")).toBe(true);
+    expect(names.has("reconcileAgentMemberships")).toBe(true);
     expect(targets.every((t: { region: string; }) => t.region === "us-central1")).toBe(true);
 });
 
