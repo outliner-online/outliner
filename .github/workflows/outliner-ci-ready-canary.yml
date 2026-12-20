@@ -1,0 +1,21 @@
+name: Outliner CI readiness canary
+on:
+  pull_request:
+    branches: ['dot/3332-outliner-ci-base']
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions: {}
+jobs:
+  verify:
+    name: outliner-ci-ready-canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify real test PR target
+        shell: bash
+        env:
+          ACTUAL_BASE: ${{ github.event.pull_request.base.ref }}
+          ACTUAL_HEAD: ${{ github.event.pull_request.head.ref }}
+        run: |
+          test "$ACTUAL_BASE" = 'dot/3332-outliner-ci-base'
+          test "$ACTUAL_HEAD" = 'dot/3332-outliner-positive'
+          printf '%s\n' 'outliner-ci-ready-canary: normal GitHub pull_request runner passed'
