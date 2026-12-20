@@ -124,6 +124,11 @@ describe("agent accounts with Auth and Firestore emulators", function() {
             expect(await lookupActiveAgent(a.id)).to.equal(undefined);
             expect((await create("new")).id).not.to.equal(a.id);
             expect(await list()).to.deep.include(deleted);
+            await stop();
+            await start();
+            expect(await list()).to.deep.include(deleted);
+            expect(await lookupActiveAgent(a.id)).to.equal(undefined);
+            await patch({ state: "active" }).expect(404);
 
             await getAuth().updateUser(uid, { disabled: true });
             expect(await lookupActiveAgent(b.id)).to.equal(undefined);
