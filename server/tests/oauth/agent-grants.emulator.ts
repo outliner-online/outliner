@@ -124,7 +124,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         };
         const codes = await Promise.all([callback(isolated, { ...spoof, agentId }), callback(isolated, { agentId })]);
         await change();
-        const ids = new Set();
+        const grants: { id: string; refreshToken: string; }[] = [];
         const verify = async (body: { access_token: string; refresh_token: string; scope: string; }) => {
             const claims = jwt.verify(body.access_token, getOAuthSigningSecret(), {
                 issuer: getOAuthIssuer(),
@@ -147,16 +147,20 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             const issued = attempts.find(r => r.status === 200)!;
             await exchange(isolated, code).expect(400);
             const id = await verify(issued.body);
-            ids.add(id);
-            const rotate = () => refresh(isolated, issued.body.refresh_token, spoof);
+            grants.push({ id, refreshToken: issued.body.refresh_token });
+        }
+        expect(new Set(grants.map(grant => grant.id)).size).to.equal(2);
+
+        // Issuing a second grant for the same agent must leave the first usable.
+        for (const { id, refreshToken } of grants) {
+            const rotate = () => refresh(isolated, refreshToken, spoof);
             const results = await Promise.all([rotate(), rotate()]);
             expect(results.map(r => r.status).sort()).to.deep.equal([200, 400]);
             const rotated = results.find(r => r.status === 200)!.body;
-            expect(rotated.refresh_token).not.to.equal(issued.body.refresh_token);
+            expect(rotated.refresh_token).not.to.equal(refreshToken);
             expect(await verify(rotated)).to.equal(id);
-            await refresh(isolated, issued.body.refresh_token).expect(400);
+            await refresh(isolated, refreshToken).expect(400);
         }
-        expect(ids.size).to.equal(2);
     });
 
     it("keeps legacy approval, exchange, refresh, project tools, settings and Events human-only", async () => {
