@@ -185,10 +185,15 @@ For authorization use `lookupActiveAgent(id)` and require the returned generatio
 to match the generation at grant time. Each suspension and deletion increments
 it. A missing result denies access. Listing metadata alone confers no authority.
 
-Run the focused regression from the repository root with the local Firebase CLI
+Production OAuth and MCP remain human-only. The isolated OAuth router accepts
+an explicit `agentId` in `POST /oauth/authorize/callback` with the enrolled
+owner's refreshed Google ID token. Its `agentGrant` records the agent ID, owner
+UID, grant ID and approved generation. Exchange and refresh retain that snapshot.
+
+Run the account and OAuth regressions from the repository root with the local Firebase CLI
 and Java installed.
 
 ```sh
 firebase emulators:exec --project demo-agent-6217 --only auth,firestore \
-  'SERVER_TEST_FILES_ONLY=1 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:59099 FIRESTORE_EMULATOR_HOST=127.0.0.1:58080 bash scripts/run-server-test-command.sh tests/agent-accounts.emulator.ts'
+  'NODE_ENV=test SERVER_TEST_FILES_ONLY=1 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:59099 FIRESTORE_EMULATOR_HOST=127.0.0.1:58080 bash scripts/run-server-test-command.sh tests/agent-accounts.emulator.ts'
 ```

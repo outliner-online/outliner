@@ -6,7 +6,7 @@ import {
     getOAuthPendingRequestTtlSeconds,
     getOAuthRefreshTokenTtlSeconds,
 } from "./config.js";
-import type { IssuedAuthorizationCode, PendingAuthorizationRequest, RefreshTokenRecord } from "./types.js";
+import type { IssuedAuthorizationCode, OAuthGrant, PendingAuthorizationRequest, RefreshTokenRecord } from "./types.js";
 
 export function generateOpaqueToken(bytes = 32): string {
     return crypto.randomBytes(bytes).toString("base64url");
@@ -71,7 +71,7 @@ export function clearOAuthInMemoryStoresForTests(): void {
 }
 
 export interface RefreshTokenStore {
-    issue(input: { uid: string; clientId: string; scope: string; }): Promise<string>;
+    issue(input: OAuthGrant): Promise<string>;
     /**
      * Atomically validates and revokes a refresh token in one transaction,
      * returning the pre-revocation record iff it was valid (not already
@@ -95,11 +95,12 @@ export function createFirestoreRefreshTokenStore(firestoreInstance?: Firestore):
     const collection = () => db().collection("oauthRefreshTokens");
 
     return {
-        async issue({ uid, clientId, scope }) {
+        async issue({ uid, clientId, scope, agentGrant }) {
             const token = generateOpaqueToken();
             const now = Date.now();
             const record: RefreshTokenRecord = {
                 tokenHash: hashToken(token),
+                ...(agentGrant && { agentGrant }),
                 uid,
                 clientId,
                 scope,
