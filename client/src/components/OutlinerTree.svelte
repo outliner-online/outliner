@@ -58,7 +58,10 @@
 
     const logger = getLogger("OutlinerTree");
 
+    import type { PageActions } from "./pageActions";
+
     interface Props {
+        pageActions?: PageActions;
         pageItem: Item; // Item to display as page
         projectName?: string;
         pageName?: string;
@@ -68,6 +71,7 @@
     }
 
     let {
+        pageActions,
         pageItem,
         projectName = "",
         pageName = "",
@@ -1647,7 +1651,7 @@
 
         // Ignore clicks within item (handled by OutlinerItem)
         const target = event.target as HTMLElement;
-        if (target.closest(".outliner-item")) return;
+        if (target.closest(".outliner-item, .outliner-toolbar")) return;
 
         // Clear cursor and selection
         editorOverlayStore.clearCursorAndSelection("local", true);
@@ -2424,6 +2428,7 @@
         {#if !isEmbedded}
             <OutlinerToolbar
                 mode="desktop"
+                {pageActions}
                 {projectName}
                 {pageName}
                 onAddItem={handleAddItem}
@@ -2446,6 +2451,7 @@
                     {#if !isEmbedded}
                         <div
                             class="item-container"
+                            class:with-actions={!!pageActions}
                             role="presentation"
                             style="--item-depth: {displayItems[0].depth}"
                         >
@@ -2634,6 +2640,10 @@
         margin-left: calc(max(0, var(--item-depth) - 1) * 24px);
         width: auto;
         min-height: 36px; /* Set minimum height */
+    }
+
+    .with-actions {
+        margin-right: 26rem;
     }
 
     .empty-state {

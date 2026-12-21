@@ -1,15 +1,23 @@
 id: HDR-6a4c2f1e
 title: Project Name in the Global Header
 title-ja: グローバルヘッダーへのプロジェクト名表示
-description: The global toolbar names the project that is open and links to its page list, so a page view no longer repeats the identity above the editor. Page views (normal and demo) render no breadcrumb and no non-editable "{project} / {page}" heading; the editable page title in the editor is the single primary page-title display, and the page actions (Search, Schedule, Graph View, demo controls) stay in a compact action row. The label is read from the loaded project's Yjs title, so it follows a rename and a project switch and stays blank while only the provisional startup project exists.
+description: The global toolbar names the project that is open and links to its page list, so a page view no longer repeats the identity above the editor. Page views (normal and demo) render no breadcrumb and no non-editable "{project} / {page}" heading; the editable page title in the editor is the single primary page-title display, with desktop commands beside it. Use + Insert for Add Item, Add Image (except on premises) and Add Database. Find and Replace opens directly. Page actions contains Graph View, History / Diff, Keyboard Shortcuts and, on hosted non-demo pages, Schedule. Escape closes either menu and restores launcher focus without discarding the outline selection. The header keeps Search pages for navigation, Databases for the sidebar, Undo, Redo and account access. The label is read from the loaded project's Yjs title, so it follows a rename and a project switch and stays blank while only the provisional startup project exists.
 category: navigation
 status: implemented
 components:
+- client/src/components/OutlinerToolbar.svelte
+- client/src/components/OutlinerTree.svelte
 - client/src/components/OutlinerItem.svelte
 - client/src/components/Toolbar.svelte
 - client/src/routes/[demoProject=demoProject]/[page]/+page.svelte
 - client/src/routes/[project]/[page]/+page.svelte
 tests:
+- client/e2e/core/page-desktop-actions-84ed6bac.spec.ts
+- client/e2e/core/page-menu-selection-1f56acde.spec.ts
+- client/e2e/core/toolbar-search-box-display.spec.ts
+- client/e2e/core/add-database-toolbar-button.spec.ts
+- client/e2e/core/att-image-button-a1b2c3d4.spec.ts
+- client/e2e/onprem/onp-local-workspace-5586c10d.spec.ts
 - client/e2e/basic/mobile/toolbar-overlap.spec.ts
 - client/e2e/core/hdr-project-name-global-header-6a4c2f1e.spec.ts
 - client/e2e/core/hdr-project-name-global-header-demo-6a4c2f1e.spec.ts
@@ -21,8 +29,8 @@ acceptance:
 - A project whose document carries no title of its own falls back to the route's project segment
 - No project label is shown while only the provisional startup project exists, so a route naming no project shows none
 - On a narrow viewport the project label overlaps neither the sidebar toggle nor the page content
-- Search, Graph View and the public-demo state message stay available on demo page views
-- Search, Schedule and Graph View stay available on normal page views
+- Find and Replace, Graph View and the public-demo state message stay available on demo page views
+- Find and Replace, Schedule and Graph View stay available on normal page views
 - The editable page title carries the page's level-one heading semantics, so heading navigation still finds the page
 - The editable page title in the editor remains visible and editable
 - The global toolbar shows the current project's title once the project is loaded

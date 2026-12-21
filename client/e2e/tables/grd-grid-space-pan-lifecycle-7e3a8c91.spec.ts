@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-7e3a8c91 */
 import { expect, test } from "@playwright/test";
 import { keyboardTaskRow, prepareKeyboardGrid, selectAndFocusCell } from "../utils/gridKeyboardFixture";
@@ -196,7 +197,8 @@ test.describe("Grid Space pan ownership lifecycle (#5863)", () => {
 
         // A fresh independent left-button action authoritatively supersedes
         // the obsolete off-document guard and must remain usable.
-        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+        await openInsert(page);
+        await page.getByRole("button", { name: "Add Database", exact: true }).click();
         await expect(page.getByTestId("yjs-table-create-panel")).toBeVisible();
     });
 });

@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     await TestHelpers.seedProjectAndNavigate(page, testInfo);
 });
 
-test("Toolbar 'Add Database' button inserts a Database (table) component", async ({ page }) => {
+test("Title + Insert → Add Database inserts a Database (table) component", async ({ page }) => {
     // Wait for the outliner items to load
     await expect(page.locator(".outliner-item").first()).toBeVisible({ timeout: 10000 });
 
@@ -20,8 +20,8 @@ test("Toolbar 'Add Database' button inserts a Database (table) component", async
     await page.keyboard.type("setup");
     await page.waitForTimeout(500);
 
-    // Click the Add Database button in the main-toolbar
-    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+    await page.getByRole("button", { name: "+ Insert" }).click();
+    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
 

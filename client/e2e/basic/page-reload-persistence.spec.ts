@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
 
@@ -41,6 +42,7 @@ test.describe("Page Creation and Reload Persistence", () => {
 
         // 5. Add some content
         // Click "Add Item" button in the toolbar to create the first item
+        await openInsert(page);
         await page.getByTestId("add-item-button").click();
 
         // Wait for the outliner item with data-item-id to appear in the MAIN outliner

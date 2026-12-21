@@ -52,6 +52,7 @@ test.describe("Accessible outline tree semantics", () => {
     });
 
     test("keyboard accessibility help documents indent/outdent and move shortcuts", async ({ page }) => {
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         const button = page.locator("button", { hasText: "Keyboard Shortcuts" });
         await expect(button).toBeVisible();
         await button.click();

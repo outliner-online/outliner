@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-2f474991 */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
@@ -8,7 +9,8 @@ registerCoverageHooks();
 async function createBlankTableGrid(page: Page): Promise<Locator> {
     await page.locator(".outliner-item").first().click();
     await page.waitForTimeout(300);
-    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+    await openInsert(page);
+    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
     const createPanel = page.getByTestId("yjs-table-create-panel").first();

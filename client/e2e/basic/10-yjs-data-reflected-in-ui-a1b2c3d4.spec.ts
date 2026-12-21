@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -72,6 +73,7 @@ test.describe("Yjs data is reflected in UI", () => {
             // Add items if missing
             const addBtn = page.getByTestId("add-item-button");
             for (let i = 0; i < lines.length; i++) {
+                await openInsert(page);
                 await addBtn.click({ force: true });
                 await page.waitForTimeout(200);
             }

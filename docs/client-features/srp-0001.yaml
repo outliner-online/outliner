@@ -7,7 +7,7 @@ spec:
   goal:
   - Across multiple pages in a project, search for a term and replace it (first/all)
   ui:
-  - Page header contains a visible search button (.search-btn)
+  - On desktop, Find and Replace sits beside the page title (.search-btn)
   - Clicking the search button opens a search panel (.search-panel)
   - Search panel contains inputs: null
   behavior:
@@ -32,7 +32,7 @@ E2E:
   - Items/Pages are ArrayLike; convert to arrays in tests before using filter/map (e.g., Array.from or by length/at)
 verification:
   minimal:
-  - Search button exists and is clickable
+  - Find and Replace exists and is clickable
   - Search panel becomes visible after clicking
   - Entering a query yields at least one match in realistic fixtures
 tests:

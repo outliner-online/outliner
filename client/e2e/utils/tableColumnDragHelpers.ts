@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { openInsert } from "./pageCommands";
 
 /**
  * Helpers shared by the TBL-673b2241 column-reordering specs: creating a Tasks
@@ -20,7 +21,8 @@ export async function createTasksTableBlock(page: Page, itemId: string): Promise
     await item.click();
     await page.waitForTimeout(300);
 
-    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+    await openInsert(page);
+    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
 

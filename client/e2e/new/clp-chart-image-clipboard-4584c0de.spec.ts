@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /** @feature CLP-4584c0de */
 import { expect, test } from "../fixtures/grid-render-trace";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
@@ -17,7 +18,8 @@ test.describe("chart clipboard flavors", () => {
     test("copying a Grid in chart view carries the picture and the numbers", async ({ page }) => {
         const host = page.locator(".outliner-item[data-item-id]").filter({ hasText: "Block host" }).first();
         await host.locator(".item-content").click();
-        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+        await openInsert(page);
+        await page.getByRole("button", { name: "Add Database", exact: true }).click();
         await page.getByTestId("yjs-table-preset-select").first().selectOption("tasks");
         await page.getByTestId("yjs-table-create").first().click();
 

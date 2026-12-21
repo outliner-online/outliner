@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /**
  * @feature TBL-af13f577
  */
@@ -20,7 +21,8 @@ test.describe("Table Grid Header Labeling", () => {
             await page.waitForTimeout(300);
 
             // Insert a Database block from the toolbar
-            const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+            await openInsert(page);
+            const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
             await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
             await addDatabaseBtn.click();
 

@@ -1,9 +1,15 @@
 <script lang="ts">
-    import { preventEditorBlur } from "../lib/editorFocus";
-    import { projectPageDiffRoute } from "../lib/publicProject";
+    import { preventEditorBlur, restoreEditorFocus } from "../lib/editorFocus";
+    import { projectGraphRoute } from "../lib/managementPaths";
+    import { commandPaletteStore } from "../stores/CommandPaletteStore.svelte";
+    import { store } from "../stores/store.svelte";
+    import { projectPageDiffRoute, projectPageScheduleRoute } from "../lib/publicProject";
     import { isOnPrem } from "../lib/deployment";
 
+    import type { PageActions } from "./pageActions";
+
     interface Props {
+        pageActions?: PageActions;
         mode: "desktop" | "mobile";
         // Desktop toolbar props
         projectName?: string;
@@ -27,6 +33,7 @@
     }
 
     let {
+        pageActions,
         mode,
         projectName = "",
         pageName = "",
@@ -72,6 +79,26 @@
         if (event.target === a11yDialog) {
             showA11yHelp = false;
         }
+    }
+
+    let menu = $state<"insert" | "tools">();
+    let launcher: HTMLButtonElement;
+
+    function toggleMenu(name: "insert" | "tools", button: HTMLButtonElement) {
+        launcher = button;
+        menu = menu === name ? undefined : name;
+    }
+
+    function dismissOutside(event: Event) {
+        if (menu && event.target instanceof Node && !launcher.closest(".disclosure")?.contains(event.target)) menu = undefined;
+    }
+
+    function handleKeys(event: KeyboardEvent) {
+        if (!menu || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        menu = undefined;
+        launcher.focus();
     }
 
     let mobileActiveIndex = $state(0);
@@ -130,28 +157,58 @@
     }
 </script>
 
+<svelte:window onpointerdown={dismissOutside} onfocusin={dismissOutside} onkeydown={handleKeys} />
+
 {#if mode === "desktop"}
-    <div class="toolbar">
-        <div class="actions">
-            <button type="button" aria-label="Add Item" onclick={onAddItem} data-testid="add-item-button" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Item</button>
-            {#if !isOnPrem}<button type="button" aria-label="Add Image" onclick={triggerFileSelect} title="Add Image" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Image</button>
-            <input
-                type="file"
-                accept="image/*"
-                multiple
-                bind:this={fileInput}
-                onchange={handleFileInputChange}
-                style="display: none;"
-            />{/if}
-            {#if projectName && pageName}
-                <a href={projectPageDiffRoute(projectName, pageName)} class="button-style">History / Diff</a>
-            {/if}
-            <button type="button" class="button-style" onclick={() => { showA11yHelp = true; }}>Keyboard Shortcuts</button>
-        </div>
-                <dialog class="a11y-dialog" bind:this={a11yDialog} onclose={() => showA11yHelp = false} onclick={handleDialogBackdropClick} aria-labelledby="a11y-dialog-title">
+    <div class={pageActions ? "outliner-toolbar" : "toolbar"}
+        role="group" aria-label="Page commands"
+        data-testid={pageActions ? (pageActions.demo ? "demo-page-toolbar" : "page-toolbar") : undefined}>
+        {#if !isOnPrem}
+            <input type="file" accept="image/*" multiple bind:this={fileInput} onchange={handleFileInputChange} hidden />
+        {/if}
+        {#if pageActions}
+            <div class="disclosure">
+                <button type="button" aria-expanded={menu === "insert"} onclick={e => toggleMenu("insert", e.currentTarget)}>+ Insert</button>
+                {#if menu === "insert"}
+                    <div class="choices">
+                        <button type="button" data-testid="add-item-button" onclick={() => { menu = undefined; onAddItem?.(); restoreEditorFocus(); }}>Add Item</button>
+                        {#if !isOnPrem}
+                            <button type="button" onclick={() => { menu = undefined; triggerFileSelect(); }}>Add Image</button>
+                        {/if}
+                        <button type="button" class="add-database-btn" disabled={!store.currentPage} onclick={() => { menu = undefined; commandPaletteStore.insert("yjstable"); }}>Add Database</button>
+                    </div>
+                {/if}
+            </div>
+            <button type="button" class="search-btn" data-testid="search-toggle-button" aria-expanded={pageActions.searching}
+                onclick={pageActions.toggleSearch}>Find and Replace</button>
+            <div class="disclosure">
+                <button type="button" aria-expanded={menu === "tools"} onclick={e => toggleMenu("tools", e.currentTarget)}>Page actions</button>
+                {#if menu === "tools"}
+                    <div class="choices">
+                        <a href={projectGraphRoute(projectName)} data-testid="graph-view-button">Graph View</a>
+                        <a href={projectPageDiffRoute(projectName, pageName)}>History / Diff</a>
+                        {#if !isOnPrem && !pageActions.demo}
+                            <a href={projectPageScheduleRoute(projectName, pageName)}>Schedule</a>
+                        {/if}
+                        <button type="button" onclick={() => { menu = undefined; showA11yHelp = true; }}>Keyboard Shortcuts</button>
+                    </div>
+                {/if}
+            </div>
+        {:else}
+            <div class="actions">
+                <button type="button" aria-label="Add Item" onclick={onAddItem} data-testid="add-item-button" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Item</button>
+                {#if !isOnPrem}<button type="button" aria-label="Add Image" onclick={triggerFileSelect} title="Add Image" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Image</button>{/if}
+                {#if projectName && pageName}
+                    <a href={projectPageDiffRoute(projectName, pageName)} class="button-style">History / Diff</a>
+                {/if}
+                <button type="button" class="button-style" onclick={() => { showA11yHelp = true; }}>Keyboard Shortcuts</button>
+            </div>
+        {/if}
+        <dialog class="a11y-dialog" bind:this={a11yDialog} onclose={() => showA11yHelp = false} onclick={handleDialogBackdropClick} aria-labelledby="a11y-dialog-title">
             <div class="dialog-content" role="presentation">
                 <h2 id="a11y-dialog-title">Keyboard &amp; accessibility help</h2>
                 <ul>
+                    <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd>: undo / redo (use Command on Mac)</li>
                     <li><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd>: indent / outdent the current item (alternative to dragging into or out of a parent)</li>
                     <li><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd>: move the current item (and its children) up or down among its siblings (alternative to drag-and-drop reordering)</li>
                     <li><kbd>↑</kbd> / <kbd>↓</kbd>: move the cursor between items</li>
@@ -320,6 +377,44 @@
 {/if}
 
 <style>
+    .outliner-toolbar {
+        position: absolute;
+        top: 1rem;
+        right: 1rem;
+        z-index: 20;
+        display: flex;
+        gap: 0.375rem;
+        font-size: 0.875rem;
+        white-space: nowrap;
+    }
+    .disclosure { position: relative; }
+    .outliner-toolbar :is(button, a) {
+        display: block;
+        background: white;
+        color: #263449;
+        border: 1px solid #d1d5db;
+        border-radius: 0.375rem;
+        padding: 0.45rem 0.7rem;
+        cursor: pointer;
+        text-decoration: none;
+        text-align: left;
+    }
+    .choices {
+        position: absolute;
+        top: calc(100% + 0.25rem);
+        right: 0;
+        padding: 0.25rem;
+        display: grid;
+        background: white;
+        border: 1px solid #d1d5db;
+        border-radius: 0.5rem;
+        box-shadow: 0 4px 16px #0002;
+    }
+    .choices :is(button, a) { border-color: transparent; }
+    .outliner-toolbar :is(button, a):hover { background: #f1f5f9; }
+    .outliner-toolbar button[aria-expanded="true"] { background: #dbeafe; border-color: #60a5fa; }
+    .outliner-toolbar :is(button, a):focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+
     .toolbar {
         display: flex;
 
