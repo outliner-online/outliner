@@ -198,6 +198,42 @@ describe("agent accounts with Auth and Firestore emulators", function() {
         const index = async (id: string) =>
             (await getFirestore().collection("userProjects").doc(id).get()).data()?.accessibleProjectIds;
 
+        it("rejects agent credentials for both human and agent share-link acceptance without writing memberships", async () => {
+            const member = await owner();
+            const human = await owner();
+            const p = await project(member.token);
+            const id = await agent(human.token);
+            const claims = (await getAuth().getUser(human.uid)).customClaims ?? {};
+            expect(claims.agentOwnerIncarnation).to.be.a("string");
+            await getAuth().setCustomUserClaims(human.uid, { ...claims, agentId: id });
+            const credential = await human.signIn();
+            const decoded = await getAuth().verifyIdToken(credential.slice("Bearer ".length), true);
+            expect(decoded).to.include({
+                uid: human.uid,
+                agentId: id,
+                agentOwnerIncarnation: claims.agentOwnerIncarnation,
+            });
+
+            const indexes = getFirestore().collection("userProjects");
+            const memberships = async () => ({
+                acl: (await p.data())?.accessibleUserIds,
+                humanIndex: (await indexes.doc(human.uid).get()).data(),
+                agentIndex: (await indexes.doc(id).get()).data(),
+            });
+            const before = await memberships();
+            expect(before.acl).to.deep.equal([member.uid]);
+            await p.accept(credential).expect(403);
+            expect(await memberships()).to.deep.equal(before);
+            await p.accept(credential, id).expect(403);
+            expect(await memberships()).to.deep.equal(before);
+
+            // Confirm the same link and active agent are eligible with a human credential.
+            await getAuth().setCustomUserClaims(human.uid, claims);
+            await p.accept(await human.signIn(), id).expect(200);
+            expect((await p.data())?.accessibleUserIds).to.deep.equal([member.uid, id]);
+            expect(await index(id)).to.deep.equal([p.projectId]);
+        });
+
         it("grants only the chosen active agent and keeps owner joins and departures independent", async () => {
             const member = await owner();
             const human = await owner();
