@@ -36,6 +36,7 @@ if (!process.env.FUNCTIONS_EMULATOR) {
 const { getApps, getApp, initializeApp } = require("firebase-admin/app");
 const { FieldValue } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const logger = require("firebase-functions/logger");
 
 const Sentry = require("@sentry/node");
@@ -1147,28 +1148,27 @@ async function reconcileMembership(index) {
   await index.ref.update({ accessibleProjectIds: [] });
 }
 
-exports.reconcileAgentMemberships = require("firebase-functions/v2/scheduler")
-  .onSchedule(
-    { schedule: "every 15 minutes", timeoutSeconds: 540 },
-    async () => {
-      const field = require("firebase-admin/firestore").FieldPath.documentId();
-      const indexes = membershipIndex.orderBy(field).startAt("agent:")
-        .endBefore("agent;");
-      let failed = false;
-      for await (const index of indexes.stream()) {
-        if (!index.data().accessibleProjectIds?.length) { continue; }
-        try {
-          await reconcileMembership(index);
-        } catch (error) {
-          failed = true;
-          logger.error("Agent membership reconciliation failed", error);
-        }
+exports.reconcileAgentMemberships = onSchedule(
+  { schedule: "every 15 minutes", timeoutSeconds: 540 },
+  async () => {
+    const field = require("firebase-admin/firestore").FieldPath.documentId();
+    const indexes = membershipIndex.orderBy(field).startAt("agent:")
+      .endBefore("agent;");
+    let failed = false;
+    for await (const index of indexes.stream()) {
+      if (!index.data().accessibleProjectIds?.length) { continue; }
+      try {
+        await reconcileMembership(index);
+      } catch (error) {
+        failed = true;
+        logger.error("Agent membership reconciliation failed", error);
       }
-      if (failed) {
-        throw new Error("Incomplete agent membership reconciliation");
-      }
-    },
-  );
+    }
+    if (failed) {
+      throw new Error("Incomplete agent membership reconciliation");
+    }
+  },
+);
 
 // Endpoint to accept a share link
 exports.acceptProjectShareLink = onRequest(
