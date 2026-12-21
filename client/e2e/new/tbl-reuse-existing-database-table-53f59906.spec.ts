@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -24,8 +23,7 @@ test.describe("FTR-53f59906: Yjs + PGlite database table block - reuse existing 
         await page.locator(".outliner-item").nth(0).click();
         await page.waitForTimeout(300);
 
-        await openInsert(page);
-        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 
@@ -61,7 +59,6 @@ test.describe("FTR-53f59906: Yjs + PGlite database table block - reuse existing 
         // Focus the second item and add a Database block
         await page.locator(".outliner-item").nth(1).click();
         await page.waitForTimeout(300);
-        await openInsert(page);
         await addDatabaseBtn.click();
 
         const createPanel2 = page.getByTestId("yjs-table-create-panel").first(); // It is the only panel open now

@@ -213,23 +213,22 @@ function handleRedo() {
             {/if}
             {#if desktopPage}
                 {@render databases()}
-            {:else}
-                <button type="button"
-                    class="add-database-btn"
-                    aria-label="Add Database"
-                    title="Add Database"
-                    disabled={!store.currentPage}
-                    onclick={() => commandPaletteStore.insert("yjstable")}
-                >
-                    <span class="btn-icon">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="12" y1="5" x2="12" y2="19"></line>
-                            <line x1="5" y1="12" x2="19" y2="12"></line>
-                        </svg>
-                    </span>
-                    <span class="btn-text">Add Database</span>
-                </button>
             {/if}
+            <button type="button"
+                class="add-database-btn"
+                aria-label={desktopPage ? "Add Database to page" : "Add Database"}
+                title="Add Database"
+                disabled={!store.currentPage}
+                onclick={() => commandPaletteStore.insert("yjstable")}
+            >
+                <span class="btn-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                </span>
+                {#if !desktopPage}<span class="btn-text">Add Database</span>{/if}
+            </button>
             <!-- Undo/redo always go through the global router, never through a
                  scope's own Y.UndoManager, so the buttons behave exactly like
                  Ctrl+Z / Ctrl+Shift+Z. `data-keep-editor-focus` plus the
@@ -286,7 +285,16 @@ function handleRedo() {
     .databases-btn[aria-expanded="true"] { background: #dbeafe; border-color: #60a5fa; }
     .toolbar-left .history-btn { width: 2rem; height: 2rem; padding: 0; background: transparent; }
     .history-btn .btn-text { display: none; }
-    .history-btn:focus-visible, .databases-btn:focus-visible { outline: 2px solid #2563eb; }
+    .toolbar-left .databases-btn { margin-right: 0.25rem; }
+    .databases-btn + .add-database-btn {
+        margin-left: 0;
+        width: 2rem;
+        height: 2rem;
+        padding: 0;
+        flex: none;
+        background-color: transparent;
+    }
+    .history-btn:focus-visible, .add-database-btn:focus-visible, .databases-btn:focus-visible { outline: 2px solid #2563eb; }
 }
 
 .main-toolbar {

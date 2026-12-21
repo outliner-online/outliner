@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -18,8 +17,7 @@ test.describe("Grid Schema Editor Paste", () => {
         await page.locator(".outliner-item").first().click();
 
         // Insert a Database block from the toolbar and create an empty table.
-        await openInsert(page);
-        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
         await expect(page.getByTestId("yjs-table-create-panel").first()).toBeVisible({ timeout: 10000 });

@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature FTR-b589b9f9 */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { readGridProjectState } from "../utils/crossProjectGridHelpers";
@@ -11,8 +10,7 @@ registerCoverageHooks();
 async function createBlankTableGrid(page: Page): Promise<Locator> {
     await page.locator(".outliner-item").first().click();
     await page.waitForTimeout(300);
-    await openInsert(page);
-    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
     const createPanel = page.getByTestId("yjs-table-create-panel").first();

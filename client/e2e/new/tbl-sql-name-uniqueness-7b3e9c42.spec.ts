@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -19,8 +18,7 @@ test.describe("FTR-7b3e9c42: SQL names are unique within a project", () => {
     test("derives a SQL name from the display name and keeps it unique", async ({ page }) => {
         await page.locator(".outliner-item").first().click();
         await page.waitForTimeout(300);
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
 
         const panel = page.getByTestId("yjs-table-create-panel").first();
         await expect(panel).toBeVisible({ timeout: 10000 });
@@ -49,8 +47,7 @@ test.describe("FTR-7b3e9c42: SQL names are unique within a project", () => {
         // tell the two apart.
         await page.locator(".outliner-item").nth(1).click();
         await page.waitForTimeout(300);
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
 
         // The first block is a table view by now, so this is the only panel.
         const secondPanel = page.getByTestId("yjs-table-create-panel").first();

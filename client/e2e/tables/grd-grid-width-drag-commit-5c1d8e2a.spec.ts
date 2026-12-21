@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-5c1d8e2a */
 import "../utils/registerAfterEachSnapshot";
 import { expect, test } from "../fixtures/grid-render-trace";
@@ -47,15 +46,13 @@ test.describe("Grid header drag resize commits once on release", () => {
 
         // Second placement of Grid A, then Grid B over the same Table.
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const placePanel = page.getByTestId("yjs-table-create-panel").last();
         await placePanel.getByRole("button", { name: "Existing Grid" }).click();
         await placePanel.getByTestId("yjs-grid-existing-select").selectOption(gridIdA);
         await placePanel.getByTestId("yjs-grid-select-existing").click();
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const gridPanel = page.getByTestId("yjs-table-create-panel").last();
         await gridPanel.getByRole("button", { name: "New Grid over Existing Table" }).click();
         await gridPanel.getByTestId("yjs-table-existing-select").selectOption(tableId);

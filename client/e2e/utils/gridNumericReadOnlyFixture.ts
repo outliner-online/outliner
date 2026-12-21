@@ -1,7 +1,6 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { addSourceRecord, configureGrid, createBlankGrid } from "./crossProjectGridHelpers";
 import { commitWidthsProduction } from "./gridWidthHelpers";
-import { openInsert } from "./pageCommands";
 import { TestHelpers } from "./testHelpers";
 
 const SCHEMA = "CREATE TABLE orders (\n  id TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n"
@@ -63,8 +62,7 @@ export async function prepareNumericReadOnlyGrids(page: Page, testInfo: TestInfo
     const gridCell = page.getByTestId("layout-cell").nth(0);
     await expect(gridCell).toBeVisible({ timeout: 15000 });
     await gridCell.locator(".component-wrapper").click();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     const panel = page.getByTestId("yjs-table-create-panel").first();
     await expect(panel).toBeVisible({ timeout: 10000 });
     await panel.getByTestId("yjs-table-name-input").fill("Nested");

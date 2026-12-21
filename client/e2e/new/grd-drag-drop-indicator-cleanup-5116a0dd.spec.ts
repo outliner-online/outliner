@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -25,8 +24,7 @@ async function seedGridHost(page: Page): Promise<string> {
     await expect(hostItem).toBeVisible();
 
     await hostItem.locator(".item-content").click();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     await page.getByTestId("yjs-table-preset-select").first().selectOption("blank");
     await page.getByTestId("yjs-table-create").first().click();
     const gridView = page.getByTestId("yjs-table-view").first();

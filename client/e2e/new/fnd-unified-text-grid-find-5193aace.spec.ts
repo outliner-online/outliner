@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature FTR-5193aace */
 import { expect, test } from "@playwright/test";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
@@ -9,8 +8,7 @@ test("one Find session navigates from outline text to a logical Grid cell", asyn
     await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Find needle in outline", "Grid host"]);
     const hostId = await TestHelpers.getItemIdByIndex(page, 2);
     await page.locator(`.outliner-item[data-item-id="${hostId}"]`).click();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     await page.getByTestId("yjs-table-preset-select").first().selectOption("tasks");
     await page.getByTestId("yjs-table-create").click();
     const grid = page.getByTestId("yjs-table-grid");

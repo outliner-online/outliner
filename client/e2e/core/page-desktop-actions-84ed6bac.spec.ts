@@ -67,7 +67,8 @@ for (const route of ["project", "demo"]) {
         expect(await position()).toEqual(before);
         await body.locator(".item-text").first().click();
         await insert.click();
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        const commands = page.getByRole("group", { name: "Page commands" });
+        await commands.getByRole("button", { name: "Add Database", exact: true }).click();
         await expect(page.getByTestId("yjs-table-create-panel").first()).toBeVisible();
         await undo.click();
         await expect(page.getByTestId("yjs-table-create-panel")).toHaveCount(0);

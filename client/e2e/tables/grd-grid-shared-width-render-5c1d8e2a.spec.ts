@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-5c1d8e2a */
 import "../utils/registerAfterEachSnapshot";
 import { expect, test } from "../fixtures/grid-render-trace";
@@ -50,8 +49,7 @@ test.describe("Grid shared placements mirror production width commits", () => {
 
         // Second placement of Grid A through the normal Existing Grid picker.
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const placePanel = page.getByTestId("yjs-table-create-panel").last();
         await expect(placePanel).toBeVisible();
         await placePanel.getByRole("button", { name: "Existing Grid" }).click();
@@ -59,8 +57,7 @@ test.describe("Grid shared placements mirror production width commits", () => {
         await placePanel.getByTestId("yjs-grid-select-existing").click();
         // A separate Grid B over the same Table through the normal picker.
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const gridPanel = page.getByTestId("yjs-table-create-panel").last();
         await expect(gridPanel).toBeVisible();
         await gridPanel.getByRole("button", { name: "New Grid over Existing Table" }).click();
