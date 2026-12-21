@@ -40,7 +40,7 @@ export async function rpc(
     const call = request(app).post("/mcp").set("Authorization", `Bearer ${bearer}`)
         .set("MCP-Protocol-Version", "2026-07-28").set("MCP-Method", method)
         .set("Accept", "application/json, text/event-stream");
-    if (method === "tools/call" && typeof params.name === "string") call.set("MCP-Name", params.name);
+    if (typeof params.name === "string") call.set("MCP-Name", params.name);
     return decode(await call.send({
         jsonrpc: "2.0",
         id: 1,
