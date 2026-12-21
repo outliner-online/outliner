@@ -245,25 +245,29 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     <title>{pageName ? pageName : "Page"} - Demo | Outliner</title>
 </svelte:head>
 
-<main class="w-full min-w-0 px-4 py-8 md:px-8" data-testid="fluid-page-main">
-    <div class="mb-4">
-        <!-- Identity is the global toolbar's job (project) and the editor's
-             (page title); this row only carries actions. The demo notice below
-             conveys state, not identity, so it stays. -->
+{#snippet pageActions(phone: boolean)}
         <div class="flex items-center justify-end">
             <div class="flex items-center space-x-2" data-testid="demo-page-toolbar">
                 <button type="button"
                     onclick={toggleSearchPanel}
                     class="search-btn px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
                     data-testid="search-toggle-button"
-                    aria-label="Toggle Search Panel"
+                    aria-label={phone ? "Find and Replace" : "Toggle Search Panel"}
                     aria-expanded={isSearchPanelVisible ? "true" : "false"}
                 >
-                    Search
+                    {phone ? "Find and Replace" : "Search"}
                 </button>
                 <a href={projectGraphRoute(demoProject)} data-testid="graph-view-button" class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Graph View</a>
             </div>
         </div>
+{/snippet}
+
+<main class="w-full min-w-0 px-4 py-8 md:px-8" data-testid="fluid-page-main">
+    <div class="mb-4">
+        <!-- Identity is the global toolbar's job (project) and the editor's
+             (page title); this row only carries actions. The demo notice below
+             conveys state, not identity, so it stays. -->
+        <div class="wide-actions">{@render pageActions(false)}</div>
         <p class="mt-1 text-sm text-gray-500">
             This is a public, collaborative demo space. Content resets every 24 hours.
         </p>
@@ -339,6 +343,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     {:else if store.currentPage}
         {#key `${lastReset}-${store.currentPage.id}`}
             <OutlinerBase
+                {pageActions}
                 pageItem={store.currentPage}
                 projectName={demoProject}
                 pageName={pageName}
@@ -361,3 +366,10 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 </main>
 
 
+
+<style>
+@media (max-width: 768px) {
+    .wide-actions { display: none; }
+    main { padding-block-start: 12px; }
+}
+</style>
