@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { CatalogBrowserServer, type CatalogSnapshot } from "./catalogBrowserServer";
+import { openInsert } from "./pageCommands";
 import { SeedClient } from "./seedClient";
 import { SqlEditorHelper } from "./sqlEditorHelpers";
 import { TestHelpers } from "./testHelpers";
@@ -47,7 +48,8 @@ export async function gridValues(page: Page | Locator) {
 }
 export async function createTypedTable(page: Page) {
     await page.locator(".outliner-item").first().click();
-    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+    await openInsert(page);
+    await page.getByRole("button", { name: "Add Database", exact: true }).click();
     await expect(page.getByTestId("yjs-table-create-panel")).toBeVisible();
     await page.getByTestId("yjs-table-name-input").fill("Catalog Tasks");
     await page.getByTestId("yjs-table-sql-name-input").fill("catalog_tasks");

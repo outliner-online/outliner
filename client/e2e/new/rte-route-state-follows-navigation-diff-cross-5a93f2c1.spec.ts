@@ -41,6 +41,7 @@ test.describe("RTE-5a93f2c1: history/diff routes follow project and demo navigat
             const diffOther = new RegExp(`/${otherProject}/${otherPage}/diff$`);
 
             await expect(page.locator(".page-title-content .item-text")).toContainText(pageName, { timeout: 30000 });
+            await page.getByRole("button", { name: "Page actions", exact: true }).click();
             await followLink(page, historyLink(page), diffA);
             await expect(heading(page)).toHaveText(`History / Diff — ${pageName}`);
             await expect(breadcrumb(page).getByRole("link", { name: projectName })).toBeVisible();
@@ -55,6 +56,7 @@ test.describe("RTE-5a93f2c1: history/diff routes follow project and demo navigat
                 page.locator(`a[href="/${otherProject}/${otherPage}"]`),
                 new RegExp(`/${otherProject}/${otherPage}$`),
             );
+            await page.getByRole("button", { name: "Page actions", exact: true }).click();
             await followLink(page, historyLink(page), diffOther);
             await expect(heading(page)).toHaveText(`History / Diff — ${otherPage}`);
             await expect(breadcrumb(page).getByRole("link", { name: otherProject })).toBeVisible();
@@ -95,10 +97,12 @@ test.describe("RTE-5a93f2c1: history/diff routes follow project and demo navigat
         const diffA = new RegExp(`${pathA}/diff$`);
         const diffB = new RegExp(`${pathB}/diff$`);
 
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await followLink(page, historyLink(page), diffA);
         await expect(heading(page)).toHaveText(`History / Diff — ${titleA}`);
         await followLink(page, breadcrumb(page).getByRole("link", { name: titleA }), new RegExp(`${pathA}$`));
         await followLink(page, page.locator(`a.internal-link[href="${pathB}"]`), new RegExp(`${pathB}$`));
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await followLink(page, historyLink(page), diffB);
         await expect(heading(page)).toHaveText(`History / Diff — ${titleB}`);
 

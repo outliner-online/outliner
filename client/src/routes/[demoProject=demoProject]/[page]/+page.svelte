@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { MediaQuery } from "svelte/reactivity";
+    import { desktopPageQuery } from "../../../components/pageActions";
     import Loader from "../../../components/Loader.svelte";
     import { page } from "$app/state";
 import { goto } from "$app/navigation";
@@ -28,6 +30,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     let pageNotFound = $state(false);
     let lastReset = $state(0);
     let isServerResetting = $state(false);
+    const desktop = new MediaQuery(desktopPageQuery);
     let isSearchPanelVisible = $state(false);
     let isDestroyed = false;
 
@@ -247,23 +250,25 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
 <main class="w-full min-w-0 px-4 py-8 md:px-8" data-testid="fluid-page-main">
     <div class="mb-4">
-        <!-- Identity is the global toolbar's job (project) and the editor's
-             (page title); this row only carries actions. The demo notice below
-             conveys state, not identity, so it stays. -->
-        <div class="flex items-center justify-end">
-            <div class="flex items-center space-x-2" data-testid="demo-page-toolbar">
-                <button type="button"
-                    onclick={toggleSearchPanel}
-                    class="search-btn px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-                    data-testid="search-toggle-button"
-                    aria-label="Toggle Search Panel"
-                    aria-expanded={isSearchPanelVisible ? "true" : "false"}
-                >
-                    Search
-                </button>
-                <a href={projectGraphRoute(demoProject)} data-testid="graph-view-button" class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Graph View</a>
+        {#if !desktop.current}
+            <!-- Identity is the global toolbar's job (project) and the editor's
+                 (page title); this row only carries actions. The demo notice below
+                 conveys state, not identity, so it stays. -->
+            <div class="flex items-center justify-end">
+                <div class="flex items-center space-x-2" data-testid="demo-page-toolbar">
+                    <button type="button"
+                        onclick={toggleSearchPanel}
+                        class="search-btn px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                        data-testid="search-toggle-button"
+                        aria-label="Toggle Search Panel"
+                        aria-expanded={isSearchPanelVisible ? "true" : "false"}
+                    >
+                        Search
+                    </button>
+                    <a href={projectGraphRoute(demoProject)} data-testid="graph-view-button" class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Graph View</a>
+                </div>
             </div>
-        </div>
+        {/if}
         <p class="mt-1 text-sm text-gray-500">
             This is a public, collaborative demo space. Content resets every 24 hours.
         </p>
@@ -339,6 +344,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     {:else if store.currentPage}
         {#key `${lastReset}-${store.currentPage.id}`}
             <OutlinerBase
+                pageActions={desktop.current ? { demo: true, searching: isSearchPanelVisible, toggleSearch: toggleSearchPanel } : undefined}
                 pageItem={store.currentPage}
                 projectName={demoProject}
                 pageName={pageName}

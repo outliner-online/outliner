@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -15,7 +16,8 @@ async function createTable(page: Page, itemIndex: number, displayName: string): 
     await page.locator(".outliner-item").nth(itemIndex).click();
     await page.waitForTimeout(300);
 
-    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+    await openInsert(page);
+    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
 

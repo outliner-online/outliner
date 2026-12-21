@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /** @feature DUP-1f5f6ffd */
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
@@ -21,6 +22,7 @@ test.describe("Schedule duplication", () => {
         const item = page.locator(".outliner-item").last();
         await item.locator(".item-content").click({ force: true });
 
+        await openInsert(page);
         const addDatabaseBtn = page.locator(".add-database-btn").first();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();

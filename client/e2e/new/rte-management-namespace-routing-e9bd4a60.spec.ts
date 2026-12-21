@@ -20,6 +20,7 @@ test.describe("FTR-e9bd4a60: project-management namespace", () => {
 
         // The per-page toolbar (Schedule/Graph buttons) only renders on the
         // ordinary outline-page route, never on the Object Manager.
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await expect(page.getByTestId("graph-view-button")).toBeVisible({ timeout: 15000 });
         await expect(page.getByRole("heading", { name: "Objects Manager" })).toHaveCount(0);
     });
@@ -39,6 +40,7 @@ test.describe("FTR-e9bd4a60: project-management namespace", () => {
 
             for (const title of ["tables", "settings", "graph"]) {
                 await page.goto(`/${encodeURIComponent(projectName)}/${title}`);
+                await page.getByRole("button", { name: "Page actions", exact: true }).click();
                 await expect(page.getByTestId("graph-view-button")).toBeVisible({ timeout: 15000 });
             }
         },

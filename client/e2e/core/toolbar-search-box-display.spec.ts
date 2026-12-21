@@ -67,17 +67,20 @@ test.describe("TOO-0001: Toolbar SearchBox Display Feature", () => {
         expect(parseInt(mainContentStyles.paddingTop)).toBeGreaterThanOrEqual(60);
     });
 
-    test("SearchBox input field is functional", async ({ page }) => {
-        // Get the SearchBox input field
-        // Select the client-side mounted input, not the SSR shell input
-        // The second element is the client-side input
-        const searchInput = page.locator(".page-search-box input").last();
-        await expect(searchInput).toBeVisible();
-
-        // Enter text into the input field
-        await searchInput.fill("test");
-
-        // Verify the entered value
-        await expect(searchInput).toHaveValue("test");
+    test("Search pages navigates to a different page without opening Find and Replace", async ({ page }) => {
+        const projectName = await page.getByTestId("toolbar-project-name").innerText();
+        await TestHelpers.seedProjectDataOnly(page, null, ["Destination body"], {
+            projectName,
+            pageName: "Destination",
+        });
+        await page.reload();
+        await TestHelpers.waitForAppReady(page);
+        const input = page.getByTestId("main-toolbar").getByRole("combobox", { name: "Search pages" });
+        await input.fill("Destination");
+        await expect(input).toHaveValue("Destination");
+        await page.locator(".page-search-box button").filter({ hasText: "Destination" }).click();
+        await expect(page).toHaveURL(/\/Destination(?:\?|$)/);
+        await expect(page.locator(".outliner-item.page-title")).toContainText("Destination");
+        await expect(page.getByTestId("search-panel")).toBeHidden();
     });
 });

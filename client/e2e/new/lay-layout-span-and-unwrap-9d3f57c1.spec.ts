@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -40,7 +41,8 @@ const cells = (page: import("@playwright/test").Page) => page.getByTestId("layou
 async function createBoundLayoutComponents(page: import("@playwright/test").Page) {
     const gridCell = cells(page).nth(0);
     await gridCell.locator(".component-wrapper").click();
-    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+    await openInsert(page);
+    await page.getByRole("button", { name: "Add Database", exact: true }).click();
     const gridPanel = gridCell.getByTestId("yjs-table-create-panel");
     await expect(gridPanel).toBeVisible({ timeout: 10000 });
     await gridPanel.getByTestId("yjs-table-name-input").fill("Layout tasks");

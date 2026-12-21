@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -20,7 +21,8 @@ test.describe("FTR-53f59906: Yjs + PGlite database table block", () => {
         await page.waitForTimeout(300);
 
         // Insert a Database block from the toolbar
-        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+        await openInsert(page);
+        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 
@@ -75,7 +77,8 @@ test.describe("FTR-53f59906: Yjs + PGlite database table block", () => {
         await page.waitForTimeout(300);
 
         // Insert a Database block from the toolbar
-        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+        await openInsert(page);
+        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 

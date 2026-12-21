@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -24,7 +25,8 @@ test.describe("FTR-3c7f81ad: unified undo stack across the outline and tables", 
         await page.waitForTimeout(300);
 
         // A table block, so a second undo scope exists on the page.
-        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
+        await openInsert(page);
+        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 

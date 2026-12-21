@@ -16,7 +16,10 @@ const logger = getLogger("OutlinerBase");
     import CalendarMembershipScope from "./calendar/CalendarMembershipScope.svelte";
     import { yjsStore } from "../stores/yjsStore.svelte";
 
+    import type { PageActions } from "./pageActions";
+
     interface Props {
+        pageActions?: PageActions;
         pageItem?: Item; // Allow undefined to enable constant mounting
         projectName: string;
         pageName: string;
@@ -26,6 +29,7 @@ const logger = getLogger("OutlinerBase");
     }
 
     let {
+        pageActions,
         pageItem,
         projectName,
         pageName,
@@ -100,6 +104,7 @@ const logger = getLogger("OutlinerBase");
         {/if}
         {#key `${effectivePageItem?.ydoc ? (effectivePageItem.ydoc as { guid?: string }).guid ?? "" : ""}:${effectivePageItem?.id ?? `${projectName}:${pageName}`}`}
             <OutlinerTree
+                {pageActions}
                 pageItem={effectivePageItem}
                 {projectName}
                 {pageName}

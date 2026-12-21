@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { openInsert } from "./pageCommands";
 
 export interface GridRevealGeometry {
     gridLeft: number;
@@ -34,7 +35,8 @@ export async function gridRevealGeometry(grid: Locator, target: Locator): Promis
 
 export async function addExistingGridPlacement(page: Page, gridId: string): Promise<void> {
     await page.locator(".outliner-item[data-item-id]").last().click();
-    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+    await openInsert(page);
+    await page.getByRole("button", { name: "Add Database", exact: true }).click();
     const panel = page.getByTestId("yjs-table-create-panel").last();
     await expect(panel).toBeVisible();
     await panel.getByRole("button", { name: "Existing Grid" }).click();

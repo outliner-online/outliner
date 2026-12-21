@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { openInsert } from "./pageCommands";
 import { SeedClient } from "./seedClient";
 import { SqlEditorHelper } from "./sqlEditorHelpers";
 import { TestHelpers } from "./testHelpers";
@@ -210,7 +211,8 @@ export async function openProjectPage(
 export async function createBlankGrid(page: Page, name: string, sqlName: string): Promise<void> {
     const initialTableIds = new Set((await readGridProjectState(page)).tables.map(table => table.id));
     await page.locator(".outliner-item[data-item-id]").last().click();
-    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+    await openInsert(page);
+    await page.getByRole("button", { name: "Add Database", exact: true }).click();
     const panel = page.getByTestId("yjs-table-create-panel").last();
     await expect(panel).toBeVisible();
     await panel.getByTestId("yjs-table-name-input").fill(name);

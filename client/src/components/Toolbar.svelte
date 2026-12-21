@@ -3,6 +3,8 @@ import { safeDecodeURIComponent } from "../utils/urlUtils";
 import { getLogger } from "../lib/logger";
 const logger = getLogger("Toolbar");
 import type { Project } from "../schema/app-schema";
+import { MediaQuery } from "svelte/reactivity";
+import { desktopPageQuery } from "./pageActions";
 import SearchBox from "./SearchBox.svelte";
 import { isProvisionalProject, store } from "../stores/store.svelte";
 import { page as pageState } from "$app/state";
@@ -14,11 +16,15 @@ import { preventEditorBlur, restoreEditorFocus } from "../lib/editorFocus";
 import { projectRoute } from "../lib/publicProject";
 
 interface Props {
+    isDatabaseSidebarOpen?: boolean;
     onToggleDatabaseSidebar?: () => void;
     project?: Project | null;
 }
 
-let { project = null, onToggleDatabaseSidebar }: Props = $props();
+let { project = null, isDatabaseSidebarOpen, onToggleDatabaseSidebar }: Props = $props();
+const desktop = new MediaQuery(desktopPageQuery);
+let desktopPage = $derived(desktop.current && (pageState.route?.id === "/[project]/[page]"
+    || pageState.route?.id === "/[demoProject=demoProject]/[page]"));
 let toolbarEl: HTMLElement | null = null;
 
 // Fallback to global store.project when prop is not provided
@@ -182,6 +188,15 @@ function handleRedo() {
 
 </script>
 
+{#snippet databases()}
+    {#if onToggleDatabaseSidebar}
+        <button type="button" class="databases-btn" onclick={onToggleDatabaseSidebar}
+            aria-label="Toggle Databases Sidebar" aria-expanded={isDatabaseSidebarOpen}>
+            Databases
+        </button>
+    {/if}
+{/snippet}
+
 <header class="main-toolbar" data-testid="main-toolbar" bind:this={toolbarEl} >
     <div class="main-toolbar-content" >
         <div class="toolbar-left">
@@ -196,21 +211,25 @@ function handleRedo() {
                     aria-label={`Project: ${projectTitle}`}
                 >{projectTitle}</a>
             {/if}
-            <button type="button"
-                class="add-database-btn"
-                aria-label="Add Database"
-                title="Add Database"
-                disabled={!store.currentPage}
-                onclick={() => commandPaletteStore.insert("yjstable")}
-            >
-                <span class="btn-icon">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <line x1="12" y1="5" x2="12" y2="19"></line>
-                        <line x1="5" y1="12" x2="19" y2="12"></line>
-                    </svg>
-                </span>
-                <span class="btn-text">Add Database</span>
-            </button>
+            {#if desktopPage}
+                {@render databases()}
+            {:else}
+                <button type="button"
+                    class="add-database-btn"
+                    aria-label="Add Database"
+                    title="Add Database"
+                    disabled={!store.currentPage}
+                    onclick={() => commandPaletteStore.insert("yjstable")}
+                >
+                    <span class="btn-icon">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="12" y1="5" x2="12" y2="19"></line>
+                            <line x1="5" y1="12" x2="19" y2="12"></line>
+                        </svg>
+                    </span>
+                    <span class="btn-text">Add Database</span>
+                </button>
+            {/if}
             <!-- Undo/redo always go through the global router, never through a
                  scope's own Y.UndoManager, so the buttons behave exactly like
                  Ctrl+Z / Ctrl+Shift+Z. `data-keep-editor-focus` plus the
@@ -218,7 +237,7 @@ function handleRedo() {
             <button type="button"
                 class="history-btn"
                 aria-label="Undo"
-                title="Undo (Ctrl+Z)"
+                title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+z Meta+z"
                 data-testid="toolbar-undo"
                 data-keep-editor-focus
                 disabled={!canUndo}
@@ -236,7 +255,7 @@ function handleRedo() {
             <button type="button"
                 class="history-btn"
                 aria-label="Redo"
-                title="Redo (Ctrl+Shift+Z)"
+                title="Redo (Ctrl+Shift+Z)" aria-keyshortcuts="Control+Shift+z Meta+Shift+z"
                 data-testid="toolbar-redo"
                 data-keep-editor-focus
                 disabled={!canRedo}
@@ -256,17 +275,20 @@ function handleRedo() {
             </div>
         </div>
         <div class="toolbar-right">
-            {#if onToggleDatabaseSidebar}
-                <button type="button" class="databases-btn" onclick={onToggleDatabaseSidebar} aria-label="Toggle Databases Sidebar">
-                    Databases
-                </button>
-            {/if}
+            {#if !desktopPage}{@render databases()}{/if}
             <LoginStatusIndicator />
         </div>
     </div>
 </header>
 
 <style>
+@media (min-width: 769px) {
+    .databases-btn[aria-expanded="true"] { background: #dbeafe; border-color: #60a5fa; }
+    .toolbar-left .history-btn { width: 2rem; height: 2rem; padding: 0; background: transparent; }
+    .history-btn .btn-text { display: none; }
+    .history-btn:focus-visible, .databases-btn:focus-visible { outline: 2px solid #2563eb; }
+}
+
 .main-toolbar {
     position: fixed;
     top: 0;

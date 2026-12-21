@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -34,6 +35,7 @@ test.describe("Add Text Functionality Test", () => {
         const initialCount = await initialItems.count();
 
         // Click the add item button
+        await openInsert(page);
         const addButton = page.getByTestId("add-item-button");
         await addButton.click();
         await page.waitForTimeout(500);

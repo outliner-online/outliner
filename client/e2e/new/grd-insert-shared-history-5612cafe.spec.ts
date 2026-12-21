@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 /** @feature FTR-8f41c2d7 */
 import { expect, test } from "../fixtures/grid-render-trace";
 import { chooseInsertTarget, prepareInsertPreference, readInsertState } from "../utils/gridInsertPreferenceHelpers";
@@ -18,7 +19,8 @@ test(
             ) => [key, entry.toJSON()]);
         }, gridId);
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
+        await openInsert(page);
+        await page.getByRole("button", { name: "Add Database", exact: true }).click();
         const panel = page.getByTestId("yjs-table-create-panel").last();
         await panel.getByRole("button", { name: "Existing Grid", exact: true }).click();
         await panel.getByTestId("yjs-grid-existing-select").selectOption(gridId);

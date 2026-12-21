@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { expect, type Page, test } from "@playwright/test";
 import { CursorValidator } from "../utils/cursorValidation";
@@ -116,6 +117,7 @@ test("Add Item keeps focus and a solid reduced-motion caret", async ({ page }) =
     await page.emulateMedia({ reducedMotion: "reduce" });
     const items = page.locator(".outliner-item");
     const count = await items.count();
+    await openInsert(page);
     await page.getByTestId("add-item-button").click();
     await expect(items).toHaveCount(count + 1);
     await expect(page.locator(".global-textarea")).toBeFocused();
