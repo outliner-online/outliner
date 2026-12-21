@@ -466,6 +466,10 @@ export function demoContentEn(): DemoLocaleContent {
                     },
                     {
                         text:
+                            "On a phone, tap this line and try Add → Below, then Undo. Use the dots beside the title for page actions. Tap page search to finish editing.",
+                    },
+                    {
+                        text:
                             "Practical task management and habit tracking, built as presets of the database table feature. The items below are live tables.",
                     },
                     {

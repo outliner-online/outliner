@@ -1,9 +1,11 @@
 <script lang="ts">
+    import { MediaQuery } from "svelte/reactivity";
     import { preventEditorBlur } from "../lib/editorFocus";
     import { projectPageDiffRoute } from "../lib/publicProject";
     import { isOnPrem } from "../lib/deployment";
 
     interface Props {
+        pageActions?: import("svelte").Snippet<[boolean]>;
         mode: "desktop" | "mobile";
         // Desktop toolbar props
         projectName?: string;
@@ -17,7 +19,7 @@
         onInsertAbove?: () => void;
         onInsertBelow?: () => void;
         onNewChild?: () => void;
-        onInsertSiblingBelow?: () => void;
+        titleActive?: boolean;
         onDelete?: () => void;
         onVote?: () => void;
         onUndo?: () => void;
@@ -27,6 +29,7 @@
     }
 
     let {
+        pageActions,
         mode,
         projectName = "",
         pageName = "",
@@ -38,7 +41,7 @@
         onInsertAbove,
         onInsertBelow,
         onNewChild,
-        onInsertSiblingBelow,
+        titleActive = false,
         onDelete,
         onVote,
         onUndo,
@@ -74,13 +77,21 @@
         }
     }
 
+    const phone = new MediaQuery("(max-width: 768px)");
+    const sheetId = $props.id();
+    let addOpen = $state(false);
+
+    function dismissAdd(event: Event) {
+        if (addOpen && event.target instanceof Element && !event.target.closest(".add-actions")) addOpen = false;
+    }
+
     let mobileActiveIndex = $state(0);
 
     let effectiveActiveIndex = $derived.by(() => {
         const disabledStates = [
             !canUndo,
             !canRedo,
-            false, false, false, false, false, false, false, false
+            titleActive, titleActive, false
         ];
 
         if (!disabledStates[mobileActiveIndex]) {
@@ -130,9 +141,16 @@
     }
 </script>
 
+<svelte:window onpointerdown={dismissAdd} onkeydown={(event) => { if (event.key === "Escape") addOpen = false; }} />
+
 {#if mode === "desktop"}
     <div class="toolbar">
-        <div class="actions">
+        {#if phone.current}
+            <button type="button" class="sheet-trigger" aria-label="Page actions" popovertarget={sheetId}>•••</button>
+        {/if}
+        <div class="actions" id={sheetId} popover={phone.current ? "auto" : undefined}
+            role="presentation" onclickcapture={(event) => { if (phone.current) event.currentTarget.hidePopover(); }}>
+            {#if phone.current}{@render pageActions?.(true)}{/if}
             <button type="button" aria-label="Add Item" onclick={onAddItem} data-testid="add-item-button" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Item</button>
             {#if !isOnPrem}<button type="button" aria-label="Add Image" onclick={triggerFileSelect} title="Add Image" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Image</button>
             <input
@@ -167,6 +185,8 @@
 {:else}
     <!-- Mobile Action Toolbar (appears on mobile devices when needed) -->
     <div
+        data-keep-editor-focus
+        onpointerdown={preventEditorBlur}
         class="mobile-action-toolbar"
         data-testid="mobile-action-toolbar"
         role="toolbar"
@@ -211,7 +231,7 @@
         </button>
         <button type="button"
             class="mobile-toolbar-btn"
-            title="Indent"
+            title="Indent" disabled={titleActive}
             data-keep-editor-focus
             onpointerdown={preventEditorBlur}
             aria-label="Indent"
@@ -224,7 +244,7 @@
         </button>
         <button type="button"
             class="mobile-toolbar-btn"
-            title="Outdent"
+            title="Outdent" disabled={titleActive}
             data-keep-editor-focus
             onpointerdown={preventEditorBlur}
             aria-label="Outdent"
@@ -235,87 +255,22 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
             <span class="btn-label">Outdent</span>
         </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="Insert Above"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="Insert Above"
-            tabindex={effectiveActiveIndex === 4 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 4}
-            onclick={onInsertAbove}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>
-            <span class="btn-label">Add Above</span>
-        </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="Insert Below"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="Insert Below"
-            tabindex={effectiveActiveIndex === 5 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 5}
-            onclick={onInsertBelow}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
-            <span class="btn-label">Add Below</span>
-        </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="New Child"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="New Child"
-            tabindex={effectiveActiveIndex === 6 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 6}
-            onclick={onNewChild}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span class="btn-label">Add Child</span>
-        </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="Insert Sibling Below"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="Insert Sibling Below"
-            tabindex={effectiveActiveIndex === 7 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 7}
-            onclick={onInsertSiblingBelow}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="9 10 4 15 9 20"></polyline>
-                <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
-            </svg>
-            <span class="btn-label">Add Sibling</span>
-        </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="Vote"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="Vote"
-            tabindex={effectiveActiveIndex === 8 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 8}
-            onclick={onVote}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-            <span class="btn-label">Vote</span>
-        </button>
-        <button type="button"
-            class="mobile-toolbar-btn"
-            title="Delete"
-            data-keep-editor-focus
-            onpointerdown={preventEditorBlur}
-            aria-label="Delete"
-            tabindex={effectiveActiveIndex === 9 ? 0 : -1}
-            onfocusin={() => mobileActiveIndex = 9}
-            onclick={onDelete}
-        >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-            <span class="btn-label">Delete</span>
-        </button>
+        <div class="add-actions">
+            <button type="button" class="mobile-toolbar-btn" title="Add" aria-expanded={addOpen}
+                tabindex={effectiveActiveIndex === 4 ? 0 : -1}
+                onfocusin={() => mobileActiveIndex = 4}
+                onclick={() => addOpen = !addOpen}>Add</button>
+            {#if addOpen}
+                <div class="add-menu" role="group" aria-label="Item actions">
+                    <button type="button" title="Insert Above" disabled={titleActive} onclick={() => { addOpen = false; onInsertAbove?.(); }}>Above</button>
+                    <button type="button" title="Insert Below" disabled={titleActive} onclick={() => { addOpen = false; onInsertBelow?.(); }}>Below</button>
+                    <button type="button" title="New Child" onclick={() => { addOpen = false; onNewChild?.(); }}>New Child</button>
+                    <button type="button" title="Vote" onclick={() => { addOpen = false; onVote?.(); }}>Vote</button>
+                    <button type="button" title="Delete" disabled={titleActive} onclick={() => { addOpen = false; onDelete?.(); }}>Delete</button>
+                    <button type="button" onclick={() => addOpen = false}>Cancel</button>
+                </div>
+            {/if}
+        </div>
     </div>
 {/if}
 
@@ -391,26 +346,39 @@
         align-items: center;
         height: 64px;
 
-        /* Independent horizontal scroller */
-        flex-wrap: nowrap;
-        justify-content: flex-start;
-        gap: 8px;
-        overflow-x: auto;
-        overflow-y: hidden;
-        touch-action: pan-x;
-        overscroll-behavior-x: contain;
-        -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
+        box-sizing: border-box;
+        gap: 4px;
     }
 
-    .mobile-action-toolbar::-webkit-scrollbar {
-        display: none;
+    .mobile-action-toolbar > button, .add-actions { flex: 1 1 0; }
+    .add-actions > button { width: 100%; }
+    .add-menu, .actions[popover] {
+        background: white;
+        padding: 8px;
+        border: 1px solid #ddd;
+        border-radius: 12px;
+        box-shadow: 0 4px 24px #0002;
+        max-height: 60dvh;
+        overflow-y: auto;
     }
+    .add-menu {
+        position: absolute;
+        right: 8px;
+        bottom: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, 104px);
+    }
+    .add-menu button, .sheet-trigger { min-height: 44px; min-width: 44px; }
+    .add-menu button:disabled { opacity: .45; }
 
     @media (max-width: 768px) {
-        .mobile-action-toolbar {
-            display: flex; /* Visible on mobile */
-        }
+        .mobile-action-toolbar { display: flex; }
+        .toolbar { position: absolute; top: 8px; right: 8px; z-index: 2; padding: 0; border: 0; border-radius: 8px; }
+        .actions[popover] { margin: auto auto 12px; width: min(90vw, 360px); }
+        .actions[popover]:not(:popover-open) { display: none; }
+        .actions[popover]::backdrop { background: #0004; }
+        .actions, .actions :global(div) { flex-direction: column; align-items: stretch; gap: 6px; }
+        .actions :global(button), .actions :global(a) { min-height: 44px; justify-content: center; margin: 0; }
     }
 
     .mobile-toolbar-btn {
@@ -424,8 +392,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        min-width: 56px;
-        height: 52px;
+        min-width: 44px;
+        height: 48px;
         flex-shrink: 0;
         gap: 2px;
         color: #333;

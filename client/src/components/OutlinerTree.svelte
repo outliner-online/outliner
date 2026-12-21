@@ -44,6 +44,7 @@
     import { createVisualNodeAtTarget } from "../services/outline/visualNodePlacement";
     import { setItemGridId } from "../services/yjstable/itemBinding";
     import OutlinerItem from "./OutlinerItem.svelte";
+    import { MediaQuery } from "svelte/reactivity";
     import OutlinerToolbar from "./OutlinerToolbar.svelte";
     import { globalUndoRouter } from "../services/undo/undoRouter.svelte";
     import { restoreEditorFocus } from "../lib/editorFocus";
@@ -59,6 +60,7 @@
     const logger = getLogger("OutlinerTree");
 
     interface Props {
+        pageActions?: import("svelte").Snippet<[boolean]>;
         pageItem: Item; // Item to display as page
         projectName?: string;
         pageName?: string;
@@ -68,6 +70,7 @@
     }
 
     let {
+        pageActions,
         pageItem,
         projectName = "",
         pageName = "",
@@ -176,6 +179,13 @@
 
     let treeContainer = $state<HTMLDivElement | null>(null);
     let showScrollTop = $state(false);
+    const phone = new MediaQuery("(max-width: 768px)");
+    let editing = $state(false);
+    const editingOnPhone = $derived(phone.current && !isEmbedded && !isReadOnly && editing && !!editorOverlayStore.activeItemId);
+    function trackFocus() {
+        editing = !!document.activeElement?.closest(".global-textarea, .mobile-action-toolbar");
+    }
+
     let mobileToolbarBottomOffset = $state(0);
     let showDeleteConfirm = $state(false);
     let gridPasteStatus = $state("");
@@ -571,7 +581,7 @@
         // Don't deactivate if clicking on outliner items, toolbar, menus, or dialogues
         if (
             target.closest('#outliner-tree') ||
-            target.closest('.outliner-toolbar') ||
+            target.closest('.outliner-toolbar, .mobile-action-toolbar') ||
             target.closest('.slash-command-palette') ||
             target.closest('.alias-picker') ||
             target.closest('.editor-overlay') ||
@@ -794,51 +804,6 @@
             "Unindented item to parent level",
         );
         editorOverlayStore.setActiveItem(itemId);
-    }
-
-    let lastToolbarItemId: string | null = null;
-
-    function resolveActiveItemId(): string | null {
-        const fromStore = editorOverlayStore.getActiveItem();
-        if (fromStore) {
-            lastToolbarItemId = fromStore;
-            return fromStore;
-        }
-
-        const cursorCandidates = Object.values(
-            editorOverlayStore.cursors ?? {},
-        );
-        const activeCursor = cursorCandidates.find(
-            (cursor) => cursor?.isActive && cursor.itemId,
-        );
-        if (activeCursor?.itemId) {
-            lastToolbarItemId = activeCursor.itemId;
-            return activeCursor.itemId;
-        }
-
-        if (typeof document !== "undefined") {
-            const focused = document.activeElement as HTMLElement | null;
-            const itemContainer = focused?.closest?.(
-                "[data-item-id]",
-            ) as HTMLElement | null;
-            const fallbackId = itemContainer?.getAttribute("data-item-id");
-            if (fallbackId) {
-                lastToolbarItemId = fallbackId;
-                return fallbackId;
-            }
-        }
-
-        if (lastToolbarItemId) {
-            try {
-                logger.debug({ lastToolbarItemId }, "resolveActiveItemId: using last known id");
-            } catch (_e) { /* ignore */ }
-            return lastToolbarItemId;
-        }
-
-        try {
-            logger.debug("resolveActiveItemId: no active item");
-        } catch (_e) { /* ignore */ }
-        return null;
     }
 
     // Debug mode manually enabled by local storage flag (default OFF to prevent spam)
@@ -1103,29 +1068,12 @@
     }
 
     // Handler to add new item at same level
-    function handleAddSibling(itemId: string) {
-        const currentIndex = displayItems.findIndex(
-            (item) => item.model.id === itemId,
-        );
-
-        if (currentIndex >= 0) {
-            const currentItem = displayItems[currentIndex];
-            const parent = currentItem.model.original.parent;
-
-            if (parent) {
-                // If parent item exists, add immediately after current item
-                const itemIndex = parent.indexOf(currentItem.model.original);
-                parent.addNode(currentUser, itemIndex + 1);
-            } else {
-                // Add as root level item
-
-                const items = pageItem.items as import("../schema/app-schema").Items;
-                if (items) {
-                    const itemIndex = items.indexOf(currentItem.model.original);
-                    items.addNode(currentUser, itemIndex + 1);
-                }
-            }
-        }
+    function handleAddSibling(itemId: string, side: "above" | "below" = "below") {
+        const item = displayItems.find(entry => entry.model.id === itemId)?.model.original;
+        if (!item) return;
+        const siblings = item.parent ?? pageItem.items as Items;
+        const index = siblings.indexOf(item);
+        if (index >= 0) siblings.addNode(currentUser, index + (side === "below" ? 1 : 0));
     }
 
     /**
@@ -2301,62 +2249,31 @@
         }
     }
 
-    // Mobile Action Toolbar handlers: resolve the currently active item and
-    // delegate to the same handlers used by keyboard/drag interactions.
-    function handleMobileIndent() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        handleIndent(activeItemId);
-    }
-
+    // Use only the active item. An old cursor may belong to another page.
     function handleMobileOutdent() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        handleUnindent(activeItemId);
+        const id = editorOverlayStore.getActiveItem();
+        const item = id && viewModel.getViewModel(id)?.original;
+        // Moving a direct child above the page would turn it into a project page.
+        if (!item || safeGetNodeParent(item.tree, item.key) === pageItem.key) return;
+        handleUnindent(item.id);
     }
 
-    function handleMobileInsertAbove() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        handleAddSibling(activeItemId);
-    }
-
-    function handleMobileInsertBelow() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        handleAddSibling(activeItemId);
+    function insertMobileSibling(side: "above" | "below") {
+        const id = editorOverlayStore.getActiveItem();
+        if (id) handleAddSibling(id, side);
     }
 
     function handleMobileNewChild() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        handleAddSibling(activeItemId);
-    }
-
-    function handleMobileInsertSiblingBelow() {
-        const activeItemId = resolveActiveItemId();
-        if (!activeItemId) return;
-        editorOverlayStore.setActiveItem(activeItemId);
-        // Simulate Ctrl+Enter by calling Cursor event handler if cursor is available, or dispatching an event that GlobalTextArea catches
-        const activeCursor = (editorOverlayStore as typeof editorOverlayStore & { getCursorForItem?: (id: string) => unknown }).getCursorForItem?.(activeItemId);
-        if (activeCursor) {
-            // GlobalTextArea will handle key events, let's just dispatch to document
-            const event = new KeyboardEvent('keydown', {
-                key: 'Enter',
-                ctrlKey: true,
-                bubbles: true
-            });
-            document.dispatchEvent(event);
+        const id = editorOverlayStore.getActiveItem();
+        const item = id && viewModel.getViewModel(id)?.original;
+        if (item) {
+            const children = item.items as Items;
+            children.addNode(currentUser, children.length);
         }
     }
 
     function handleMobileDelete() {
-        const activeItemId = resolveActiveItemId();
+        const activeItemId = editorOverlayStore.getActiveItem();
         if (!activeItemId) return;
         deleteConfirmItemId = activeItemId;
         showDeleteConfirm = true;
@@ -2382,7 +2299,7 @@
     }
 
     function handleMobileVote() {
-        const activeItemId = resolveActiveItemId();
+        const activeItemId = editorOverlayStore.getActiveItem();
         if (!activeItemId) return;
         const itemViewModel = viewModel.getViewModel(activeItemId);
         if (!itemViewModel) return;
@@ -2407,12 +2324,14 @@
 </script>
 
 
-<svelte:window onpointerdown={handleWindowPointerDown} onkeydown={cancelGridPasteOnEscape} />
+<svelte:window onfocusin={trackFocus} onfocusout={() => queueMicrotask(trackFocus)} onpointerdown={handleWindowPointerDown} onkeydown={cancelGridPasteOnEscape} />
 
 {#key outlinerKey}
     <div
         class="outliner" role="presentation"
         class:embedded={isEmbedded}
+        class:editing={editingOnPhone}
+        style:--keyboard-offset={mobileToolbarBottomOffset + "px"}
         onmousedown={handleTreeMouseDown}
         onmouseup={handleTreeMouseUp}
     >
@@ -2424,6 +2343,7 @@
         {#if !isEmbedded}
             <OutlinerToolbar
                 mode="desktop"
+                {pageActions}
                 {projectName}
                 {pageName}
                 onAddItem={handleAddItem}
@@ -2445,7 +2365,7 @@
                     <!-- Page Title (index 0) is rendered outside the tree role to prevent aria-required-children violations -->
                     {#if !isEmbedded}
                         <div
-                            class="item-container"
+                            class="item-container title-row"
                             role="presentation"
                             style="--item-depth: {displayItems[0].depth}"
                         >
@@ -2560,16 +2480,16 @@
     <PasteSpecialDialog choices={pasteSpecialOptions} onchoose={finishPasteSpecial} />
 {/if}
 
-{#if !isEmbedded}
+{#if editingOnPhone}
     <OutlinerToolbar
         mode="mobile"
+        titleActive={editorOverlayStore.activeItemId === pageItem.id}
         {mobileToolbarBottomOffset}
-        onIndent={handleMobileIndent}
+        onIndent={() => handleIndent(editorOverlayStore.getActiveItem() ?? undefined)}
         onOutdent={handleMobileOutdent}
-        onInsertAbove={handleMobileInsertAbove}
-        onInsertBelow={handleMobileInsertBelow}
+        onInsertAbove={() => insertMobileSibling("above")}
+        onInsertBelow={() => insertMobileSibling("below")}
         onNewChild={handleMobileNewChild}
-        onInsertSiblingBelow={handleMobileInsertSiblingBelow}
         onDelete={handleMobileDelete}
         onVote={handleMobileVote}
         onUndo={handleMobileUndo}
@@ -2719,5 +2639,9 @@
     .scroll-top-btn:focus-visible {
         outline: 2px solid #2563eb;
         outline-offset: 2px;
+    }
+    @media (max-width: 768px) {
+        .outliner.editing { padding-bottom: calc(var(--keyboard-offset) + 84px); }
+        .outliner:not(.embedded) .title-row { margin-right: 44px; min-height: 44px; }
     }
 </style>

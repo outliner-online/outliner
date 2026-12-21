@@ -4,9 +4,13 @@ title-ja: モバイルアクションツールバー
 category: mobile
 status: implemented
 components:
+- client/src/components/Toolbar.svelte
+- client/src/components/Sidebar.svelte
+- client/src/components/EditorOverlay.svelte
 - client/src/components/OutlinerToolbar.svelte
 - client/src/components/OutlinerTree.svelte
 tests:
+- client/e2e/basic/mobile/toolbar-overlap.spec.ts
 - client/e2e/basic/mobile/mobile-action-toolbar-visible.spec.ts
 - client/e2e/basic/mobile/mobile-toolbar-scroll.spec.ts
 - client/e2e/core/MOB-0003.spec.ts
@@ -15,5 +19,7 @@ acceptance:
 - Indent and Outdent buttons modify item depth
 - Insert Above and Insert Below add sibling items
 - New Child creates a child under current item
-- The toolbar scrolls independently, the first and last buttons are reachable, and the gesture does not chain to the page.
-- Toolbar visible only on screens ≤ 768 px
+- On phones up to 768px wide the menu, truncated project link and page search share one row. Open the sidebar for account and database controls.
+- Use the dots beside the title for Find and Replace, graph, history, shortcuts and available insert actions.
+- Tap a line for Undo, Redo, Indent, Outdent and Add. Every control fits without scrolling. Add offers Above, Below, New Child, Vote and Delete.
+- Cancel returns to the same caret. Page search closes the menu and editing bar. The caret stays above the bar when the keyboard changes height.
