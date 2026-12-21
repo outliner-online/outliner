@@ -19,6 +19,7 @@ test.describe("production on-premises transport cancellation", () => {
 
         const beforeUnrelated = stack.transportSnapshot().length;
         await createProject(unrelated, `Peer-socket-${Date.now()}`);
+        await unrelated.getByRole("button", { name: "+ New page", exact: true }).click();
         await unrelated.getByLabel("New page name").fill("Live peer");
         await unrelated.getByRole("button", { name: "Create new page" }).click();
         await expect(unrelated).toHaveURL(/\/Live%20peer$/);
@@ -35,6 +36,7 @@ test.describe("production on-premises transport cancellation", () => {
             await login(target, stack);
             const beforeTarget = stack.transportSnapshot().length;
             await createProject(target, `Target-${firstTerminal ?? "uncontrolled"}-${Date.now()}`);
+            await target.getByRole("button", { name: "+ New page", exact: true }).click();
             await target.getByLabel("New page name").fill("Live target");
             await target.getByRole("button", { name: "Create new page" }).click();
             await expect(target).toHaveURL(/\/Live%20target$/);

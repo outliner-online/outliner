@@ -84,7 +84,7 @@ describe("PageList", () => {
     });
 
     it("routes to the created page with a normal (non-replacing) navigation", async () => {
-        const { getByLabelText } = render(PageList, {
+        const { getByLabelText, getByText } = render(PageList, {
             props: {
                 project,
                 rootItems: project.items,
@@ -92,6 +92,7 @@ describe("PageList", () => {
         });
         await tick();
 
+        await fireEvent.click(getByText("+ New page"));
         await fireEvent.input(getByLabelText("New page name"), { target: { value: "My New Page" } });
         await fireEvent.click(getByLabelText("Create new page"));
         await tick();

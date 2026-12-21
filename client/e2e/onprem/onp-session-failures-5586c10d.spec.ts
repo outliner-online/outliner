@@ -51,6 +51,7 @@ test.describe("production on-premises session ordering and failure states", () =
         await login(page, stack);
         const title = `PageRace-${Date.now()}`;
         await createProject(page, title);
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         await page.getByLabel("New page name").fill("Delayed");
         await page.getByRole("button", { name: "Create new page" }).click();
         await expect(page).toHaveURL(new RegExp(`/${encodeURIComponent(title)}/Delayed$`));

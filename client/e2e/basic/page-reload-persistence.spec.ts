@@ -19,6 +19,7 @@ test.describe("Page Creation and Reload Persistence", () => {
 
         // 3. Create a new page via UI
         const newPageName = `Persistence Test Page ${Date.now()}`;
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         const pageNameInput = page.locator('input[placeholder="New page name"]');
         await expect(pageNameInput).toBeVisible();
         await pageNameInput.fill(newPageName);

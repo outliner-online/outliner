@@ -80,14 +80,15 @@ describe("Demo Page Reset Button", () => {
         // Wait for initializeDemo to finish
         await new Promise(resolve => setTimeout(resolve, 0));
 
+        await fireEvent.click(screen.getByText("Demo management"));
         const resetButton = screen.getByTestId("demo-reset-button");
 
         expect(resetButton).toBeInTheDocument();
         // Since initializeDemo finished, it should not be loading or resetting
         expect(resetButton).not.toBeDisabled();
-        expect(resetButton).toHaveClass("bg-blue-600");
-        expect(resetButton).toHaveClass("text-white");
-        expect(resetButton).toHaveClass("hover:bg-blue-700");
+        expect(resetButton).toHaveClass("bg-white");
+        expect(resetButton).toHaveClass("text-red-700");
+        expect(resetButton).toHaveClass("hover:bg-red-50");
 
         // Ensure it doesn't have the disabled classes
         expect(resetButton).not.toHaveClass("bg-gray-300");
@@ -109,6 +110,7 @@ describe("Demo Page Reset Button", () => {
         // Wait for initializeDemo to finish
         await new Promise(resolve => setTimeout(resolve, 0));
 
+        await fireEvent.click(screen.getByText("Demo management"));
         const resetButton = screen.getByTestId("demo-reset-button");
 
         // Click to open dialog
@@ -145,8 +147,8 @@ describe("Demo Page Reset Button", () => {
         expect(resetButton).toHaveClass("cursor-not-allowed");
 
         // Ensure it doesn't have the active classes
-        expect(resetButton).not.toHaveClass("bg-blue-600");
-        expect(resetButton).not.toHaveClass("hover:bg-blue-700");
+        expect(resetButton).not.toHaveClass("bg-white");
+        expect(resetButton).not.toHaveClass("hover:bg-red-50");
 
         // Clean up
         resolveSeed!({ ok: true });

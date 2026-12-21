@@ -1,0 +1,19 @@
+id: FTR-6234a21c
+title: Project page list controls
+title-ja: プロジェクトのページ一覧の操作
+description: On demo and regular project lists, use + New page to start writing or View to organize the pages.
+category: navigation
+status: implemented
+components:
+- client/src/components/PageList.svelte
+- client/src/components/Toolbar.svelte
+acceptance:
+- The primary action beside Pages is + New page. Users without write access can change the view but cannot create pages.
+- View shows the saved sort order and layout. Open View and select a sort option or List or Grid to update the list and save the choice.
+- Add Database, Undo and Redo appear in the editor and stay hidden on project lists.
+- Sort by Modified, Created, Last visited, Most linked, Most viewed or Title. Reloading restores the selected order and layout.
+- Demo management appears only on demo lists beside the automatic reset notice.
+tests:
+- client/e2e/new/nav-project-page-list-6234a21c.spec.ts
+- client/e2e/new/SRE-002-demo-reset-readonly-feedback.spec.ts
+- client/src/components/PageList.test.ts

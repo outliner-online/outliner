@@ -196,6 +196,7 @@ function handleRedo() {
                     aria-label={`Project: ${projectTitle}`}
                 >{projectTitle}</a>
             {/if}
+            {#if pageState.route?.id !== "/[project]" && pageState.route?.id !== "/[demoProject=demoProject]"}
             <button type="button"
                 class="add-database-btn"
                 aria-label="Add Database"
@@ -251,6 +252,7 @@ function handleRedo() {
                 </span>
                 <span class="btn-text">Redo</span>
             </button>
+            {/if}
             <div role="search">
                 <SearchBox project={effectiveProject ?? undefined} />
             </div>
