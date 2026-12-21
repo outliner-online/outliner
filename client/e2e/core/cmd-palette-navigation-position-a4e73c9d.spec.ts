@@ -19,6 +19,11 @@ test("pending palette refresh is rejected when Svelte navigation unmounts its ta
     await expect(itemText).toHaveText("navigation target/");
     await expect(page.locator(".slash-command-palette")).toBeVisible();
 
+    // Mount the real navigation link before intercepting the palette's layout frame.
+    await page.getByRole("button", { name: "Page actions", exact: true }).click();
+    await expect(page.getByTestId("graph-view-button")).toBeVisible();
+    await expect(page.locator(".slash-command-palette")).toBeVisible();
+
     const pendingAtNavigation = await page.evaluate(async () => {
         const nativeRequestAnimationFrame = globalThis.requestAnimationFrame.bind(globalThis);
         let pendingRefresh: FrameRequestCallback | undefined;
@@ -32,7 +37,9 @@ test("pending palette refresh is rejected when Svelte navigation unmounts its ta
         globalThis.requestAnimationFrame = nativeRequestAnimationFrame;
         if (!pendingRefresh) throw new Error("Scroll refresh did not reach its pending layout frame");
 
-        const graphLink = document.querySelector<HTMLAnchorElement>('a[href$="/-/graph"]');
+        const graphLink = document.querySelector<HTMLAnchorElement>(
+            'a[data-testid="graph-view-button"][href$="/-/graph"]',
+        );
         if (!graphLink) throw new Error("Svelte graph navigation link not rendered");
         graphLink.click();
 
