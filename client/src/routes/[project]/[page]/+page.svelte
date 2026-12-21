@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { MediaQuery } from "svelte/reactivity";
     import Loader from "../../../components/Loader.svelte";
     import { page } from "$app/state";
 import { goto } from "$app/navigation";
@@ -589,6 +590,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         // Cleanup link previews
         cleanupLinkPreviews();
     });
+    const phoneLayout = new MediaQuery("(max-width: 768px)");
 </script>
 
 <svelte:head>
@@ -624,7 +626,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         <!-- Page identity lives in two places only: the global toolbar names the
              project, the editor below owns the editable page title. This row
              carries actions, never identity. -->
-        <div class="wide-actions">{@render pageActions(false)}</div>
+        {#if !phoneLayout.current}{@render pageActions(false)}{/if}
     </div>
 
     <!-- Auth Component -->
@@ -740,7 +742,6 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
 <style>
 @media (max-width: 768px) {
-    .wide-actions { display: none; }
     main { padding-block-start: 12px; }
 }
 </style>
