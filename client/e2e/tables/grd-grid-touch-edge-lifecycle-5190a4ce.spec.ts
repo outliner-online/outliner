@@ -102,6 +102,11 @@ test.describe("Grid touch edge-scroll ownership and invalidation", () => {
             { x: gridBox.x + gridBox.width - 2, y: titleBox!.y + titleBox!.height / 2 },
             async contact => {
                 await expect.poll(() => grid.evaluate((node: HTMLElement) => node.scrollLeft)).toBeGreaterThan(0);
+                // The first poll can span enough animation frames to scroll the
+                // fixed start handle offscreen. Bring it back with the same
+                // captured finger before aiming the second touch at it.
+                await contact.move({ x: gridBox.x + 2, y: titleBox!.y + titleBox!.height / 2 });
+                await expect.poll(() => grid.evaluate((node: HTMLElement) => node.scrollLeft)).toBe(0);
                 await contact.move({
                     x: gridBox.x + gridBox.width / 2,
                     y: titleBox!.y + titleBox!.height / 2,
