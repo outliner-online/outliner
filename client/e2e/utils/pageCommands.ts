@@ -6,3 +6,8 @@ export async function openInsert(page: Page) {
         await page.getByRole("button", { name: "+ Insert", exact: true }).click();
     }
 }
+
+export async function openPageSchedule(page: Page) {
+    await page.getByRole("button", { name: "Page actions", exact: true }).click();
+    await page.getByRole("link", { name: "Schedule", exact: true }).click();
+}
