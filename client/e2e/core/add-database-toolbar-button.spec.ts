@@ -21,7 +21,8 @@ test("Title + Insert → Add Database inserts a Database (table) component", asy
     await page.waitForTimeout(500);
 
     await page.getByRole("button", { name: "+ Insert" }).click();
-    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+    const commands = page.getByRole("group", { name: "Page commands" });
+    const addDatabaseBtn = commands.getByRole("button", { name: "Add Database", exact: true });
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
 

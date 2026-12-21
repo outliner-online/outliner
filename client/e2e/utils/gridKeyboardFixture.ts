@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { addSourceRecord, setCellValue } from "./crossProjectGridHelpers";
-import { openInsert } from "./pageCommands";
 import { SqlEditorHelper } from "./sqlEditorHelpers";
 import { TestHelpers } from "./testHelpers";
 
@@ -8,8 +7,7 @@ import { TestHelpers } from "./testHelpers";
 export async function prepareKeyboardGrid(page: Page, testInfo: TestInfo): Promise<[string, string]> {
     await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Keyboard grid"]);
     await page.locator(".outliner-item[data-item-id]").last().click();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     const panel = page.getByTestId("yjs-table-create-panel");
     await expect(panel).toBeVisible();
     await panel.getByTestId("yjs-table-name-input").fill("Keyboard tasks");

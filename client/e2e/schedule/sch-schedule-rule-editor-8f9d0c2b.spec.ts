@@ -1,5 +1,4 @@
 import { expect, test } from "../fixtures/grid-render-trace";
-import { openInsert } from "../utils/pageCommands";
 import { TestHelpers } from "../utils/testHelpers";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
@@ -14,8 +13,7 @@ test.describe("Schedule Rule Editor UI", () => {
         await page.waitForTimeout(300);
 
         // Insert a Database block from the toolbar
-        await openInsert(page);
-        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 

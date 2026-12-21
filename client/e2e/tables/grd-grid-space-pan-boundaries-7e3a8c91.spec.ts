@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-7e3a8c91 */
 import { expect, test } from "@playwright/test";
 import { readGridProjectState } from "../utils/crossProjectGridHelpers";
@@ -298,8 +297,7 @@ test.describe("Grid Space pan authoritative boundaries (#5863)", () => {
         await setWideColumns(page);
         const gridId = (await readWidthGridRegistry(page))[0].gridId;
         await page.locator(".outliner-item[data-item-id]").last().click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const panel = page.getByTestId("yjs-table-create-panel").last();
         await panel.getByRole("button", { name: "Existing Grid" }).click();
         await panel.getByTestId("yjs-grid-existing-select").selectOption(gridId);

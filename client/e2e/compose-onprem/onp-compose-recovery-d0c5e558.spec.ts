@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import {
     assertRecovered,
@@ -56,13 +55,11 @@ test("the Compose artifact refuses unauthorized access and preserves canonical s
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await page.getByLabel("New page name").fill("Release 1.0");
     await page.getByRole("button", { name: "Create new page" }).click();
-    await openInsert(page);
     await page.getByTestId("add-item-button").click();
     await page.getByTestId("outliner-base").locator(".outliner-item[data-item-id]").nth(1).click();
     await page.keyboard.type("Retained by Compose");
 
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     const panel = page.getByTestId("yjs-table-create-panel").first();
     await panel.getByTestId("yjs-table-name-input").fill("Recovery Tasks");
     await panel.getByTestId("yjs-table-preset-select").selectOption("blank");
@@ -73,8 +70,7 @@ test("the Compose artifact refuses unauthorized access and preserves canonical s
     await row.locator("td[data-col='title'] textarea").fill("Persisted row");
     await page.keyboard.press("Enter");
     await row.locator("td[data-col='done'] input[type=checkbox]").check();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     const gridPanel = page.getByTestId("yjs-table-create-panel").last();
     await gridPanel.getByRole("button", { name: "New Grid over Existing Table" }).click();
     await gridPanel.getByTestId("yjs-table-select-existing").click();

@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature GRD-5c1d8e2a */
 import type { Page } from "@playwright/test";
 import "../utils/registerAfterEachSnapshot";
@@ -55,8 +54,7 @@ test.describe("Grid fixed widths hold inside a partial-span Layout", () => {
         const gridCell = page.getByTestId("layout-cell").nth(0);
         await expect(gridCell).toBeVisible({ timeout: 15000 });
         await gridCell.locator(".component-wrapper").click();
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const panel = page.getByTestId("yjs-table-create-panel").first();
         await expect(panel).toBeVisible({ timeout: 10000 });
         await panel.getByTestId("yjs-table-name-input").fill("Widths");

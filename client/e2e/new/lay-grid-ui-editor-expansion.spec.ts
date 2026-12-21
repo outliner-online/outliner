@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature FTR-GRID-UI-EXPANSION
  *  Title   : Temporarily expand Layout Grid to full width while editing its UI definition
  */
@@ -60,8 +59,7 @@ test.describe("FTR-GRID-UI-EXPANSION: Temporarily expand Layout Grid to full wid
         await gridCell.locator(".component-wrapper").click();
         await page.waitForTimeout(300);
 
-        await openInsert(page);
-        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 

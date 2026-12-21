@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { createProject, login, stackFor } from "./helpers";
 import type { OnPremProductionStack } from "./onpremProductionStack";
@@ -20,8 +19,7 @@ test.describe("production on-premises Table and Grid rooms", () => {
         await page.getByLabel("New page name").fill("Data");
         await page.getByRole("button", { name: "Create new page" }).click();
         await expect(page).toHaveURL(new RegExp(`/${encodeURIComponent(title)}/Data$`));
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const panel = page.getByTestId("yjs-table-create-panel").first();
         await panel.getByTestId("yjs-table-name-input").fill("Tasks");
         await panel.getByTestId("yjs-table-preset-select").selectOption("blank");
@@ -36,8 +34,7 @@ test.describe("production on-premises Table and Grid rooms", () => {
 
         // Create a distinct Grid over the existing Table. This must retain a
         // source reference rather than copying the current rows into the block.
-        await openInsert(page);
-        await page.getByRole("button", { name: "Add Database", exact: true }).click();
+        await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
         const gridPanel = page.getByTestId("yjs-table-create-panel").last();
         await gridPanel.getByRole("button", { name: "New Grid over Existing Table" }).click();
         await expect(gridPanel.getByTestId("yjs-table-existing-select")).toHaveValue(/.+/);

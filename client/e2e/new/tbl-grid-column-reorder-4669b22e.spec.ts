@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { dragColumnHeader } from "../utils/tableColumnDragHelpers";
 import { TestHelpers } from "../utils/testHelpers";
@@ -11,8 +10,7 @@ test("Grid column reorder via handle", async ({ page }, testInfo) => {
     const item = page.locator(`.outliner-item[data-item-id="${itemId}"]`);
     await item.click();
     await page.waitForTimeout(300);
-    await openInsert(page);
-    const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
     await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
     await addDatabaseBtn.click();
     await page.getByTestId("yjs-table-preset-select").first().selectOption("tasks");

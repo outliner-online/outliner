@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature TBL-53f59906 */
 import { type Locator, type Page } from "@playwright/test";
 import { expect, test } from "../fixtures/grid-render-trace";
@@ -10,8 +9,7 @@ async function createTasksGrid(page: Page, testInfo: Parameters<typeof TestHelpe
     await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Grid host"]);
     const hostId = await TestHelpers.getItemIdByIndex(page, 1);
     await page.locator(`.outliner-item[data-item-id="${hostId}"]`).click();
-    await openInsert(page);
-    await page.getByRole("button", { name: "Add Database", exact: true }).click();
+    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
     await page.getByTestId("yjs-table-preset-select").first().selectOption("tasks");
     await page.getByTestId("yjs-table-create").click();
     await expect(page.getByTestId("yjs-table-view")).toBeVisible({ timeout: 30000 });

@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 /** @feature CLP-4584c0de */
 import { expect, readClipboardAndRecord, recordGridClipboardDiagnostic, test } from "../fixtures/grid-render-trace";
 import { createBlockFromItem } from "../utils/nodeKindHelpers";
@@ -42,8 +41,7 @@ test.describe("component block clipboard", () => {
         const host = page.locator(".outliner-item").nth(1);
         await expect(host).toBeVisible();
         await host.click();
-        await openInsert(page);
-        const addDatabase = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabase = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await addDatabase.click();
         await page.getByTestId("yjs-table-preset-select").first().selectOption("tasks");
         await page.getByTestId("yjs-table-create").first().click();

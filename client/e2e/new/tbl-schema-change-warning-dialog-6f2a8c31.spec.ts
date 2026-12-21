@@ -1,4 +1,3 @@
-import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -21,8 +20,7 @@ test.describe("FTR-53f59906: schema-change destructive warning dialog", () => {
         await page.locator(".outliner-item").first().click();
         await page.waitForTimeout(300);
 
-        await openInsert(page);
-        const addDatabaseBtn = page.getByRole("button", { name: "Add Database", exact: true });
+        const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
         await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
         await addDatabaseBtn.click();
 
