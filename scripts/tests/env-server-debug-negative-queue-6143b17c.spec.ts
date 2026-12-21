@@ -19,6 +19,8 @@ const terminalAt = queueMilliseconds + 20_000;
 const scenarios = ["build-failure", "native-smoke-failure", "offline-smoke-failure"];
 type Mode =
     | "valid"
+    | "slow-discovery"
+    | "missing-dispatch"
     | "queued"
     | "started"
     | "unavailable"
@@ -96,7 +98,8 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
         }
         const { run, job } = nativeEvidence(scenarios[selected], selected);
         const terminal = selected > 0
-            || (["valid", "wrong-attempt", "unexpected-success", "late-response"].includes(mode)
+            || (["valid", "slow-discovery", "missing-dispatch", "wrong-attempt", "unexpected-success", "late-response"]
+                .includes(mode)
                 && clock >= terminalAt);
         const pendingRun = {
             ...run,
@@ -107,6 +110,12 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
             run_started_at: new Date(createdAt).toISOString(),
         };
         if (path.includes("/runs?")) {
+            if (
+                selected === 1
+                && (mode === "missing-dispatch" || (mode === "slow-discovery" && clock - createdAt < 40_000))
+            ) {
+                return { workflow_runs: [] };
+            }
             return {
                 workflow_runs: [{
                     ...pendingRun,
@@ -195,6 +204,34 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
         cleanup: () => rmSync(directory, { recursive: true, force: true }),
     };
 }
+
+test("discovers the native smoke run after 40 seconds without redispatch", async () => {
+    const fixture = parentFixture("slow-discovery");
+    try {
+        await fixture.run();
+        expect(fixture.clock()).toBe(terminalAt + 40_000);
+        expect(fixture.dispatches).toEqual(scenarios);
+        expect(fixture.records.map(record => record.scenario)).toEqual(scenarios);
+        expect(fixture.deletes).toEqual([700, 701, 702]);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("missing native smoke dispatch consumes only the remaining shared budget", async () => {
+    const fixture = parentFixture("missing-dispatch");
+    try {
+        await expect(fixture.run()).rejects.toThrow(
+            /native-smoke-failure: observation deadline exhausted: .*was not discovered/,
+        );
+        expect(fixture.clock()).toBe(deadlineAt);
+        expect(fixture.dispatches).toEqual(scenarios.slice(0, 2));
+        expect(fixture.records.map(record => record.runId)).toEqual([700]);
+        expect(fixture.deletes).toEqual([700]);
+    } finally {
+        fixture.cleanup();
+    }
+});
 
 test("the real parent accepts one child after four queued minutes and records before deleting", async () => {
     const fixture = parentFixture("valid");
