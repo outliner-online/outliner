@@ -4,11 +4,11 @@ registerCoverageHooks();
 /** @feature SRE-002
  *  Title   : Demo Reset Read-Only Feedback
  */
-import { expect, test } from "@playwright/test";
-import { TestHelpers } from "../utils/testHelpers";
+import { expect } from "@playwright/test";
+import { openReset, regularProject, test } from "../utils/projectListFixture";
 
-test("demo reset read-only feedback", async ({ page }, testInfo) => {
-    await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Line 1"]);
+test("demo reset read-only feedback", async ({ page, isolated }) => {
+    await regularProject(page, isolated);
 
     // Set metadata.isResetting via Y.Doc directly to trigger read-only state
     await page.evaluate(() => {
@@ -38,4 +38,89 @@ test("demo reset read-only feedback", async ({ page }, testInfo) => {
 
     // Verify banner is hidden
     await expect(banner).toBeHidden({ timeout: 5000 });
+});
+
+test("Japanese demo cancellation, pending lock, success and rate limit use only the selected room", async ({ page, isolated }) => {
+    expect(isolated.port).toBeGreaterThan(0);
+    const manual: unknown[] = [];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => release = resolve);
+    await page.route("**/api/seed-demo*", async route => {
+        const body = route.request().postDataJSON();
+        if (body.force) {
+            manual.push(body);
+            await held;
+        }
+        await route.fallback();
+    });
+    await page.goto("/demo-ja");
+    const links = page.getByTestId("demo-page-list").getByRole("link");
+    await expect(links.first()).toBeVisible();
+    const before = await links.allTextContents();
+    await expect(page.getByText(/resets every 24 hours/)).toBeVisible();
+    await expect(page.getByTestId("demo-reset-button")).toBeHidden();
+    const dialog = await openReset(page);
+    await expect(dialog).toContainText("“demo-ja”");
+    await expect(dialog).toContainText("erase all current edits for everyone sharing this demo");
+    expect(manual).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(links).toHaveText(before);
+    await openReset(page);
+    expect(manual).toEqual([]);
+    const confirm = dialog.getByRole("button", { name: "Reset", exact: true });
+    await confirm.click();
+    const request = { project: "demo-ja", force: true };
+    try {
+        await expect.poll(() => manual).toEqual([request]);
+        await expect(page.getByText("Resetting...", { exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "+ New page" })).toHaveCount(0);
+        await page.getByText("Demo management", { exact: true }).click();
+        await expect(page.getByTestId("demo-reset-button")).toBeDisabled();
+        await page.getByText("Demo management", { exact: true }).click();
+    } finally {
+        release();
+    }
+    await expect(page.getByTestId("demo-reset-done")).toBeVisible();
+    await expect(links.first()).toBeVisible();
+    expect(manual).toEqual([request]);
+    await openReset(page);
+    await confirm.click();
+    await expect(page.getByTestId("demo-reset-error")).toContainText("once every 5 minutes");
+    expect(manual).toEqual([request, request]);
+});
+
+test("failed manual reset leaves visible feedback and allows another attempt", async ({ page, isolated }) => {
+    expect(isolated.port).toBeGreaterThan(0);
+    await page.goto("/demo");
+    await expect(page.getByTestId("demo-page-list")).toBeVisible();
+    await page.route("**/api/seed-demo*",
+        route => route.request().postDataJSON().force ? route.abort("failed") : route.fallback());
+    const dialog = await openReset(page);
+    await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(page.getByTestId("demo-reset-error")).toContainText("Failed to connect");
+    await openReset(page);
+});
+
+test("a confirmed server reset pauses a second visitor's editor and restores the template", async ({ page, isolated }) => {
+    expect(isolated.port).toBeGreaterThan(0);
+    await page.goto("/demo");
+    await expect(page.getByTestId("demo-page-list")).toBeVisible();
+    const editor = await page.context().newPage();
+    await editor.goto("/demo/Welcome");
+    await expect(editor.getByTestId("outliner-base")).toBeVisible();
+    await isolated.request("holdDemoTables", {});
+    try {
+        const dialog = await openReset(page);
+        await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+        const alert = editor.getByRole("alert").filter({ hasText: "Editing is temporarily paused." });
+        await expect(alert).toBeVisible({ timeout: 15000 });
+        await expect(editor.getByTestId("outliner-base")).toBeHidden();
+    } finally {
+        await isolated.request("releaseDemoTables", {});
+    }
+    await expect(page.getByTestId("demo-reset-done")).toBeVisible();
+    await expect(editor.getByTestId("outliner-base")).toBeVisible();
+    await expect(editor.getByText("Demo content is being reset", { exact: true })).toBeHidden();
+    await editor.close();
 });

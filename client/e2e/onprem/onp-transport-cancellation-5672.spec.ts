@@ -25,6 +25,7 @@ test.describe("production on-premises transport cancellation", () => {
         const title = `Independent-${Date.now()}`;
         const beforeTunnel = stack.transportSnapshot().length;
         await createProject(unrelated, title);
+        await unrelated.getByRole("button", { name: "+ New page", exact: true }).click();
         await unrelated.getByLabel("New page name").fill("Live peer");
         await unrelated.getByRole("button", { name: "Create new page" }).click();
         await expect(unrelated).toHaveURL(/\/Live%20peer$/);

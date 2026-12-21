@@ -11,6 +11,7 @@ test("a held real socket callback cannot act on a replacement stack", async ({ b
     try {
         await login(target, stack);
         await createProject(target, `Held-before-stop-${Date.now()}`);
+        await target.getByRole("button", { name: "+ New page", exact: true }).click();
         await target.getByLabel("New page name").fill("Live target");
         await target.getByRole("button", { name: "Create new page" }).click();
         await expect(target).toHaveURL(/\/Live%20target$/);
@@ -41,6 +42,7 @@ test("a held real socket callback cannot act on a replacement stack", async ({ b
             await createProject(page, `Replacement-${Date.now()}`);
             expect(() => held.release()).toThrow(`Tunnel ${tunnel.id} ended before its terminal callback was released`);
             expect(stack.transportSnapshot()).toEqual(stoppedEvents);
+            await page.getByRole("button", { name: "+ New page", exact: true }).click();
             await expect(page.getByLabel("New page name")).toBeVisible();
         } finally {
             await replacementContext.close();

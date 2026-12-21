@@ -1,12 +1,14 @@
 import "../utils/registerAfterEachSnapshot";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { openReset, test } from "../utils/projectListFixture";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
 
 // FTR-784f295f: the /demo route has a button that manually triggers the
 // 24h demo content reset.
 test.describe("Demo manual reset button", () => {
-    test("clicking the reset button shows confirmation, and confirming forces a reseed", async ({ page }) => {
+    test("clicking the reset button shows confirmation, and confirming forces a reseed", async ({ page, isolated }) => {
+        expect(isolated.port).toBeGreaterThan(0);
         // Collect console warnings during the test
         const warnings: string[] = [];
         page.on("console", (msg) => {
@@ -20,15 +22,8 @@ test.describe("Demo manual reset button", () => {
         const pageList = page.getByTestId("demo-page-list");
         await expect(pageList).toBeVisible({ timeout: 30000 });
 
-        const resetButton = page.getByTestId("demo-reset-button");
-        await expect(resetButton).toBeVisible();
-        await expect(resetButton).toBeEnabled();
-
-        // 1. Click reset button, should open dialog
-        await resetButton.click();
-        const dialog = page.getByRole("alertdialog");
-        await expect(dialog).toBeVisible();
-        await expect(page.getByText("This action will erase all current edits")).toBeVisible();
+        const dialog = await openReset(page);
+        await expect(dialog).toContainText("erase all current edits for everyone sharing this demo");
 
         // 2. Click Cancel, should close dialog and NOT send request
         const cancelButton = page.getByRole("button", { name: "Cancel" });
@@ -36,32 +31,27 @@ test.describe("Demo manual reset button", () => {
         await expect(dialog).toBeHidden();
 
         // 3. Click reset again, and this time confirm
-        await resetButton.click();
+        await openReset(page);
         await expect(dialog).toBeVisible();
 
         const confirmButton = page.getByRole("button", { name: "Reset", exact: true });
         const [response] = await Promise.all([
-            page.waitForResponse(resp => resp.url().includes("/api/seed-demo") && resp.request().method() === "POST", {
-                timeout: 30000,
-            }),
+            page.waitForResponse(
+                resp =>
+                    resp.url().includes("/api/seed-demo") && resp.request().method() === "POST"
+                    && resp.request().postDataJSON().force === true,
+                {
+                    timeout: 30000,
+                },
+            ),
             confirmButton.click(),
         ]);
 
-        if (response.status() === 429 || response.status() === 500) {
-            // Concurrent E2E tests can sometimes hit rate limits. If so, just gracefully finish the test.
-            return;
-        }
-
-        // Ensure the response was OK before checking json
         expect(response.ok()).toBe(true);
 
         const body = await response.json();
         expect(body.success).toBe(true);
-        // During concurrent E2E tests, the reset request might coalesce with another test's request.
-        // If it coalesced with a non-resetting verification request, body.reset could be false,
-        // but in an isolated context it should be true. The crucial part is that the reset UI flows
-        // succeed and we don't throw an error. We check for success:
-        expect(body.reset !== undefined).toBe(true); // it should return a boolean
+        expect(body.reset).toBe(true);
 
         await expect(dialog).toBeHidden();
         await expect(page.getByTestId("demo-reset-done")).toBeVisible({ timeout: 15000 });
@@ -82,81 +72,59 @@ test.describe("Demo manual reset button", () => {
         ).toBe(0);
     });
 
-    test("clicking reset clears visitor-created grids and restores template grids", async ({ page }) => {
+    test("clicking reset clears visitor-created grids and restores template grids", async ({ page, isolated }) => {
+        expect(isolated.port).toBeGreaterThan(0);
         await page.goto("/demo");
 
         const pageList = page.getByTestId("demo-page-list");
         await expect(pageList).toBeVisible({ timeout: 30000 });
 
-        const demoGridId = "demo--grid--table--demo-table-books";
+        const demoGridId = "demo-table-sales-grid";
 
-        // Mutate yjsGrids directly via page.evaluate
-        await page.evaluate(({ demoGridId }) => {
-            const store = (globalThis as any).generalStore;
-            const project = store?.project;
-            if (project && project.ydoc) {
-                const grids = project.ydoc.getMap("yjsGrids");
-
-                // Add visitor created grid
-                const YMap = grids.constructor as new() => any;
-                const visitorGrid = new YMap();
-                visitorGrid.set("queryText", "SELECT * FROM visitor");
-                grids.set("visitor-grid-1", visitorGrid);
-
-                // Modify existing template grid
-                const templateGrid = grids.get(demoGridId);
-                if (templateGrid) {
-                    templateGrid.set("queryText", "SELECT * FROM mutated");
-                }
-            }
-        }, { demoGridId });
+        const templateQuery = "SELECT id, month, revenue FROM sales ORDER BY id";
+        const gridState = () =>
+            page.evaluate(id => {
+                const grids = (globalThis as any).generalStore.project.ydoc.getMap("yjsGrids");
+                return { visitor: grids.has("visitor-grid-1"), query: grids.get(id)?.get("query") };
+            }, demoGridId);
+        const original = { visitor: false, query: templateQuery };
+        await expect.poll(gridState).toEqual(original);
+        await page.evaluate(id => {
+            const grids = (globalThis as any).generalStore.project.ydoc.getMap("yjsGrids");
+            const visitorGrid = new grids.constructor();
+            grids.set("visitor-grid-1", visitorGrid);
+            visitorGrid.set("query", "SELECT * FROM sales");
+            grids.get(id).set("query", "SELECT month FROM sales");
+        }, demoGridId);
+        await expect.poll(gridState).toEqual({ visitor: true, query: "SELECT month FROM sales" });
 
         // Trigger manual reset
-        const resetButton = page.getByTestId("demo-reset-button");
-        await expect(resetButton).toBeVisible();
-        await expect(resetButton).toBeEnabled();
-        await resetButton.click();
+        await openReset(page);
 
         const confirmButton = page.getByRole("button", { name: "Reset", exact: true });
         const [response] = await Promise.all([
-            page.waitForResponse(resp => resp.url().includes("/api/seed-demo") && resp.request().method() === "POST", {
-                timeout: 30000,
-            }),
+            page.waitForResponse(
+                resp =>
+                    resp.url().includes("/api/seed-demo") && resp.request().method() === "POST"
+                    && resp.request().postDataJSON().force === true,
+                {
+                    timeout: 30000,
+                },
+            ),
             confirmButton.click(),
         ]);
 
-        if (response.status() === 429 || response.status() === 500) {
-            // Concurrent E2E tests can sometimes hit rate limits. If so, just gracefully finish the test.
-            return;
-        }
-
-        // Ensure the response was OK before checking json
         expect(response.ok()).toBe(true);
 
         const body = await response.json();
         expect(body.success).toBe(true);
-        expect(body.reset !== undefined).toBe(true);
+        expect(body.reset).toBe(true);
 
         const dialog = page.getByRole("alertdialog");
         await expect(dialog).toBeHidden();
         await expect(page.getByTestId("demo-reset-done")).toBeVisible({ timeout: 15000 });
 
-        // Verify state is restored and visitor grid is removed via page.evaluate
-        const gridState = await page.evaluate(({ demoGridId }) => {
-            const store = (globalThis as any).generalStore;
-            const project = store?.project;
-            if (project && project.ydoc) {
-                const grids = project.ydoc.getMap("yjsGrids");
-                const hasVisitorGrid = grids.has("visitor-grid-1");
-                const templateGrid = grids.get(demoGridId);
-                const templateQueryText = templateGrid ? templateGrid.get("queryText") : null;
-                return { hasVisitorGrid, templateQueryText };
-            }
-            return null;
-        }, { demoGridId });
-
-        expect(gridState).not.toBeNull();
-        expect(gridState!.hasVisitorGrid).toBe(false);
-        expect(gridState!.templateQueryText).toBe('SELECT * FROM "books"');
+        await expect(pageList).toBeVisible();
+        await expect.poll(gridState).toEqual(original);
     });
 });

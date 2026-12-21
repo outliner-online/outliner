@@ -4,8 +4,12 @@ description: When a user creates a new page, they should be automatically naviga
 category: navigation
 status: implemented
 acceptance:
+- On writable project and demo lists, + New page beside Pages reveals and focuses the name field. Escape cancels and restores focus.
+- Enter outside IME composition opens the new page once. An existing name opens that page without duplicating it.
 - After clicking the create button, the URL should change to the new page's URL.
 - The page content (Outliner) should be visible.
 tests:
+- client/e2e/basic/new-page-enter.spec.ts
+- client/e2e/new/nav-project-page-list-6234a21c.spec.ts
 - client/e2e/basic/new-page-navigation.spec.ts
 title-ja: 新規ページ作成後に遷移
