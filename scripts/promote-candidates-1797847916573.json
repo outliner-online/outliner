@@ -1,0 +1,101 @@
+{
+    "timestamp": "2026-12-21T10:11:56.573Z",
+    "rules": [
+        "no-console",
+        "no-unused-vars"
+    ],
+    "candidates": [
+        {
+            "file": "client/src/lib/yjsService.svelte.ts",
+            "rule": "no-console",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.840Z",
+            "score": 35
+        },
+        {
+            "file": "client/src/lib/yjsService.svelte.ts",
+            "rule": "no-unused-vars",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.840Z",
+            "score": 35
+        },
+        {
+            "file": "client/src/lib/backlinkCollector.ts",
+            "rule": "no-console",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.836Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/backlinkCollector.ts",
+            "rule": "no-unused-vars",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.836Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/debug.ts",
+            "rule": "no-console",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.836Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/debug.ts",
+            "rule": "no-unused-vars",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.836Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/deployment.ts",
+            "rule": "no-console",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.837Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/deployment.ts",
+            "rule": "no-unused-vars",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.837Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/firebaseFunctionsUrl.ts",
+            "rule": "no-console",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.837Z",
+            "score": 33
+        },
+        {
+            "file": "client/src/lib/firebaseFunctionsUrl.ts",
+            "rule": "no-unused-vars",
+            "currentStatus": "clean",
+            "lastModified": "2026-12-21T10:09:44.837Z",
+            "score": 33
+        }
+    ],
+    "proposedChanges": {
+        "no-console": {
+            "files": [
+                "client/src/lib/yjsService.svelte.ts",
+                "client/src/lib/backlinkCollector.ts",
+                "client/src/lib/debug.ts",
+                "client/src/lib/deployment.ts",
+                "client/src/lib/firebaseFunctionsUrl.ts"
+            ],
+            "severity": "error"
+        },
+        "no-unused-vars": {
+            "files": [
+                "client/src/lib/yjsService.svelte.ts",
+                "client/src/lib/backlinkCollector.ts",
+                "client/src/lib/debug.ts",
+                "client/src/lib/deployment.ts",
+                "client/src/lib/firebaseFunctionsUrl.ts"
+            ],
+            "severity": "error"
+        }
+    }
+}
