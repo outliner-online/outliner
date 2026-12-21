@@ -57,6 +57,7 @@ test("MOB-0003 page sheet opens shortcuts, inserts items and images, searches an
         await sheet.getByTitle("Add Image").tap();
         expect((await chooser).isMultiple()).toBe(true);
         await trigger.tap();
+        await expect(page.getByTestId("search-toggle-button")).toHaveCount(1);
         await sheet.getByText("Find and Replace").tap();
         await expect(page.getByTestId("replace-input")).toBeVisible();
         await page.getByLabel("Close Search Panel").tap();
@@ -77,7 +78,8 @@ test("MOB-0003 Tasks and Habits shows notice and first line above fold and expos
     await page.getByTestId("mobile-action-toolbar").getByTitle("Add", { exact: true }).tap();
     await page.getByText("Cancel", { exact: true }).tap();
     await page.getByLabel("Page actions", { exact: true }).tap();
-    await page.locator(".actions:popover-open").getByTestId("graph-view-button").tap();
+    await expect(page.getByTestId("search-toggle-button")).toHaveCount(1);
+    await page.getByTestId("graph-view-button").tap();
     await expect(page).toHaveURL(/graph/);
 });
 

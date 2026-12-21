@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { commitWidthsProduction, singleGridId } from "./gridWidthHelpers";
+import { openMobileDatabasePanel } from "./mobileDatabase";
 import { TouchGestures } from "./touchGestures";
 
 /** The owning scroll client's viewport, excluding overflowing layout width. */
@@ -14,12 +15,7 @@ export async function createOverflowingTouchGrid(
     page: Page,
     overflowSide: "before" | "after" = "after",
 ): Promise<Locator> {
-    await page.locator(".outliner-item").first().click();
-    const addDatabase = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
-    await expect(addDatabase).toBeVisible({ timeout: 10_000 });
-    await addDatabase.click();
-    const panel = page.getByTestId("yjs-table-create-panel").first();
-    await expect(panel).toBeVisible({ timeout: 10_000 });
+    const panel = await openMobileDatabasePanel(page);
     await panel.getByTestId("yjs-table-name-input").fill("TouchEdgeScroll");
     await panel.getByTestId("yjs-table-preset-select").selectOption("blank");
     await panel.getByTestId("yjs-table-create").click();
@@ -48,8 +44,7 @@ export async function createOverflowingTouchGrid(
 export async function placeSameGridAgain(page: Page): Promise<Locator> {
     const gridId = await singleGridId(page);
     await page.locator(".outliner-item[data-item-id]").last().click();
-    await page.getByTestId("main-toolbar").locator(".add-database-btn").last().click();
-    const panel = page.getByTestId("yjs-table-create-panel").last();
+    const panel = await openMobileDatabasePanel(page);
     await panel.getByRole("button", { name: "Existing Grid" }).click();
     await panel.getByTestId("yjs-grid-existing-select").selectOption(gridId);
     await panel.getByTestId("yjs-grid-select-existing").click();

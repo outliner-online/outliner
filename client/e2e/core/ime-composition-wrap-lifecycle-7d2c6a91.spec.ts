@@ -9,7 +9,7 @@ import { activateItemByText, itemText, nativeIme, readProxyLayout } from "../uti
 import { expectWrappedComposition, readWrappedComposition } from "../utils/imeWrapHelpers";
 import { TestHelpers } from "../utils/testHelpers";
 
-test.use({ viewport: { width: 420, height: 900 } });
+test.use({ hasTouch: true, viewport: { width: 420, height: 900 } });
 
 test("one persistent input returns to idle after confirm/cancel and captures each new item",
     async ({ page }, testInfo) => {
@@ -70,7 +70,8 @@ test("blur retires the presentation and a later composition uses current geometr
     const session = await nativeIme(page);
     await session.compose("にほん");
     expectWrappedComposition(await readWrappedComposition(page, firstId));
-    await page.getByTestId("search-toggle-button").click();
+    await page.getByRole("button", { name: "Page actions" }).tap();
+    await page.getByTestId("search-toggle-button").tap();
     await page.getByTestId("search-input").focus();
     await expect.poll(() => page.evaluate(() => (globalThis as any).editorOverlayStore.compositionOwner ?? null))
         .toBeNull();
