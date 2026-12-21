@@ -65,7 +65,7 @@
         "jsonwebtoken": "^9.0.2",
         "lib0": "^0.2.121",
         "libpg-query": "18.3.0",
-        "mermaid": "^12.4.1",
+        "mermaid": "^13.0.0",
         "monaco-editor": "^0.58.0",
         "pino": "^10.4.0",
         "rrule": "^2.8.1",
