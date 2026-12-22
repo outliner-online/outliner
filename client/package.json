@@ -116,7 +116,7 @@
         "@vitest/ui": "5.1.2",
         "chokidar-cli": "^3.0.0",
         "concurrently": "^10.1.0",
-        "dotenv": "17.4.2",
+        "dotenv": "18.0.10",
         "dprint": "^0.67.1",
         "eslint": "^10.17.0",
         "eslint-formatter-unix": "^9.0.1",
