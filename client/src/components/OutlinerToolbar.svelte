@@ -82,23 +82,32 @@
     }
 
     let menu = $state<"insert" | "tools">();
-    let launcher: HTMLButtonElement;
+    let insertButton = $state<HTMLButtonElement>();
+    let toolsButton = $state<HTMLButtonElement>();
+    const launcher = $derived(menu === "insert" ? insertButton : toolsButton);
 
-    function toggleMenu(name: "insert" | "tools", button: HTMLButtonElement) {
-        launcher = button;
+    function toggleMenu(name: "insert" | "tools") {
         menu = menu === name ? undefined : name;
     }
 
     function dismissOutside(event: Event) {
-        if (menu && event.target instanceof Node && !launcher.closest(".disclosure")?.contains(event.target)) menu = undefined;
+        const target = event.target;
+        if (!menu || !(target instanceof Element) || launcher?.closest(".disclosure")?.contains(target)) return;
+        // Suppress the follow-up mousedown that would clear the saved range on blank tree space.
+        if (event instanceof PointerEvent && event.button === 0 && target.closest(".outliner")
+            && !target.closest(".outliner-item, .outliner-toolbar")) {
+            event.preventDefault();
+        }
+        menu = undefined;
     }
 
     function handleKeys(event: KeyboardEvent) {
         if (!menu || event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
+        const button = launcher;
         menu = undefined;
-        launcher.focus();
+        button?.focus();
     }
 
     let mobileActiveIndex = $state(0);
@@ -168,7 +177,7 @@
         {/if}
         {#if pageActions}
             <div class="disclosure">
-                <button type="button" aria-expanded={menu === "insert"} onclick={e => toggleMenu("insert", e.currentTarget)}>+ Insert</button>
+                <button type="button" aria-expanded={menu === "insert"} bind:this={insertButton} onclick={() => toggleMenu("insert")}>+ Insert</button>
                 {#if menu === "insert"}
                     <div class="choices">
                         <button type="button" data-testid="add-item-button" onclick={() => { menu = undefined; onAddItem?.(); restoreEditorFocus(); }}>Add Item</button>
@@ -182,7 +191,7 @@
             <button type="button" class="search-btn" data-testid="search-toggle-button" aria-expanded={pageActions.searching}
                 onclick={pageActions.toggleSearch}>Find and Replace</button>
             <div class="disclosure">
-                <button type="button" aria-expanded={menu === "tools"} onclick={e => toggleMenu("tools", e.currentTarget)}>Page actions</button>
+                <button type="button" aria-expanded={menu === "tools"} bind:this={toolsButton} onclick={() => toggleMenu("tools")}>Page actions</button>
                 {#if menu === "tools"}
                     <div class="choices">
                         <a href={projectGraphRoute(projectName)} data-testid="graph-view-button">Graph View</a>

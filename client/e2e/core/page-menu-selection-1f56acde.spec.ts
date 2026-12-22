@@ -27,6 +27,11 @@ for (const selection of [false, true]) {
                 await expect(button).toHaveAttribute("aria-expanded", "false");
                 await button.press("Enter");
                 await expect(button).toHaveAttribute("aria-expanded", "true");
+                await page.setViewportSize({ width: 720, height: 800 });
+                await expect(button).toHaveCount(0);
+                await page.setViewportSize({ width: 1280, height: 800 });
+                await expect(button).toHaveAttribute("aria-expanded", "true");
+                await button.focus();
                 await page.keyboard.press("Tab");
                 await expect(
                     name === "+ Insert" ? page.getByTestId("add-item-button") : page.getByTestId("graph-view-button"),
@@ -34,6 +39,9 @@ for (const selection of [false, true]) {
                 await page.keyboard.press("Escape");
                 await expect(button).toBeFocused();
                 await expect(button).toHaveCSS("outline-style", "solid");
+                await expect(button).toHaveAttribute("aria-expanded", "false");
+                await button.click();
+                await page.locator(".outliner").first().click({ position: { x: 25, y: 400 } });
                 await expect(button).toHaveAttribute("aria-expanded", "false");
                 const after = await CursorValidator.getCursorData(page);
                 expect(after.cursorInstances).toEqual(saved.cursorInstances);
@@ -45,5 +53,9 @@ for (const selection of [false, true]) {
             await expect(rows.first()).toHaveText(selection ? "AXpha" : "AXlpha");
             await page.keyboard.press("Enter");
             await expect(rows).toHaveText(["AX", selection ? "pha" : "lpha", "Beta"]);
+            await page.keyboard.press("Shift+ArrowRight");
+            expect((await CursorValidator.getCursorData(page)).selections).toHaveLength(1);
+            await page.locator(".outliner").first().click({ position: { x: 25, y: 400 } });
+            expect((await CursorValidator.getCursorData(page)).selections).toHaveLength(0);
         });
 }
