@@ -6,7 +6,7 @@ import {
 } from "../src/notifications/prepared-view-change.js";
 
 /** Narrow final-guard fixture only; the production observer success path has separate live-source coverage. */
-export function preparedFixture() {
+export function preparedFixture(uid = "owner") {
     let current = true;
     let status: "current" | "cancelled" | "deferred" = "current";
     const settled: ViewChangeAttemptOutcome[] = [];
@@ -17,7 +17,7 @@ export function preparedFixture() {
         rows: [[{ value }]],
     });
     const prepared: PreparedViewChange = {
-        uid: "owner",
+        uid,
         eventId: "exact-A-to-B",
         ruleId: "rule",
         channel: "mcp",

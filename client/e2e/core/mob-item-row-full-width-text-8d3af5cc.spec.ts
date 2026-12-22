@@ -12,6 +12,7 @@ const LONG_TEXT =
     "Items can carry comment threads and votes without the sentence collapsing into single characters per line.";
 
 test.describe("MOB-8d3af5cc: Mobile item row full-width text", () => {
+    test.use({ hasTouch: true });
     test.beforeEach(async ({ page }, testInfo) => {
         await page.setViewportSize({ width: 375, height: 700 });
         await TestHelpers.seedProjectAndNavigate(page, testInfo, [LONG_TEXT]);
@@ -75,22 +76,17 @@ test.describe("MOB-8d3af5cc: Mobile item row full-width text", () => {
     test("mobile toolbar Vote and Delete buttons act on the active item", async ({ page }) => {
         const toolbar = page.locator("[data-testid='mobile-action-toolbar']");
         const contentItem = page.locator(".outliner-item").nth(1);
-        const itemId = await contentItem.getAttribute("data-item-id");
-
-        await page.evaluate((id) => {
-            const store = (globalThis as any).editorOverlayStore;
-            if (store && id) store.setActiveItem(id);
-        }, itemId);
-        await page.waitForTimeout(300);
-
-        await toolbar.locator("button[title='Vote']").click();
+        await contentItem.locator(".item-text").first().tap();
+        await toolbar.getByTitle("Add", { exact: true }).tap();
+        await toolbar.locator("button[title='Vote']").tap();
         await page.waitForTimeout(300);
         // Since the accessible name is also rendered as inner text in the DOM via .sr-only,
         // we assert specifically on the visible span.
         await expect(contentItem.locator(".vote-count span[aria-hidden='true']")).toHaveText("1");
 
         const countBefore = await page.locator(".outliner-item").count();
-        await toolbar.locator("button[title='Delete']").click();
+        await toolbar.getByTitle("Add", { exact: true }).tap();
+        await toolbar.locator("button[title='Delete']").tap();
         await page.getByRole("alertdialog").locator("button:has-text('Delete')").click();
         await expect(page.locator(".outliner-item")).toHaveCount(countBefore - 1);
     });

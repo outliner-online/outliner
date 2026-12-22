@@ -4,7 +4,7 @@ import { getLogger } from "../lib/logger";
 const logger = getLogger("Toolbar");
 import type { Project } from "../schema/app-schema";
 import { MediaQuery } from "svelte/reactivity";
-import { desktopPageQuery } from "./pageActions";
+import { phonePageQuery } from "./pageActions";
 import SearchBox from "./SearchBox.svelte";
 import { isProvisionalProject, store } from "../stores/store.svelte";
 import { page as pageState } from "$app/state";
@@ -22,8 +22,8 @@ interface Props {
 }
 
 let { project = null, isDatabaseSidebarOpen, onToggleDatabaseSidebar }: Props = $props();
-const desktop = new MediaQuery(desktopPageQuery);
-let desktopPage = $derived(desktop.current && (pageState.route?.id === "/[project]/[page]"
+const phone = new MediaQuery(phonePageQuery);
+let desktopPage = $derived(!phone.current && (pageState.route?.id === "/[project]/[page]"
     || pageState.route?.id === "/[demoProject=demoProject]/[page]"));
 let toolbarEl: HTMLElement | null = null;
 
@@ -211,6 +211,7 @@ function handleRedo() {
                     aria-label={`Project: ${projectTitle}`}
                 >{projectTitle}</a>
             {/if}
+            {#if !phone.current}
             {#if desktopPage}
                 {@render databases()}
             {/if}
@@ -269,14 +270,17 @@ function handleRedo() {
                 </span>
                 <span class="btn-text">Redo</span>
             </button>
+            {/if}
             <div role="search">
                 <SearchBox project={effectiveProject ?? undefined} />
             </div>
         </div>
+        {#if !phone.current}
         <div class="toolbar-right">
             {#if !desktopPage}{@render databases()}{/if}
             <LoginStatusIndicator />
         </div>
+        {/if}
     </div>
 </header>
 
@@ -452,49 +456,16 @@ function handleRedo() {
     justify-content: flex-end;
 }
 
-@media (max-width: 640px) {
-    .main-toolbar-content {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .toolbar-left {
-        flex-wrap: wrap;
-        row-gap: 0.5rem;
-    }
-
+@media (max-width: 768px) {
+    .main-toolbar { padding: 6px 8px 6px 60px; min-height: 56px; }
     .project-name {
-        max-width: calc(100% - 3.5rem);
+        display: block;
+        max-width: 42%;
+        margin: 0 8px 0 0;
+        line-height: 44px;
         font-size: 0.9375rem;
     }
-
-    .add-database-btn {
-        margin-left: 0;
-        margin-right: 0.5rem;
-        padding: 0.25rem 0.5rem;
-    }
-
-    .add-database-btn .btn-text {
-        display: none;
-    }
-
-    .history-btn {
-        margin-right: 0.5rem;
-        padding: 0.25rem 0.5rem;
-    }
-
-    .history-btn .btn-text {
-        display: none;
-    }
-
-    .toolbar-right {
-        justify-content: stretch;
-    }
-
-    .toolbar-right :global(.login-status-indicator) {
-        width: 100%;
-        justify-content: flex-start;
-    }
+    .toolbar-left > div { min-width: 0; flex: 1 0 0; }
+    .toolbar-left :global(input) { min-height: 44px; box-sizing: border-box; font-size: 16px; }
 }
-
 </style>

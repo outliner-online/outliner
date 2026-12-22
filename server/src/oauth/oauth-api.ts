@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import express, { type Request, type Response } from "express";
+import { getAuth } from "firebase-admin/auth";
 import { z } from "zod";
+import { agentId, lookupActiveAgent } from "../agent-accounts.js";
 import { logger } from "../logger.js";
 import { verifyIdTokenCached as defaultVerifyIdTokenCached } from "../websocket-auth.js";
 import { getAuthorizePageContentSecurityPolicy, renderAuthorizePage } from "./authorize-page.js";
@@ -22,6 +24,7 @@ import {
     type RefreshTokenStore,
 } from "./store.js";
 import { signAccessToken } from "./tokens.js";
+import type { AgentGrant, IssuedAuthorizationCode, OAuthGrant, RefreshTokenRecord } from "./types.js";
 
 export { verifyAccessToken } from "./tokens.js";
 export { clearOAuthInMemoryStoresForTests };
@@ -43,6 +46,7 @@ const AuthorizeQuerySchema = z.object({
 const CallbackBodySchema = z.object({
     requestId: z.string().min(1),
     idToken: z.string().min(1),
+    agentId: agentId.optional(),
 });
 
 const RegisterBodySchema = z.object({
@@ -69,7 +73,29 @@ const RevokeBodySchema = z.object({
     token: z.string().min(1),
 });
 
+const hasSelection = (params: object) => "agentId" in params || "agent_id" in params;
+
+const grantSchema = z.object({
+    agentId,
+    ownerUid: z.string().min(1).max(128),
+    grantId: z.uuid(),
+    approvedGeneration: z.number().int().nonnegative(),
+});
+
+// Only forward the original approved fields, never request parameters or storage metadata.
+function readGrant(record: OAuthGrant, allowAgents: boolean): OAuthGrant | undefined {
+    const { uid, clientId, scope } = record;
+    if ("agentGrant" in record) {
+        const grant = grantSchema.safeParse(record.agentGrant).data;
+        if (!allowAgents || !grant || grant.agentId !== uid) return;
+        return { uid, clientId, scope, agentGrant: grant };
+    }
+    if (typeof uid !== "string" || !uid || uid.length > 128 || "agentId" in record) return;
+    return { uid, clientId, scope };
+}
+
 export interface OAuthRouterOverrides {
+    isolatedAgentValidation?: boolean;
     verifyIdTokenCached?: typeof defaultVerifyIdTokenCached;
     clientStore?: ClientStore;
     refreshTokenStore?: RefreshTokenStore;
@@ -85,6 +111,8 @@ export interface OAuthRouterOverrides {
 export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
     warnIfOAuthMisconfiguredInProduction();
 
+    // No environment switch or request parameter can enable production issuance.
+    const allowAgents = overrides.isolatedAgentValidation === true && process.env.NODE_ENV === "test";
     const verifyIdTokenCached = overrides.verifyIdTokenCached || defaultVerifyIdTokenCached;
     const clientStore = overrides.clientStore || createFirestoreClientStore();
     const refreshTokenStore = overrides.refreshTokenStore || createFirestoreRefreshTokenStore();
@@ -134,7 +162,7 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
 
     router.get("/oauth/authorize", async (req: Request, res: Response) => {
         const parsed = AuthorizeQuerySchema.safeParse(req.query);
-        if (!parsed.success) {
+        if (!parsed.success || hasSelection(req.query)) {
             res.status(400).json({
                 error: "invalid_request",
                 error_description: "Missing or invalid authorization parameters (PKCE with S256 is required)",
@@ -194,7 +222,10 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
     // identity that was not authenticated via the Google provider.
     router.post("/oauth/authorize/callback", async (req: Request, res: Response) => {
         const parsed = CallbackBodySchema.safeParse(req.body);
-        if (!parsed.success) {
+        if (
+            !parsed.success || hasSelection(req.query) || "agent_id" in req.body
+            || (!allowAgents && hasSelection(req.body))
+        ) {
             res.status(400).json({ error: "invalid_request" });
             return;
         }
@@ -210,7 +241,9 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
 
         let decoded;
         try {
-            decoded = await verifyIdTokenCached(parsed.data.idToken);
+            decoded = parsed.data.agentId
+                ? await getAuth().verifyIdToken(parsed.data.idToken, true)
+                : await verifyIdTokenCached(parsed.data.idToken);
         } catch {
             logger.warn({ event: "oauth_firebase_verification_failed" });
             res.status(401).json({
@@ -221,7 +254,7 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
         }
 
         const signInProvider = (decoded as { firebase?: { sign_in_provider?: string; }; }).firebase?.sign_in_provider;
-        if (signInProvider !== "google.com") {
+        if (signInProvider !== "google.com" || "agentId" in decoded || "agentGrant" in decoded) {
             logger.warn({ event: "oauth_non_google_provider_rejected", uid: decoded.uid, signInProvider });
             res.status(403).json({
                 error: "access_denied",
@@ -230,10 +263,29 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
             return;
         }
 
+        let agentGrant: AgentGrant | undefined;
+        if (parsed.data.agentId) {
+            const incarnation = decoded.agentOwnerIncarnation;
+            const agent = typeof incarnation === "string" && !decoded.firebase.tenant
+                ? await lookupActiveAgent(parsed.data.agentId, { ownerUid: decoded.uid, incarnation })
+                : undefined;
+            if (!agent) {
+                res.status(403).json({ error: "access_denied" });
+                return;
+            }
+            agentGrant = {
+                agentId: agent.id,
+                ownerUid: decoded.uid,
+                grantId: crypto.randomUUID(),
+                approvedGeneration: agent.generation,
+            };
+        }
+
         const code = issueAuthorizationCode({
             clientId: pending.clientId,
             redirectUri: pending.redirectUri,
-            uid: decoded.uid,
+            uid: agentGrant?.agentId ?? decoded.uid,
+            ...(agentGrant && { agentGrant }),
             scope: pending.scope,
             codeChallenge: pending.codeChallenge,
             codeChallengeMethod: pending.codeChallengeMethod,
@@ -253,15 +305,16 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
         async (req: Request, res: Response) => {
             const body = { ...req.body };
             const parsed = TokenBodySchema.safeParse(body);
-            if (!parsed.success) {
+            if (!parsed.success || (!allowAgents && (hasSelection(body) || hasSelection(req.query)))) {
                 res.status(400).json({ error: "invalid_request" });
                 return;
             }
 
             try {
+                let record: IssuedAuthorizationCode | RefreshTokenRecord | undefined;
                 if (parsed.data.grant_type === "authorization_code") {
                     const { code, redirect_uri, client_id, code_verifier } = parsed.data;
-                    const record = consumeAuthorizationCode(code);
+                    record = consumeAuthorizationCode(code);
                     if (!record) {
                         res.status(400).json({
                             error: "invalid_grant",
@@ -280,72 +333,42 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
                         res.status(400).json({ error: "invalid_grant", error_description: "PKCE verification failed" });
                         return;
                     }
-
-                    const { token: accessToken, expiresIn } = signAccessToken({
-                        uid: record.uid,
-                        scope: record.scope,
-                        clientId: record.clientId,
-                    });
-                    const refreshToken = await refreshTokenStore.issue({
-                        uid: record.uid,
-                        clientId: record.clientId,
-                        scope: record.scope,
-                    });
-
-                    logger.info({
-                        event: "oauth_token_issued",
-                        uid: record.uid,
-                        clientId: record.clientId,
-                        grant: "authorization_code",
-                    });
-                    res.status(200).json({
-                        access_token: accessToken,
-                        token_type: "Bearer",
-                        expires_in: expiresIn,
-                        refresh_token: refreshToken,
-                        scope: record.scope,
-                    });
+                } else {
+                    // grant_type === "refresh_token". consumeAndRevoke() atomically
+                    // validates and revokes in one transaction, so two concurrent
+                    // requests replaying the same refresh token cannot both succeed.
+                    const { refresh_token, client_id } = parsed.data;
+                    record = await refreshTokenStore.consumeAndRevoke(refresh_token);
+                    if (!record) {
+                        res.status(400).json({
+                            error: "invalid_grant",
+                            error_description: "Refresh token is invalid, expired, or revoked",
+                        });
+                        return;
+                    }
+                    if (client_id && record.clientId !== client_id) {
+                        // The token is already revoked at this point (see
+                        // consumeAndRevoke above) even though we reject the
+                        // request: a client_id mismatch on an otherwise-valid
+                        // refresh token is suspicious enough that burning it
+                        // (forcing full reauth) is the safer outcome.
+                        res.status(400).json({ error: "invalid_grant", error_description: "client_id mismatch" });
+                        return;
+                    }
+                }
+                const grant = readGrant(record, allowAgents);
+                if (!grant) {
+                    res.status(400).json({ error: "invalid_grant" });
                     return;
                 }
-
-                // grant_type === "refresh_token". consumeAndRevoke() atomically
-                // validates and revokes in one transaction, so two concurrent
-                // requests replaying the same refresh token cannot both succeed.
-                const { refresh_token, client_id } = parsed.data;
-                const record = await refreshTokenStore.consumeAndRevoke(refresh_token);
-                if (!record) {
-                    res.status(400).json({
-                        error: "invalid_grant",
-                        error_description: "Refresh token is invalid, expired, or revoked",
-                    });
-                    return;
-                }
-                if (client_id && record.clientId !== client_id) {
-                    // The token is already revoked at this point (see
-                    // consumeAndRevoke above) even though we reject the
-                    // request: a client_id mismatch on an otherwise-valid
-                    // refresh token is suspicious enough that burning it
-                    // (forcing full reauth) is the safer outcome.
-                    res.status(400).json({ error: "invalid_grant", error_description: "client_id mismatch" });
-                    return;
-                }
-
-                const { token: accessToken, expiresIn } = signAccessToken({
-                    uid: record.uid,
-                    scope: record.scope,
-                    clientId: record.clientId,
-                });
-                const newRefreshToken = await refreshTokenStore.issue({
-                    uid: record.uid,
-                    clientId: record.clientId,
-                    scope: record.scope,
-                });
+                const { token: accessToken, expiresIn } = signAccessToken(grant);
+                const newRefreshToken = await refreshTokenStore.issue(grant);
 
                 logger.info({
                     event: "oauth_token_issued",
                     uid: record.uid,
                     clientId: record.clientId,
-                    grant: "refresh_token",
+                    grant: parsed.data.grant_type,
                 });
                 res.status(200).json({
                     access_token: accessToken,

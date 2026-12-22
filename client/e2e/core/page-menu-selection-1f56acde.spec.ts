@@ -15,7 +15,7 @@ for (const selection of [false, true]) {
             expect(saved.cursorInstances[0].offset).toBe(selection ? 2 : 1);
             if (selection) expect(saved.selections[0]).toMatchObject({ startOffset: 1, endOffset: 2 });
             for (const name of ["+ Insert", "Page actions"]) {
-                const button = page.getByRole("button", { name, exact: true });
+                const button = page.locator(".outliner-toolbar").getByRole("button", { name, exact: true });
                 const background = () => button.evaluate(el => getComputedStyle(el).backgroundColor);
                 const idle = await background();
                 await button.hover();
