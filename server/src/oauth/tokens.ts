@@ -1,23 +1,22 @@
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { getOAuthAccessTokenTtlSeconds, getOAuthIssuer, getOAuthSigningSecret } from "./config.js";
-import type { VerifiedOAuthAccessToken } from "./types.js";
+import type { OAuthGrant, VerifiedOAuthAccessToken } from "./types.js";
 
 /**
  * Outliner-minted access tokens are self-contained JWTs (HS256) tied to the
- * Firebase uid that completed the Google sign-in step. They are never raw
- * Firebase ID tokens and never contain Firebase credentials.
+ * approved subject. They never contain Firebase credentials.
  */
-export function signAccessToken(params: {
-    uid: string;
-    scope: string;
-    clientId: string;
-    ttlSeconds?: number;
-}): { token: string; expiresIn: number; } {
+export function signAccessToken(
+    params: OAuthGrant & {
+        ttlSeconds?: number;
+    },
+): { token: string; expiresIn: number; } {
     const expiresIn = params.ttlSeconds ?? getOAuthAccessTokenTtlSeconds();
     const issuer = getOAuthIssuer();
     const token = jwt.sign(
         {
+            ...(params.agentGrant && { agentGrant: params.agentGrant }),
             scope: params.scope,
             client_id: params.clientId,
         },
@@ -42,7 +41,9 @@ export function verifyAccessToken(token: string): VerifiedOAuthAccessToken {
     }) as jwt.JwtPayload;
 
     if (
-        typeof decoded.exp !== "number" || !Number.isSafeInteger(decoded.exp * 1000)
+        // Legacy MCP (including settings and Events) accepts only Firebase subjects.
+        "agentGrant" in decoded || "agentId" in decoded || typeof decoded.sub !== "string" || decoded.sub.length > 128
+        || typeof decoded.exp !== "number" || !Number.isSafeInteger(decoded.exp * 1000)
         || decoded.exp * 1000 <= Date.now() || !decoded.sub || typeof decoded.scope !== "string"
         || typeof decoded.client_id !== "string"
     ) {

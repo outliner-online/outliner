@@ -1,3 +1,4 @@
+import "./oauth/agent-grants.emulator.js";
 import { expect } from "chai";
 import { deleteApp, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
