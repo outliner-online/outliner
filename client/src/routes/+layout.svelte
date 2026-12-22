@@ -240,7 +240,7 @@ onDestroy(async () => {
     <AliasPicker />
 
     <!-- Sidebar component -->
-    <Sidebar bind:isOpen={isSidebarOpen} />
+    <Sidebar bind:isOpen={isSidebarOpen} onDatabases={() => { isSidebarOpen = false; isDatabaseSidebarOpen = true; }} />
 
     <!-- Database Sidebar component -->
     <DatabaseSidebar bind:isOpen={isDatabaseSidebarOpen} />
@@ -343,5 +343,8 @@ onDestroy(async () => {
     top: 0.5rem;
     outline: 2px solid white;
     box-shadow: 0 0 0 4px #3b82f6;
+}
+@media (max-width: 768px) {
+    .sidebar-toggle { top: 6px; left: 8px; width: 44px; height: 44px; }
 }
 </style>

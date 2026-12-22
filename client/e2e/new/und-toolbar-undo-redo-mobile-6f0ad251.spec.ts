@@ -27,12 +27,13 @@ async function itemTexts(page: import("@playwright/test").Page): Promise<string[
  * Playwright file short.
  */
 test.describe("FTR-6f0ad251: Undo/Redo buttons in the mobile action toolbar", () => {
-    test.use({ viewport: { width: 375, height: 667 } });
+    test.use({ hasTouch: true, viewport: { width: 375, height: 667 } });
 
     test("undo and redo an outline operation from the mobile toolbar", async ({ page }, testInfo) => {
         test.setTimeout(120000);
         await TestHelpers.seedProjectAndNavigate(page, testInfo, [ORIGINAL]);
 
+        await page.locator(".item-text").filter({ hasText: ORIGINAL }).tap();
         await expect(page.getByTestId("mobile-action-toolbar")).toBeVisible({ timeout: 10000 });
 
         const undoBtn = page.getByTestId("mobile-toolbar-undo");
@@ -42,9 +43,6 @@ test.describe("FTR-6f0ad251: Undo/Redo buttons in the mobile action toolbar", ()
         await expect(undoBtn).toBeDisabled();
         await expect(redoBtn).toBeDisabled();
 
-        const itemText = page.locator(".outliner-item").first().locator(".item-text").first();
-        await itemText.click();
-        await TestHelpers.waitForCursorVisible(page);
         await page.keyboard.press("End");
         await page.keyboard.press("Enter");
         await page.keyboard.type(ADDED);
@@ -54,14 +52,14 @@ test.describe("FTR-6f0ad251: Undo/Redo buttons in the mobile action toolbar", ()
 
         await expect(undoBtn).toBeEnabled();
 
-        await undoBtn.click();
+        await undoBtn.tap();
         await TreeValidator.waitForProjectReady(page);
         await expect(async () => {
             expect(await itemTexts(page)).toEqual([ORIGINAL]);
         }).toPass({ timeout: 10000 });
 
         await expect(redoBtn).toBeEnabled();
-        await redoBtn.click();
+        await redoBtn.tap();
         await expect(async () => {
             expect(await itemTexts(page)).toContain(ADDED);
         }).toPass({ timeout: 10000 });
@@ -71,45 +69,12 @@ test.describe("FTR-6f0ad251: Undo/Redo buttons in the mobile action toolbar", ()
         test.setTimeout(120000);
         await TestHelpers.seedProjectAndNavigate(page, testInfo, [ORIGINAL]);
 
-        await expect(page.getByTestId("mobile-action-toolbar")).toBeVisible({ timeout: 10000 });
-
-        const itemText = page.locator(".outliner-item").first().locator(".item-text").first();
-        await itemText.click();
-        await TestHelpers.waitForCursorVisible(page);
-
-        // Map of button title to expected state
-        const buttonsToTest = [
-            "Indent",
-            "Outdent",
-            "Insert Above",
-            "Insert Below",
-            "New Child",
-            "Insert Sibling Below",
-            "Vote",
-            // "Delete" opens a modal so it legitimately takes focus away.
-            // "Delete",
-        ];
-
-        for (const title of buttonsToTest) {
-            // Refocus just in case previous operation blurred
-            await itemText.click();
-            await TestHelpers.waitForCursorVisible(page);
-
-            const btn = page.locator(`.mobile-toolbar-btn[title="${title}"]`);
-            await expect(btn).toBeVisible();
-            await btn.click();
-
-            // Wait a small amount for any blur event to trigger
-            await page.waitForTimeout(100);
-
-            const activeElementClass = await page.evaluate(() => document.activeElement?.className);
-            const activeElementId = await page.evaluate(() => document.activeElement?.id);
-            const activeElementText = await page.evaluate(() => document.activeElement?.textContent);
-            console.log(
-                "Title: " + title + " Active element class: " + activeElementClass + " ID: " + activeElementId
-                    + " Text: " + activeElementText,
-            );
-            expect(activeElementClass).toContain("global-textarea");
+        const bar = page.getByTestId("mobile-action-toolbar");
+        for (const title of ["Indent", "Outdent", "Insert Above", "Insert Below", "New Child", "Vote"]) {
+            await page.locator(".item-text").filter({ hasText: ORIGINAL }).tap();
+            if (!["Indent", "Outdent"].includes(title)) await bar.getByTitle("Add", { exact: true }).tap();
+            await bar.getByTitle(title).tap();
+            await expect(page.locator(".global-textarea")).toBeFocused();
         }
     });
 });

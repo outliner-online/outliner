@@ -26,13 +26,13 @@
   },
   "dependencies": {
     "@dotenvx/dotenvx": "^2.38.2",
-    "@sentry/node": "^11.27.0",
+    "@sentry/node": "^11.28.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
-    "file-type": "^22.3.0",
-    "firebase": "^13.5.0",
-    "firebase-admin": "^14.6.0",
-    "firebase-functions": "^7.4.0",
+    "file-type": "^22.4.0",
+    "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
+    "firebase-functions": "^7.4.1",
     "jsonwebtoken": "^9.0.3"
   },
   "devDependencies": {

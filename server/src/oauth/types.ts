@@ -16,21 +16,29 @@ export interface PendingAuthorizationRequest {
     createdAt: number;
 }
 
-export interface IssuedAuthorizationCode {
-    clientId: string;
-    redirectUri: string;
+export interface AgentGrant {
+    readonly agentId: string;
+    readonly ownerUid: string;
+    readonly grantId: string;
+    readonly approvedGeneration: number;
+}
+
+export interface OAuthGrant {
     uid: string;
+    clientId: string;
     scope: string;
+    agentGrant?: AgentGrant;
+}
+
+export interface IssuedAuthorizationCode extends OAuthGrant {
+    redirectUri: string;
     codeChallenge: string;
     codeChallengeMethod: "S256";
     createdAt: number;
 }
 
-export interface RefreshTokenRecord {
+export interface RefreshTokenRecord extends OAuthGrant {
     tokenHash: string;
-    uid: string;
-    clientId: string;
-    scope: string;
     createdAt: number;
     expiresAt: number;
     revoked: boolean;
