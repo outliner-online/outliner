@@ -115,6 +115,7 @@ function handleVisualViewportResize() {
         const currentHeight = window.visualViewport.height;
         if (Math.abs(currentHeight - lastVisualViewportHeight) > 1) {
             forceScrollNext = true;
+            if (window.innerWidth <= 768) userScrollActive = false;
             lastVisualViewportHeight = currentHeight;
         }
     }
@@ -316,7 +317,7 @@ function updateTextareaPosition() {
             const vv = window.visualViewport;
             const vvHeight = vv?.height ?? (window.innerHeight || document.documentElement.clientHeight);
             const vvOffsetTop = vv?.offsetTop ?? 0;
-            const mobileToolbarHeight = window.innerWidth <= 768 ? 50 : 0;
+            const mobileToolbarHeight = document.querySelector(".mobile-action-toolbar")?.getBoundingClientRect().height ?? 0;
             const bandTop = window.scrollY + vvOffsetTop + stickyHeaderHeight;
             const bandBottom = window.scrollY + vvOffsetTop + vvHeight - mobileToolbarHeight;
             const margin = 20;

@@ -17,6 +17,7 @@ const logger = getLogger("OutlinerBase");
     import { yjsStore } from "../stores/yjsStore.svelte";
 
     interface Props {
+        pageActions?: import("svelte").Snippet<[boolean]>;
         pageItem?: Item; // Allow undefined to enable constant mounting
         projectName: string;
         pageName: string;
@@ -26,6 +27,7 @@ const logger = getLogger("OutlinerBase");
     }
 
     let {
+        pageActions,
         pageItem,
         projectName,
         pageName,
@@ -100,6 +102,7 @@ const logger = getLogger("OutlinerBase");
         {/if}
         {#key `${effectivePageItem?.ydoc ? (effectivePageItem.ydoc as { guid?: string }).guid ?? "" : ""}:${effectivePageItem?.id ?? `${projectName}:${pageName}`}`}
             <OutlinerTree
+                {pageActions}
                 pageItem={effectivePageItem}
                 {projectName}
                 {pageName}
