@@ -102,7 +102,25 @@ async function snapshot(projectId: string, tableId: string, persisted: boolean) 
     }
 }
 
+let releaseDemoTables: (() => void) | undefined;
+
 async function dispatch(command: string, input: Record<string, any>) {
+    // Hold real table loading across an event-loop turn. Otherwise Hocuspocus
+    // can coalesce the start and end of a fast reset into a single broadcast.
+    // The production reset handler alone writes the read-only metadata.
+    if (command === "holdDemoTables") {
+        const held = new Promise<void>(resolve => releaseDemoTables = resolve);
+        server.hocuspocus.configuration.extensions.push({
+            async onLoadDocument({ documentName }) {
+                if (documentName.startsWith("projects/demo/tables/")) await held;
+            },
+        });
+        return;
+    }
+    if (command === "releaseDemoTables") {
+        releaseDemoTables?.();
+        return;
+    }
     if (command === "seed") {
         const user = await getAuth().verifyIdToken(input.token);
         await ensureProjectDescriptorForWrite(user.uid, input.projectId, input.title);

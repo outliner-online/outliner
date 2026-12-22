@@ -42,7 +42,9 @@ export function demoContentEn(): DemoLocaleContent {
                 lines: [
                     "Welcome to the Outliner Demo!",
                     "This is a public, collaborative demo project. Anyone can edit it, and the content resets every 24 hours.",
-                    'You can also reset the content right now with the "Reset demo content" button at the top of the demo project page.',
+                    "Select the project name to return to Pages. Choose + New page, type a name and press Enter to open it or Escape to cancel.",
+                    "Try View → Title and View → List. Your sort order and layout are saved in this browser.",
+                    "Open Demo management → Reset demo content and choose Cancel to leave the demo unchanged. Confirming erases current edits for everyone sharing this demo.",
                     "Each page of this project demonstrates a group of features. Follow the links below to take the tour.",
                     "Feature tour:",
                     "  [Formatting]: bold, italic, strike-through, code, and links.",

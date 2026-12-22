@@ -198,7 +198,7 @@ function handleRedo() {
                     aria-label={`Project: ${projectTitle}`}
                 >{projectTitle}</a>
             {/if}
-            {#if !phone.current}
+            {#if !phone.current && pageState.route?.id !== "/[project]" && pageState.route?.id !== "/[demoProject=demoProject]"}
             <button type="button"
                 class="add-database-btn"
                 aria-label="Add Database"

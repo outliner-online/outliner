@@ -13,6 +13,7 @@ for (const side of ["client", "upstream"] as const) {
             try {
                 await login(target, stack);
                 await createProject(target, `Interrupted-tunnel-${Date.now()}`);
+                await target.getByRole("button", { name: "+ New page", exact: true }).click();
                 await target.getByLabel("New page name").fill("Live target");
                 await target.getByRole("button", { name: "Create new page" }).click();
                 await expect(target).toHaveURL(/\/Live%20target$/);

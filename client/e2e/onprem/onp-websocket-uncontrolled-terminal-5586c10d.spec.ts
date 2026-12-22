@@ -11,6 +11,7 @@ test("uncontrolled cleanup waits for the real browser terminal callback", async 
     try {
         await login(target, stack);
         await createProject(target, `Uncontrolled-terminal-${Date.now()}`);
+        await target.getByRole("button", { name: "+ New page", exact: true }).click();
         await target.getByLabel("New page name").fill("Live target");
         await target.getByRole("button", { name: "Create new page" }).click();
         await expect(target).toHaveURL(/\/Live%20target$/);
