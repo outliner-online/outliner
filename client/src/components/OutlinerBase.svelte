@@ -16,8 +16,10 @@ const logger = getLogger("OutlinerBase");
     import CalendarMembershipScope from "./calendar/CalendarMembershipScope.svelte";
     import { yjsStore } from "../stores/yjsStore.svelte";
 
+    import type { PageActions } from "./pageActions";
+
     interface Props {
-        pageActions?: import("svelte").Snippet<[boolean]>;
+        pageActions?: PageActions;
         pageItem?: Item; // Allow undefined to enable constant mounting
         projectName: string;
         pageName: string;

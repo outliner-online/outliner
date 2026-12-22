@@ -1,11 +1,16 @@
 <script lang="ts">
     import { MediaQuery } from "svelte/reactivity";
-    import { preventEditorBlur } from "../lib/editorFocus";
-    import { projectPageDiffRoute } from "../lib/publicProject";
+    import { preventEditorBlur, restoreEditorFocus } from "../lib/editorFocus";
+    import { projectGraphRoute } from "../lib/managementPaths";
+    import { commandPaletteStore } from "../stores/CommandPaletteStore.svelte";
+    import { store } from "../stores/store.svelte";
+    import { projectPageDiffRoute, projectPageScheduleRoute } from "../lib/publicProject";
     import { isOnPrem } from "../lib/deployment";
 
+    import { phonePageQuery, type PageActions } from "./pageActions";
+
     interface Props {
-        pageActions?: import("svelte").Snippet<[boolean]>;
+        pageActions?: PageActions;
         mode: "desktop" | "mobile";
         // Desktop toolbar props
         projectName?: string;
@@ -77,7 +82,38 @@
         }
     }
 
-    const phone = new MediaQuery("(max-width: 768px)");
+    let menu = $state<"insert" | "tools">();
+    let insertButton = $state<HTMLButtonElement>();
+    let toolsButton = $state<HTMLButtonElement>();
+    const launcher = $derived(menu === "insert" ? insertButton : toolsButton);
+
+    function toggleMenu(name: "insert" | "tools") {
+        menu = menu === name ? undefined : name;
+    }
+
+    function dismissOutside(event: Event) {
+        const target = event.target;
+        if (!menu || !(target instanceof Element) || launcher?.closest(".disclosure")?.contains(target)) return;
+        // Suppress the follow-up mousedown that would clear the saved range on blank tree space.
+        if (event instanceof PointerEvent && event.button === 0 && target.closest(".outliner")
+            && !target.closest(".outliner-item, .outliner-toolbar")) {
+            event.preventDefault();
+        }
+        menu = undefined;
+    }
+
+    function handleKeys(event: KeyboardEvent) {
+        if (event.key === "Escape") addOpen = false;
+        if (!menu || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const button = launcher;
+        menu = undefined;
+        button?.focus();
+    }
+
+    const phone = new MediaQuery(phonePageQuery);
+    const desktopActions = $derived(phone.current ? undefined : pageActions);
     const sheetId = $props.id();
     let addOpen = $state(false);
 
@@ -141,35 +177,72 @@
     }
 </script>
 
-<svelte:window onpointerdown={dismissAdd} onkeydown={(event) => { if (event.key === "Escape") addOpen = false; }} />
+<svelte:window onpointerdown={(event) => { dismissOutside(event); dismissAdd(event); }} onfocusin={dismissOutside} onkeydown={handleKeys} />
 
 {#if mode === "desktop"}
-    <div class="toolbar">
-        {#if phone.current}
-            <button type="button" class="sheet-trigger" aria-label="Page actions" popovertarget={sheetId}>•••</button>
+    <div class={desktopActions ? "outliner-toolbar" : "toolbar"}
+        role="group" aria-label="Page commands"
+        data-testid={desktopActions ? (desktopActions.demo ? "demo-page-toolbar" : "page-toolbar") : undefined}>
+        {#if !isOnPrem}
+            <input type="file" accept="image/*" multiple bind:this={fileInput} onchange={handleFileInputChange} hidden />
         {/if}
-        <div class="actions" id={sheetId} popover={phone.current ? "auto" : undefined}
-            role="presentation" onclickcapture={(event) => { if (phone.current) event.currentTarget.hidePopover(); }}>
-            {#if phone.current}{@render pageActions?.(true)}{/if}
-            <button type="button" aria-label="Add Item" onclick={onAddItem} data-testid="add-item-button" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Item</button>
-            {#if !isOnPrem}<button type="button" aria-label="Add Image" onclick={triggerFileSelect} title="Add Image" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Image</button>
-            <input
-                type="file"
-                accept="image/*"
-                multiple
-                bind:this={fileInput}
-                onchange={handleFileInputChange}
-                style="display: none;"
-            />{/if}
-            {#if projectName && pageName}
-                <a href={projectPageDiffRoute(projectName, pageName)} class="button-style">History / Diff</a>
+        {#if desktopActions}
+            <div class="disclosure">
+                <button type="button" aria-expanded={menu === "insert"} bind:this={insertButton} onclick={() => toggleMenu("insert")}>+ Insert</button>
+                {#if menu === "insert"}
+                    <div class="choices">
+                        <button type="button" data-testid="add-item-button" onclick={() => { menu = undefined; onAddItem?.(); restoreEditorFocus(); }}>Add Item</button>
+                        {#if !isOnPrem}
+                            <button type="button" onclick={() => { menu = undefined; triggerFileSelect(); }}>Add Image</button>
+                        {/if}
+                        <button type="button" class="add-database-btn" disabled={!store.currentPage} onclick={() => { menu = undefined; commandPaletteStore.insert("yjstable"); }}>Add Database</button>
+                    </div>
+                {/if}
+            </div>
+            <button type="button" class="search-btn" data-testid="search-toggle-button" aria-expanded={desktopActions.searching}
+                onclick={desktopActions.toggleSearch}>Find and Replace</button>
+            <div class="disclosure">
+                <button type="button" aria-expanded={menu === "tools"} bind:this={toolsButton} onclick={() => toggleMenu("tools")}>Page actions</button>
+                {#if menu === "tools"}
+                    <div class="choices">
+                        <a href={projectGraphRoute(projectName)} data-testid="graph-view-button">Graph View</a>
+                        <a href={projectPageDiffRoute(projectName, pageName)}>History / Diff</a>
+                        {#if !isOnPrem && !desktopActions.demo}
+                            <a href={projectPageScheduleRoute(projectName, pageName)}>Schedule</a>
+                        {/if}
+                        <button type="button" onclick={() => { menu = undefined; showA11yHelp = true; }}>Keyboard Shortcuts</button>
+                    </div>
+                {/if}
+            </div>
+        {:else}
+            {#if phone.current}
+                <button type="button" class="sheet-trigger" aria-label="Page actions" popovertarget={sheetId}>•••</button>
             {/if}
-            <button type="button" class="button-style" onclick={() => { showA11yHelp = true; }}>Keyboard Shortcuts</button>
-        </div>
-                <dialog class="a11y-dialog" bind:this={a11yDialog} onclose={() => showA11yHelp = false} onclick={handleDialogBackdropClick} aria-labelledby="a11y-dialog-title">
+            <div class="actions" id={sheetId} popover={phone.current ? "auto" : undefined}
+                role="presentation" onclickcapture={(event) => { if (phone.current) event.currentTarget.hidePopover(); }}>
+                {#if phone.current && pageActions}
+                    <div data-testid={pageActions.demo ? "demo-page-toolbar" : "page-toolbar"} class="flex">
+                        <button type="button" data-testid="search-toggle-button" aria-expanded={pageActions.searching}
+                            onclick={pageActions.toggleSearch}>Find and Replace</button>
+                        {#if !isOnPrem && !pageActions.demo}
+                            <a class="button-style" href={projectPageScheduleRoute(projectName, pageName)}>Schedule</a>
+                        {/if}
+                        <a class="button-style" href={projectGraphRoute(projectName)} data-testid="graph-view-button">Graph View</a>
+                    </div>
+                {/if}
+                <button type="button" aria-label="Add Item" onclick={onAddItem} data-testid="add-item-button" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Item</button>
+                {#if !isOnPrem}<button type="button" aria-label="Add Image" onclick={triggerFileSelect} title="Add Image" data-keep-editor-focus onpointerdown={preventEditorBlur}>Add Image</button>{/if}
+                {#if projectName && pageName}
+                    <a href={projectPageDiffRoute(projectName, pageName)} class="button-style">History / Diff</a>
+                {/if}
+                <button type="button" class="button-style" onclick={() => { showA11yHelp = true; }}>Keyboard Shortcuts</button>
+            </div>
+        {/if}
+        <dialog class="a11y-dialog" bind:this={a11yDialog} onclose={() => showA11yHelp = false} onclick={handleDialogBackdropClick} aria-labelledby="a11y-dialog-title">
             <div class="dialog-content" role="presentation">
                 <h2 id="a11y-dialog-title">Keyboard &amp; accessibility help</h2>
                 <ul>
+                    <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd>: undo / redo (use Command on Mac)</li>
                     <li><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd>: indent / outdent the current item (alternative to dragging into or out of a parent)</li>
                     <li><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd>: move the current item (and its children) up or down among its siblings (alternative to drag-and-drop reordering)</li>
                     <li><kbd>↑</kbd> / <kbd>↓</kbd>: move the cursor between items</li>
@@ -275,6 +348,44 @@
 {/if}
 
 <style>
+    .outliner-toolbar {
+        position: absolute;
+        top: 1rem;
+        right: 1rem;
+        z-index: 20;
+        display: flex;
+        gap: 0.375rem;
+        font-size: 0.875rem;
+        white-space: nowrap;
+    }
+    .disclosure { position: relative; }
+    .outliner-toolbar :is(button, a) {
+        display: block;
+        background: white;
+        color: #263449;
+        border: 1px solid #d1d5db;
+        border-radius: 0.375rem;
+        padding: 0.45rem 0.7rem;
+        cursor: pointer;
+        text-decoration: none;
+        text-align: left;
+    }
+    .choices {
+        position: absolute;
+        top: calc(100% + 0.25rem);
+        right: 0;
+        padding: 0.25rem;
+        display: grid;
+        background: white;
+        border: 1px solid #d1d5db;
+        border-radius: 0.5rem;
+        box-shadow: 0 4px 16px #0002;
+    }
+    .choices :is(button, a) { border-color: transparent; }
+    .outliner-toolbar :is(button, a):hover { background: #f1f5f9; }
+    .outliner-toolbar button[aria-expanded="true"] { background: #dbeafe; border-color: #60a5fa; }
+    .outliner-toolbar :is(button, a):focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+
     .toolbar {
         display: flex;
 

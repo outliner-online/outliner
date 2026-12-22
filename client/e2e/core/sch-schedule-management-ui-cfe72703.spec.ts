@@ -1,3 +1,4 @@
+import { openPageSchedule } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -14,7 +15,7 @@ test.describe("Schedule Management UI", () => {
     });
 
     test("open schedule screen", async ({ page }) => {
-        await page.locator('text="Schedule"').click();
+        await openPageSchedule(page);
         await expect(page.locator("text=Schedule Management")).toBeVisible();
     });
 
@@ -26,7 +27,7 @@ test.describe("Schedule Management UI", () => {
             }
         });
 
-        await page.locator('text="Schedule"').click();
+        await openPageSchedule(page);
         await expect(page.locator("text=Schedule Management")).toBeVisible();
 
         // Wait a moment until the page is fully loaded

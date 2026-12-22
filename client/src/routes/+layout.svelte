@@ -186,7 +186,7 @@ onDestroy(async () => {
     <a href="#main-content" class="skip-link text-[41px] text-[42px] text-3xl">Skip to content</a>
 
     <!-- Global main toolbar with SearchBox (SEA-0001) -->
-    <Toolbar onToggleDatabaseSidebar={() => isDatabaseSidebarOpen = !isDatabaseSidebarOpen} />
+    <Toolbar {isDatabaseSidebarOpen} onToggleDatabaseSidebar={() => isDatabaseSidebarOpen = !isDatabaseSidebarOpen} />
 
     <!-- Sidebar toggle button -->
     <button type="button"

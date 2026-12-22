@@ -44,6 +44,7 @@ test.describe("RTE-5a93f2c1: page schedule route follows navigation", () => {
 
             // Page A: one schedule.
             await expect(pageTitle).toContainText(pageName, { timeout: 30000 });
+            await page.getByRole("button", { name: "Page actions", exact: true }).click();
             await followLink(page, page.getByRole("link", { name: "Schedule", exact: true }), scheduleA);
             await addSchedule(page, 60);
             await expect(items).toHaveCount(1, { timeout: 15000 });
@@ -61,6 +62,7 @@ test.describe("RTE-5a93f2c1: page schedule route follows navigation", () => {
             );
             await expect(pageTitle).toContainText(pageB, { timeout: 30000 });
             const listedB = page.waitForResponse(r => r.url().includes("listSchedules"));
+            await page.getByRole("button", { name: "Page actions", exact: true }).click();
             await followLink(page, page.getByRole("link", { name: "Schedule", exact: true }), scheduleB);
             await listedB;
             await expect(items).toHaveCount(0);

@@ -4,6 +4,7 @@ import { getLogger } from "../lib/logger";
 const logger = getLogger("Toolbar");
 import type { Project } from "../schema/app-schema";
 import { MediaQuery } from "svelte/reactivity";
+import { phonePageQuery } from "./pageActions";
 import SearchBox from "./SearchBox.svelte";
 import { isProvisionalProject, store } from "../stores/store.svelte";
 import { page as pageState } from "$app/state";
@@ -15,12 +16,15 @@ import { preventEditorBlur, restoreEditorFocus } from "../lib/editorFocus";
 import { projectRoute } from "../lib/publicProject";
 
 interface Props {
+    isDatabaseSidebarOpen?: boolean;
     onToggleDatabaseSidebar?: () => void;
     project?: Project | null;
 }
 
-let { project = null, onToggleDatabaseSidebar }: Props = $props();
-const phone = new MediaQuery("(max-width: 768px)");
+let { project = null, isDatabaseSidebarOpen, onToggleDatabaseSidebar }: Props = $props();
+const phone = new MediaQuery(phonePageQuery);
+let desktopPage = $derived(!phone.current && (pageState.route?.id === "/[project]/[page]"
+    || pageState.route?.id === "/[demoProject=demoProject]/[page]"));
 let toolbarEl: HTMLElement | null = null;
 
 // Fallback to global store.project when prop is not provided
@@ -184,6 +188,15 @@ function handleRedo() {
 
 </script>
 
+{#snippet databases()}
+    {#if onToggleDatabaseSidebar}
+        <button type="button" class="databases-btn" onclick={onToggleDatabaseSidebar}
+            aria-label="Toggle Databases Sidebar" aria-expanded={isDatabaseSidebarOpen}>
+            Databases
+        </button>
+    {/if}
+{/snippet}
+
 <header class="main-toolbar" data-testid="main-toolbar" bind:this={toolbarEl} >
     <div class="main-toolbar-content" >
         <div class="toolbar-left">
@@ -199,9 +212,12 @@ function handleRedo() {
                 >{projectTitle}</a>
             {/if}
             {#if !phone.current && pageState.route?.id !== "/[project]" && pageState.route?.id !== "/[demoProject=demoProject]"}
+            {#if desktopPage}
+                {@render databases()}
+            {/if}
             <button type="button"
                 class="add-database-btn"
-                aria-label="Add Database"
+                aria-label={desktopPage ? "Add Database to page" : "Add Database"}
                 title="Add Database"
                 disabled={!store.currentPage}
                 onclick={() => commandPaletteStore.insert("yjstable")}
@@ -212,7 +228,7 @@ function handleRedo() {
                         <line x1="5" y1="12" x2="19" y2="12"></line>
                     </svg>
                 </span>
-                <span class="btn-text">Add Database</span>
+                {#if !desktopPage}<span class="btn-text">Add Database</span>{/if}
             </button>
             <!-- Undo/redo always go through the global router, never through a
                  scope's own Y.UndoManager, so the buttons behave exactly like
@@ -221,7 +237,7 @@ function handleRedo() {
             <button type="button"
                 class="history-btn"
                 aria-label="Undo"
-                title="Undo (Ctrl+Z)"
+                title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+z Meta+z"
                 data-testid="toolbar-undo"
                 data-keep-editor-focus
                 disabled={!canUndo}
@@ -239,7 +255,7 @@ function handleRedo() {
             <button type="button"
                 class="history-btn"
                 aria-label="Redo"
-                title="Redo (Ctrl+Shift+Z)"
+                title="Redo (Ctrl+Shift+Z)" aria-keyshortcuts="Control+Shift+z Meta+Shift+z"
                 data-testid="toolbar-redo"
                 data-keep-editor-focus
                 disabled={!canRedo}
@@ -261,11 +277,7 @@ function handleRedo() {
         </div>
         {#if !phone.current}
         <div class="toolbar-right">
-            {#if onToggleDatabaseSidebar}
-                <button type="button" class="databases-btn" onclick={onToggleDatabaseSidebar} aria-label="Toggle Databases Sidebar">
-                    Databases
-                </button>
-            {/if}
+            {#if !desktopPage}{@render databases()}{/if}
             <LoginStatusIndicator />
         </div>
         {/if}
@@ -273,6 +285,22 @@ function handleRedo() {
 </header>
 
 <style>
+@media (min-width: 769px) {
+    .databases-btn[aria-expanded="true"] { background: #dbeafe; border-color: #60a5fa; }
+    .toolbar-left .history-btn { width: 2rem; height: 2rem; padding: 0; background: transparent; }
+    .history-btn .btn-text { display: none; }
+    .toolbar-left .databases-btn { margin-right: 0.25rem; }
+    .databases-btn + .add-database-btn {
+        margin-left: 0;
+        width: 2rem;
+        height: 2rem;
+        padding: 0;
+        flex: none;
+        background-color: transparent;
+    }
+    .history-btn:focus-visible, .add-database-btn:focus-visible, .databases-btn:focus-visible { outline: 2px solid #2563eb; }
+}
+
 .main-toolbar {
     position: fixed;
     top: 0;

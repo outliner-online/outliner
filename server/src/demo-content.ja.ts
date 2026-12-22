@@ -261,12 +261,14 @@ export function demoContentJa(): DemoLocaleContent {
                 key: "search and commands",
                 title: "検索とコマンド",
                 lines: [
-                    "ページ上部の Search ボタンから、プロジェクト全体を検索できます。",
+                    "デスクトップでは、ヘッダーの Search pages でページに移動し、タイトル横の Find and Replace で本文を検索できます。",
+                    "タイトル横の + Insert から項目、画像、データベースを追加できます。編集中に Enter を押すと次の項目を作成できます。",
+                    "Page actions から Graph View、History / Diff、Keyboard Shortcuts を開けます。",
                     "最近の検索語は、すぐ呼び出せるよう記憶されます。",
                     "項目の中で / を入力すると、インラインのコマンドパレットが開きます。",
                     "置換は項目のテキストだけを書き換えます。「Include page titles」にチェックを入れない限り、ページタイトルは変更されません。",
                     "このオプションを有効にすると、ページ名の変更前に確認が入り、開いているページは新しい名前に追従します。",
-                    "各ページ上部のパンくずから、プロジェクトやホームに戻れます。",
+                    "ヘッダーのプロジェクト名からページ一覧に戻れます。Databases でデータベースのサイドバーを開けます。",
                 ],
             },
             {

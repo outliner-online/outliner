@@ -19,6 +19,7 @@ test.describe("GRV-0001: Graph View navigation", () => {
 
     test("graph view renders and node click navigates", async ({ page }) => {
         // Click the graph view button to navigate to the graph page
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await page.click('[data-testid="graph-view-button"]');
 
         // Wait for page transition

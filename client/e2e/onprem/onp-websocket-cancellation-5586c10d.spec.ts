@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { createProject, login, stackFor } from "./helpers";
 import type { OnPremProductionStack } from "./onpremProductionStack";
@@ -99,6 +100,7 @@ test.describe("production on-premises transport cancellation", () => {
         }
 
         stack.clearTransportEvents();
+        await openInsert(unrelated);
         await unrelated.getByTestId("add-item-button").click();
         const item = unrelated.getByTestId("outliner-base").locator(".outliner-item[data-item-id]").nth(1);
         await item.click();

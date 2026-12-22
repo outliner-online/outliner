@@ -17,13 +17,13 @@ for (const kind of ["demo", "regular"]) {
         const start = page.getByRole("button", { name: "+ New page", exact: true });
         const input = page.getByLabel("New page name");
         const toolbar = page.getByTestId("main-toolbar");
-        const commands = ["Add Database", "Undo", "Redo"];
+        const commands = ["Add Database to page", "Undo", "Redo"];
         await expect(titles(page).first()).toBeVisible();
         await expect(page.getByRole("heading", { name: "Pages", exact: true })).toBeVisible();
         await expect(start).toBeVisible();
         await expect(input).toHaveCount(0);
         await expect(page.getByLabel("Create new page")).toHaveCount(0);
-        for (const name of commands) {
+        for (const name of ["Add Database", ...commands]) {
             await expect(toolbar.getByRole("button", { name, exact: true })).toHaveCount(0);
         }
         if (kind === "regular") {

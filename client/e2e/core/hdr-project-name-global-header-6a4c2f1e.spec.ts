@@ -67,6 +67,7 @@ test.describe("HDR-6a4c2f1e: Project name in the global header (project pages)",
         await expect(actions).not.toContainText(projectName);
 
         await expect(page.getByTestId("search-toggle-button")).toBeVisible();
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await expect(actions.getByText("Schedule")).toBeVisible();
         await expect(page.getByTestId("graph-view-button")).toBeVisible();
 

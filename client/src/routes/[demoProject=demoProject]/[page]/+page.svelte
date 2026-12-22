@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { MediaQuery } from "svelte/reactivity";
     import Loader from "../../../components/Loader.svelte";
     import { page } from "$app/state";
 import { goto } from "$app/navigation";
@@ -10,7 +9,6 @@ import { goto } from "$app/navigation";
     import { DemoInitAborted, initializeDemoProject, releaseDemoProject } from "../../../lib/demoInit";
     import { getLogger } from "../../../lib/logger";
     import { projectPageRoute } from "../../../lib/publicProject";
-    import { projectGraphRoute } from "../../../lib/managementPaths";
     import type { Item } from "../../../schema/app-schema";
 import { findPageByKey, isPageNamed, findPageByName as sharedFindPageByName } from "../../../utils/pageUtils";
 import { safeDecodeURIComponent } from "../../../utils/urlUtils";
@@ -240,36 +238,14 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             releaseDemoProject(acquiredProject);
         } catch (_e) { logger.error(_e); }
     });
-    const phoneLayout = new MediaQuery("(max-width: 768px)");
 </script>
 
 <svelte:head>
     <title>{pageName ? pageName : "Page"} - Demo | Outliner</title>
 </svelte:head>
 
-{#snippet pageActions(phone: boolean)}
-        <div class="flex items-center justify-end">
-            <div class="flex items-center space-x-2" data-testid="demo-page-toolbar">
-                <button type="button"
-                    onclick={toggleSearchPanel}
-                    class="search-btn px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-                    data-testid="search-toggle-button"
-                    aria-label={phone ? "Find and Replace" : "Toggle Search Panel"}
-                    aria-expanded={isSearchPanelVisible ? "true" : "false"}
-                >
-                    {phone ? "Find and Replace" : "Search"}
-                </button>
-                <a href={projectGraphRoute(demoProject)} data-testid="graph-view-button" class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Graph View</a>
-            </div>
-        </div>
-{/snippet}
-
 <main class="w-full min-w-0 px-4 py-8 md:px-8" data-testid="fluid-page-main">
     <div class="mb-4">
-        <!-- Identity is the global toolbar's job (project) and the editor's
-             (page title); this row only carries actions. The demo notice below
-             conveys state, not identity, so it stays. -->
-        {#if !phoneLayout.current}{@render pageActions(false)}{/if}
         <p class="mt-1 text-sm text-gray-500">
             This is a public, collaborative demo space. Content resets every 24 hours.
         </p>
@@ -345,7 +321,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     {:else if store.currentPage}
         {#key `${lastReset}-${store.currentPage.id}`}
             <OutlinerBase
-                {pageActions}
+                pageActions={{ demo: true, searching: isSearchPanelVisible, toggleSearch: toggleSearchPanel }}
                 pageItem={store.currentPage}
                 projectName={demoProject}
                 pageName={pageName}

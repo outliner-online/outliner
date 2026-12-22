@@ -59,8 +59,10 @@
 
     const logger = getLogger("OutlinerTree");
 
+    import { phonePageQuery, type PageActions } from "./pageActions";
+
     interface Props {
-        pageActions?: import("svelte").Snippet<[boolean]>;
+        pageActions?: PageActions;
         pageItem: Item; // Item to display as page
         projectName?: string;
         pageName?: string;
@@ -179,7 +181,7 @@
 
     let treeContainer = $state<HTMLDivElement | null>(null);
     let showScrollTop = $state(false);
-    const phone = new MediaQuery("(max-width: 768px)");
+    const phone = new MediaQuery(phonePageQuery);
     let editing = $state(false);
     const editingOnPhone = $derived(phone.current && !isEmbedded && !isReadOnly && editing && !!editorOverlayStore.activeItemId);
     function trackFocus() {
@@ -1595,7 +1597,7 @@
 
         // Ignore clicks within item (handled by OutlinerItem)
         const target = event.target as HTMLElement;
-        if (target.closest(".outliner-item")) return;
+        if (target.closest(".outliner-item, .outliner-toolbar")) return;
 
         // Clear cursor and selection
         editorOverlayStore.clearCursorAndSelection("local", true);
@@ -2366,6 +2368,7 @@
                     {#if !isEmbedded}
                         <div
                             class="item-container title-row"
+                            class:with-actions={!!pageActions && !phone.current}
                             role="presentation"
                             style="--item-depth: {displayItems[0].depth}"
                         >
@@ -2554,6 +2557,10 @@
         margin-left: calc(max(0, var(--item-depth) - 1) * 24px);
         width: auto;
         min-height: 36px; /* Set minimum height */
+    }
+
+    .with-actions {
+        margin-right: 26rem;
     }
 
     .empty-state {

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openInsert } from "../../utils/pageCommands";
 import { registerCoverageHooks } from "../../utils/registerCoverageHooks";
 import { TestHelpers } from "../../utils/testHelpers";
 
@@ -88,6 +89,7 @@ test("MOB-0003 desktop retains toolbar, page controls and sidebar navigation", a
     await TestHelpers.seedProjectAndNavigate(page, info, ["Desktop line"]);
     await expect(page.getByTestId("toolbar-undo")).toBeVisible();
     await expect(page.getByTestId("toolbar-redo")).toBeVisible();
+    await openInsert(page);
     await page.getByTestId("add-item-button").click();
     await expect(page.locator(".outliner-item")).toHaveCount(3);
     await page.getByTestId("toolbar-undo").click();
