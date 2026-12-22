@@ -42,6 +42,7 @@ test("demo reset read-only feedback", async ({ page, isolated }) => {
 
 test("Japanese demo cancellation, pending lock, success and rate limit use only the selected room", async ({ page, isolated }) => {
     expect(isolated.port).toBeGreaterThan(0);
+    await regularProject(page, isolated);
     const manual: unknown[] = [];
     let release!: () => void;
     const held = new Promise<void>(resolve => release = resolve);
@@ -57,6 +58,11 @@ test("Japanese demo cancellation, pending lock, success and rate limit use only 
     const links = page.getByTestId("demo-page-list").getByRole("link");
     await expect(links.first()).toBeVisible();
     const before = await links.allTextContents();
+    await page.waitForFunction(() => !!(globalThis as any).__USER_MANAGER__?.auth?.currentUser?.uid);
+    const start = page.getByRole("button", { name: "+ New page", exact: true });
+    await start.click();
+    const input = page.getByLabel("New page name");
+    await input.fill("Blocked during reset");
     await expect(page.getByText(/resets every 24 hours/)).toBeVisible();
     await expect(page.getByTestId("demo-reset-button")).toBeHidden();
     const dialog = await openReset(page);
@@ -74,7 +80,10 @@ test("Japanese demo cancellation, pending lock, success and rate limit use only 
     try {
         await expect.poll(() => manual).toEqual([request]);
         await expect(page.getByText("Resetting...", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: "+ New page" })).toHaveCount(0);
+        await expect(start).toHaveCount(0);
+        await expect(input).toHaveCount(0);
+        await expect(page.getByLabel("Create new page")).toHaveCount(0);
+        await expect(links).toHaveText(before);
         await page.getByText("Demo management", { exact: true }).click();
         await expect(page.getByTestId("demo-reset-button")).toBeDisabled();
         await page.getByText("Demo management", { exact: true }).click();
@@ -83,6 +92,8 @@ test("Japanese demo cancellation, pending lock, success and rate limit use only 
     }
     await expect(page.getByTestId("demo-reset-done")).toBeVisible();
     await expect(links.first()).toBeVisible();
+    await expect(start).toBeVisible();
+    await expect(links.filter({ hasText: "Blocked during reset" })).toHaveCount(0);
     expect(manual).toEqual([request]);
     await openReset(page);
     await confirm.click();

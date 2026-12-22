@@ -30,7 +30,9 @@ async function resetDemo(page: Page) {
     await expect(page.getByTestId("demo-reset-done")).toBeVisible({ timeout: 30000 });
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async ({ page, baseURL }) => {
+    // A forced reset would erase other visitors' edits on the shared deployment.
+    if (!baseURL || !["localhost", "127.0.0.1"].includes(new URL(baseURL).hostname)) return;
     await resetDemo(page);
 });
 
