@@ -8,20 +8,31 @@ const advancedFeaturesPath = "/demo/Advanced%20Features";
 
 async function resetDemo(page: Page) {
     await page.goto("/demo");
+    expect(["localhost", "127.0.0.1"]).toContain(new URL(page.url()).hostname);
+    await page.route("**/api/seed-demo*", route => {
+        const local = ["localhost", "127.0.0.1"].includes(new URL(route.request().url()).hostname);
+        return local ? route.continue() : route.abort();
+    });
     const reset = page.getByTestId("demo-reset-button");
     await expect(reset).toBeEnabled({ timeout: 30000 });
+    await page.getByText("Demo management", { exact: true }).click();
     await reset.click();
     const dialog = page.getByRole("alertdialog");
     await expect(dialog).toBeVisible();
     const [response] = await Promise.all([
-        page.waitForResponse(value => value.url().includes("/api/seed-demo") && value.request().method() === "POST"),
+        page.waitForResponse(value =>
+            value.url().includes("/api/seed-demo") && value.request().method() === "POST"
+            && value.request().postDataJSON().force === true
+        ),
         dialog.getByRole("button", { name: "Reset", exact: true }).click(),
     ]);
     expect(response.ok(), `demo cleanup failed with HTTP ${response.status()}`).toBe(true);
     await expect(page.getByTestId("demo-reset-done")).toBeVisible({ timeout: 30000 });
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async ({ page, baseURL }) => {
+    // A forced reset would erase other visitors' edits on the shared deployment.
+    if (!baseURL || !["localhost", "127.0.0.1"].includes(new URL(baseURL).hostname)) return;
     await resetDemo(page);
 });
 

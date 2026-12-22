@@ -211,7 +211,7 @@ function handleRedo() {
                     aria-label={`Project: ${projectTitle}`}
                 >{projectTitle}</a>
             {/if}
-            {#if !phone.current}
+            {#if !phone.current && pageState.route?.id !== "/[project]" && pageState.route?.id !== "/[demoProject=demoProject]"}
             {#if desktopPage}
                 {@render databases()}
             {/if}

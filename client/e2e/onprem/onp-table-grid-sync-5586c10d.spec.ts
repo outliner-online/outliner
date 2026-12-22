@@ -16,6 +16,7 @@ test.describe("production on-premises Table and Grid rooms", () => {
         await login(page, stack);
         const title = `Data-${Date.now()}`;
         await createProject(page, title);
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         await page.getByLabel("New page name").fill("Data");
         await page.getByRole("button", { name: "Create new page" }).click();
         await expect(page).toHaveURL(new RegExp(`/${encodeURIComponent(title)}/Data$`));

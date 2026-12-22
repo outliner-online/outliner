@@ -17,6 +17,7 @@ test("a reset drains buffered upstream data to native close while the authentica
         try {
             await login(target, stack);
             await createProject(target, `Buffered-target-${Date.now()}`);
+            await target.getByRole("button", { name: "+ New page", exact: true }).click();
             await target.getByLabel("New page name").fill("Live target");
             await target.getByRole("button", { name: "Create new page" }).click();
             await expect(target).toHaveURL(/\/Live%20target$/);

@@ -28,6 +28,7 @@ test.describe("production on-premises workspace", () => {
         const title = `Local-${Date.now()}`;
         await createProject(page, title);
 
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         await page.getByLabel("New page name").fill("Inbox");
         await page.getByRole("button", { name: "Create new page" }).click();
         await expect(page).toHaveURL(new RegExp(`/${encodeURIComponent(title)}/Inbox$`));

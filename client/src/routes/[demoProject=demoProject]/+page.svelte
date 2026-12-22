@@ -26,6 +26,7 @@
     let error: string | undefined = $state(undefined);
     let seedWarning: string | undefined = $state(undefined);
     let isDestroyed = false;
+    let managementOpen = $state(false);
     let showResetConfirm = $state(false);
 
     // Reactive page list (depends on store.pagesVersion)
@@ -67,6 +68,7 @@
     async function resetDemo() {
         if (isResetting) return;
         try {
+            showResetConfirm = false;
             isResetting = true;
             resetDone = false;
             resetError = undefined;
@@ -130,40 +132,33 @@
             { label: "Demo Project" }
         ]} />
 
-        <div class="flex items-center justify-between">
-            <h1 class="text-2xl font-bold">Public Demo Project</h1>
-            <button type="button"
-                aria-label="Reset demo content"
-                onclick={() => showResetConfirm = true}
-                disabled={isResetting || isLoading}
-                data-testid="demo-reset-button"
-                aria-busy={isResetting || isLoading ? "true" : "false"}
-                class="inline-flex items-center rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 {isResetting || isLoading ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-blue-600 text-white hover:bg-blue-700'}"
-            >
-                {#if isResetting}
-                    <svg class="mr-2 h-4 w-4 animate-spin text-gray-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                    Resetting...
-                {:else}
-                    Reset demo content
-                {/if}
-            </button>
+        <h1 class="text-2xl font-bold">Public Demo Project</h1>
+        <div class="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-600">
+            <p>This shared demo resets every 24 hours.</p>
+            <details bind:open={managementOpen} class="relative" name="project-controls">
+                <summary class="cursor-pointer rounded-md border border-gray-300 px-3 py-2">Demo management</summary>
+                <button type="button"
+                    onclick={() => { managementOpen = false; showResetConfirm = true; }}
+                    disabled={isResetting || isLoading}
+                    data-testid="demo-reset-button"
+                    aria-busy={isResetting || isLoading}
+                    class="absolute left-0 z-10 mt-1 w-48 rounded-md border border-gray-200 px-3 py-2 text-left shadow-lg {isResetting || isLoading ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-white text-red-700 hover:bg-red-50'}"
+                >Reset demo content</button>
+            </details>
+            {#if isResetting}
+                <span role="status">Resetting...</span>
+            {/if}
         </div>
         <ConfirmDialog
             bind:isOpen={showResetConfirm}
             title="Reset Demo Content"
-            message="This action will erase all current edits and reset the demo for all visitors. This cannot be undone. Are you sure?"
+            message={`Reset “${demoProject}”? This will erase all current edits for everyone sharing this demo. This cannot be undone.`}
             confirmText="Reset"
             cancelText="Cancel"
             isDestructive={true}
             onConfirm={resetDemo}
             onCancel={() => { showResetConfirm = false; }}
         />
-        <p class="mt-1 text-sm text-gray-500">
-            This is a public, collaborative demo project. Each page demonstrates a group of features. Content resets every 24 hours, or immediately with the reset button.
-        </p>
         {#if resetDone}
             <p class="mt-1 text-sm text-green-600" data-testid="demo-reset-done" role="status" aria-live="polite">
                 Demo content has been reset.
@@ -213,6 +208,7 @@
                  validation remounts the list against the new document. -->
             {#key store.project.ydoc.guid}
                 <PageList
+                    canWrite={!isResetting}
                     currentUser="anonymous"
                     project={store.project}
                     projectName={demoProject}
