@@ -2,8 +2,8 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import { expect } from "chai";
 import fs from "fs-extra";
 import * as Y from "yjs";
-import type { DocumentSubmission } from "../src/document-journal.js";
 import { createDocumentLoader, createDocumentStore } from "../src/persistence.js";
+import { change, project, room, submission } from "./document-journal-fixture.js";
 import {
     AclStore,
     startTestServer,
@@ -12,36 +12,6 @@ import {
     type TestServer,
     waitFor,
 } from "./server-create-table-fixture.js";
-
-const project = "journal-project";
-const room = `projects/${project}`;
-const otherRoom = "projects/other-project";
-
-function submission(
-    submissionId: string,
-    update: Uint8Array,
-    overrides: Partial<DocumentSubmission> = {},
-): DocumentSubmission {
-    return {
-        submissionId,
-        update,
-        actorId: "human-1",
-        actorType: "human",
-        principal: "uid-1",
-        source: "trusted-writer",
-        ...overrides,
-    };
-}
-
-function change(doc: Y.Doc, mutate: () => void): Uint8Array {
-    let update: Uint8Array | undefined;
-    doc.once("update", (bytes: Uint8Array) => {
-        update = bytes;
-    });
-    mutate();
-    if (!update) throw new Error("Expected update");
-    return update;
-}
 
 describe("Production document journal (#6238)", function() {
     this.timeout(30000);
@@ -63,58 +33,6 @@ describe("Production document journal (#6238)", function() {
         await stopTestServer(server);
         server = undefined;
         await fs.remove(dir);
-    });
-
-    it("REQ-001/002/004 retains exact ordered mixed-actor evidence across checkpoint, retry, restart and purge", async () => {
-        let persistence = await open();
-        const doc = new Y.Doc();
-        doc.getText("body").insert(0, "baseline");
-        await createDocumentStore(persistence)(room, doc);
-        const stale = (await createDocumentLoader(persistence)(room))!;
-        const insert = change(doc, () => doc.getText("body").insert(8, "!"));
-        const remove = change(doc, () => doc.getText("body").delete(0, 1));
-        const entries = [submission("first", insert, { receivedAt: 100 }), submission("second", remove, {
-            actorId: "agent-1",
-            actorType: "agent",
-            principal: "uid-agent",
-            receivedAt: 101,
-        }), submission("third", insert, { actorId: "system", actorType: "system", principal: null, receivedAt: 102 })];
-        const sequences = await Promise.all(
-            entries.map(entry => Promise.resolve().then(() => persistence.append(project, room, entry))),
-        );
-        expect(sequences).to.deep.equal([1, 2, 3]);
-        expect(persistence.append(project, room, { ...entries[0], receivedAt: 200 })).to.equal(1);
-        for (const altered of [{ actorId: "different" }, { actorType: "agent" as const }, { principal: null }, {
-            principal: "other",
-        }, { source: "other" }, { update: remove }]) {
-            expect(() => persistence.append(project, room, { ...entries[0], ...altered })).to.throw(
-                "Conflicting submission identity",
-            );
-        }
-        persistence.append("other-project", otherRoom, entries[0]);
-        const replay = (await createDocumentLoader(persistence)(room))!;
-        expect(replay.getText("body").toString()).to.equal("aseline!");
-        // Replace the snapshot with a stale copy from before any accepted update.
-        await createDocumentStore(persistence)(room, stale);
-        persistence = await reopen();
-        const journal = persistence.readJournal(project, room);
-        expect(journal.baselineVerified).to.equal(false);
-        expect(journal.checkpointSequence).to.equal(3);
-        expect(journal.records).to.deep.equal(
-            entries.map((entry, i) => ({
-                ...entry,
-                update: Buffer.from(entry.update),
-                sequence: i + 1,
-                principalUnknown: entry.principal === null,
-            })),
-        );
-        expect((await createDocumentLoader(persistence)(room))!.getText("body").toString()).to.equal("aseline!");
-        expect(() => persistence.readJournal("other-project", room)).to.throw("Invalid document scope");
-        persistence.purgeDocument(project, room);
-        persistence = await reopen();
-        expect(await createDocumentLoader(persistence)(room)).to.equal(undefined);
-        expect(persistence.readJournal(project, room).records).to.deep.equal([]);
-        expect(persistence.readJournal("other-project", otherRoom).records).to.have.length(1);
     });
 
     it("REQ-003/004 recovers dependency-blocked submissions and rolls back interrupted checkpoint publication", async () => {

@@ -874,14 +874,13 @@ export async function startServer(
         // Observation leases must leave while Hocuspocus can still perform
         // their normal/orphan-safe direct-connection release.
         await kanbanObservations.dispose();
-        if (typeof (hocuspocus as unknown as { destroy?: () => void; }).destroy === "function") {
-            (hocuspocus as unknown as { destroy?: () => void; }).destroy?.();
-        } else {
-            hocuspocus.closeConnections();
-        }
-        return new Promise<void>((resolve) => {
-            server.close(() => resolve());
-        });
+        // HTTP shutdown alone does not wait for upgraded sockets. Keep the
+        // maintenance fence until cached rooms can no longer serve clients.
+        const closed = new Promise<void>(resolve => server.close(() => resolve()));
+        const disconnected = new Promise<void>(resolve => wss.close(() => resolve()));
+        for (const client of wss.clients) client.close(1001, "Server shutting down");
+        await Promise.all([closed, disconnected, hocuspocus.destroy()]);
+        persistence?.db?.close();
     };
 
     return {

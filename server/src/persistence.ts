@@ -24,10 +24,11 @@ export async function createPersistence(config: Config): Promise<JournalPersiste
         fs.mkdirSync(dir, { recursive: true });
     }
 
-    // Note: the extension opens its database in onConfigure (i.e. when
-    // Hocuspocus is configured), so `persistence.db` does not exist yet here.
-    // The schedule index is created in startServer once it does.
-    return new JournalPersistence(dbPath);
+    // Acquire the lifetime fence before Hocuspocus dispatches asynchronous
+    // extension hooks or either server can start accepting connections.
+    const persistence = new JournalPersistence(dbPath);
+    await persistence.onConfigure();
+    return persistence;
 }
 
 /**

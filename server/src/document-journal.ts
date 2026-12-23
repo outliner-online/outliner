@@ -1,8 +1,9 @@
 import { SQLite } from "@hocuspocus/extension-sqlite";
-import type { fetchPayload, storePayload } from "@hocuspocus/server";
+import type { fetchPayload, onLoadDocumentPayload, storePayload } from "@hocuspocus/server";
 import type Database from "better-sqlite3";
 import * as Y from "yjs";
-import { parseRoom } from "./room-validator.js";
+import { openDocumentDatabase } from "./document-database.js";
+import { parseRoom, retirementKey } from "./room-validator.js";
 
 export interface DocumentSubmission {
     submissionId: string;
@@ -32,6 +33,13 @@ export class JournalPersistence extends SQLite {
     constructor(database: string) {
         super({ database });
         this.configuration.schema += `;
+            CREATE TABLE IF NOT EXISTS purged_documents (name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS retired_room_keys (name TEXT PRIMARY KEY);
+            CREATE TRIGGER IF NOT EXISTS prevent_document_recreation BEFORE INSERT ON documents
+            WHEN EXISTS (SELECT 1 FROM purged_documents WHERE name = NEW.name)
+            BEGIN
+                SELECT RAISE(ABORT, 'Document permanently purged');
+            END;
             CREATE TABLE IF NOT EXISTS document_journal_boundaries (
                 name TEXT PRIMARY KEY REFERENCES documents(name) ON DELETE CASCADE,
                 checkpointSequence INTEGER NOT NULL DEFAULT 0,
@@ -62,11 +70,18 @@ export class JournalPersistence extends SQLite {
     }
 
     async onConfigure() {
-        await super.onConfigure();
-        const db = this.database();
-        db.pragma("foreign_keys = ON");
-        db.pragma("secure_delete = ON");
-        db.pragma("synchronous = FULL");
+        if (this.db?.open) return;
+        const db = openDocumentDatabase(this.configuration.database);
+        try {
+            db.pragma("foreign_keys = ON");
+            db.pragma("secure_delete = ON");
+            db.pragma("synchronous = FULL");
+            db.exec(this.configuration.schema);
+            this.db = db;
+        } catch (error) {
+            db.close();
+            throw error;
+        }
     }
 
     private database(): Database.Database {
@@ -134,6 +149,7 @@ export class JournalPersistence extends SQLite {
     private checkpoint(name: string, state: Uint8Array) {
         const db = this.database();
         db.transaction(() => {
+            this.assertActive(db, name);
             const records = this.records(db, name);
             // A replacement snapshot can predate an accepted submission. Include
             // every accepted update so that neither integrated nor pending changes
@@ -151,6 +167,7 @@ export class JournalPersistence extends SQLite {
         this.checkRoom(projectId, documentName);
         const db = this.database();
         return db.transaction(() => {
+            this.assertActive(db, documentName);
             const first = db.prepare(
                 `SELECT ${evidenceColumns} FROM document_journal WHERE name = ? AND submissionId = ?`,
             )
@@ -205,9 +222,21 @@ export class JournalPersistence extends SQLite {
         }))();
     }
 
-    /** Permanently remove the source snapshot and all associated evidence. */
-    purgeDocument(projectId: string, documentName: string) {
-        this.checkRoom(projectId, documentName);
-        this.database().prepare("DELETE FROM documents WHERE name = ?").run(documentName);
+    // A missing snapshot normally creates an empty live room, which would
+    // accept a returning client's entire offline state during initial sync.
+    async onLoadDocument(data: onLoadDocumentPayload) {
+        this.assertActive(this.database(), data.documentName);
+        await super.onLoadDocument(data);
+    }
+
+    private assertActive(db: Database.Database, name: string) {
+        const key = retirementKey(name);
+        // Other exact rows explicitly retained at purge remain independent.
+        if (
+            key && db.prepare(`SELECT 1 FROM retired_room_keys WHERE name = ?
+            AND NOT EXISTS (SELECT 1 FROM documents WHERE name = ?)`).get(key, name)
+        ) {
+            throw new Error("Document permanently purged");
+        }
     }
 }

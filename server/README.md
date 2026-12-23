@@ -197,3 +197,51 @@ and Java installed.
 firebase emulators:exec --project demo-agent-6217 --only auth,firestore \
   'NODE_ENV=test SERVER_TEST_FILES_ONLY=1 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:59099 FIRESTORE_EMULATOR_HOST=127.0.0.1:58080 bash scripts/run-server-test-command.sh tests/agent-accounts.emulator.ts'
 ```
+
+## Permanent removal of one SQLite document
+
+Leaving a project, including removal of its last Firestore membership, retains
+the SQLite source and its journal. Legacy container access can also exist.
+Snapshot replacement and undoable edits retain the journal too.
+
+Only a storage operator with filesystem write access to the authoritative
+database should perform this irreversible operation. Verify the exact source
+is approved for retirement and stop its writers before running the command.
+Both supported SQLite servers hold a shared SQLite read lock on the adjacent
+`.maintenance` file for the connection lifetime, including idle periods.
+Purge must acquire an exclusive lock before opening the source. A conflicting
+open fails. Closing the database or exiting the process releases the lock.
+Leave the sidecar in place, even after a crash.
+
+Use a stable local directory with working SQLite file locks, shared by every
+process accessing this database. Mount the whole directory. The server
+resolves symlinks, rejects hard links and checks Linux mount information to
+reject individual file mounts. Keep the files in place while open. Old server
+versions and independent SQLite clients do not participate in this protocol.
+The command cannot establish that those clients have stopped.
+
+From the built server directory, supply the existing SQLite file initialized
+by this version, the decoded project ID and the exact stored room name.
+For example, to retire one table in an isolated fixture, run
+
+```sh
+node dist/server/src/scripts/purge-document.js /path/to/fixture/database.sqlite example projects/example/tables/one --permanently-purge
+```
+
+Room names are exact SQLite keys. Quote historical names containing query
+suffixes or other shell metacharacters. If multiple stored names decode to
+the same project and table, the command refuses by default. After verifying
+the other rows should survive, append `--preserve-other-spellings` to retire
+just the specified row. The other existing spellings remain independent and
+writable. The retired name and new spellings of that identity are blocked.
+Retiring a project room leaves its table rooms intact.
+
+The transaction removes the source, replay boundary and journal records
+together and retains room identifiers for enforcement. SQLite secure deletion
+is enabled and WAL mode requires successful truncating checkpoints before
+and after the transaction. A failed final checkpoint returns nonzero even
+though the deletion has committed. Keep the database offline and verify the
+checkpoint before resuming service. These measures address recovery from
+the active SQLite store. They provide no forensic media-erasure guarantee.
+Independent backups, filesystem snapshots and offline client copies have
+separate lifecycles. Reapply retirements before serving a restored backup.
