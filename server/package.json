@@ -22,6 +22,9 @@
         "test:prepared": "bash ../scripts/run-server-test-command.sh"
     },
     "overrides": {
+        "jwks-rsa": {
+            "lru-cache": "11.6.0"
+        },
         "yjs": "13.6.33"
     },
     "dependencies": {
