@@ -1,0 +1,130 @@
+# Operator entry only. Set PR and HEAD_SHA to the reviewed PR number and full head.
+# GitHub attaches checks before running guards. Never select a PR ref in the UI.
+# Run in Bash with errexit enabled. Recheck main before dispatch.
+# [[ $PR =~ ^[1-9][0-9]{0,9}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || exit 1
+# main_sha=$(gh api repos/outliner-online/outliner/branches/main --jq .commit.sha) || exit 1
+# [[ $main_sha =~ ^[0-9a-f]{40}$ && $main_sha != "$HEAD_SHA" ]] || exit 1
+# gh workflow run supplemental-core-8.yml --repo outliner-online/outliner --ref main -f pr="$PR" -f head="$HEAD_SHA"
+name: Supplemental Chromium core-8
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open Outliner PR targeting main
+        required: true
+        type: string
+      head:
+        description: Exact lowercase PR head SHA (dispatch from main only)
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      PR: ${{ inputs.pr }}
+      TARGET: ${{ inputs.head }}
+    steps:
+      - name: Validate dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == outliner-online/outliner ]]
+          [[ $GITHUB_REF == refs/heads/main && $GITHUB_REF_PROTECTED == true ]]
+          [[ $GITHUB_RUN_ATTEMPT == 1 && $PR =~ ^[1-9][0-9]{0,9}$ ]]
+          [[ $TARGET =~ ^[0-9a-f]{40}$ && $TARGET != "$GITHUB_SHA" ]]
+      - name: Bind to current product head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e '.state == "open" and .number == (env.PR | tonumber)
+              and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY
+              and .head.sha == env.TARGET' >/dev/null
+      - uses: actions/checkout@v7
+        with:
+          path: trusted
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: product
+          ref: ${{ inputs.head }}
+          persist-credentials: false
+      - name: Verify both checkouts
+        run: |
+          test "$(git -C trusted rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$TARGET"
+          echo "supplemental repo=$GITHUB_REPOSITORY pr=$PR workflow=$GITHUB_SHA checkout=$TARGET run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT project=core-8"
+      - name: Build disposable runtime from trusted files only
+        working-directory: trusted
+        run: |
+          ctx=$(mktemp -d)
+          cp .github/container/Dockerfile.e2e-runtime "$ctx/Dockerfile"
+          cp scripts/install-test-container-os-packages.sh "$ctx/install-os.sh"
+          cp scripts/verify-test-container-os-tools.sh "$ctx/verify-os.sh"
+          docker build -t local-diagnostic "$ctx"
+      - name: Run isolated Chromium core-8
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only emit fixed diagnostic hints. Container exit codes are not CI evidence.
+          rc=0
+          tar -C product --exclude=.git -cf - . 2>/dev/null |
+            docker run --log-driver=none --rm -i --init --security-opt=no-new-privileges --shm-size=1g \
+              -e CI=true -e TEST_ENV=localhost -e DISPLAY=:99 -e E2E_BROWSER=chromium \
+              -e E2E_PROJECT=core-8 -e E2E_EXECUTION_ID="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -e DISABLE_POSTHOG=true -e VITE_DISABLE_FLUID_TELEMETRY=true \
+              local-diagnostic bash -euo pipefail -c '
+                failure=70
+                failed() {
+                  rc=$?
+                  case "$rc" in
+                    130|137|143) exit "$rc" ;;
+                    124) if [[ $failure == 71 ]]; then exit 124; fi ;;
+                  esac
+                  exit "$failure"
+                }
+                trap failed ERR
+                tar -xf -
+                mkdir -p job_logs
+                python3 -m venv /tmp/venv
+                export PATH="/tmp/venv/bin:$PATH"
+                pip install loguru==0.7.3 PyYAML==6.0.3
+                npm install --prefix /tmp/tools node@22
+                export PATH="/tmp/tools/node_modules/.bin:$PATH"
+                [[ $(node -p process.versions.node) == 22.* ]]
+                npm install --prefix /tmp/tools "firebase-tools@$(cat .firebase-tools-version)"
+                for dir in . client server functions; do
+                  (cd "$dir" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci)
+                done
+                ln -sfn ../client/node_modules shared/node_modules
+                export PATH="$PWD/node_modules/.bin:$PATH" NODE_ENV=test
+                (cd client && node node_modules/playwright/cli.js install chromium)
+                (cd server && npm run build && test -s dist/server/src/index.js)
+                node -e "console.log(JSON.stringify({startedAt:new Date(),project:process.env.E2E_PROJECT,executionId:process.env.E2E_EXECUTION_ID}))" >job_logs/execution-context.json
+                bash scripts/ci/run-e2e-startup.sh
+                python3 scripts/ci/verify-startup-evidence.py --require-success
+                cd client
+                failure=71
+                timeout -k 10s 20m npm run github:test:e2e -- --project=core-8
+              ' >/dev/null 2>&1 || rc=$?
+          case "$rc" in
+            0)   hint="phase=core-8 outcome=success" ;;
+            70)  hint="phase=setup outcome=failure" ;;
+            71)  hint="phase=core-8 outcome=failure" ;;
+            124) hint="phase=core-8 outcome=timeout" ;;
+            130|137|143) hint="phase=unknown outcome=interrupted" ;;
+            *)   hint="phase=runtime outcome=failure" ;;
+          esac
+          echo "supplemental $hint"
+          exit "$rc"
+      - name: Record supplemental outcome
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: echo "supplemental run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT outcome=$RESULT"
