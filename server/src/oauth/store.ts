@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { type Firestore, getFirestore } from "firebase-admin/firestore";
 import { LRUCache } from "lru-cache";
+import { validateAgentGrant } from "./agent-grants.js";
 import {
     getOAuthAuthorizationCodeTtlSeconds,
     getOAuthPendingRequestTtlSeconds,
@@ -72,6 +73,8 @@ export function clearOAuthInMemoryStoresForTests(): void {
 
 export interface RefreshTokenStore {
     issue(input: OAuthGrant): Promise<string>;
+    /** Agent grants are validated and their refresh records replaced in the same transaction. */
+    rotate?(token: string, clientId?: string): Promise<{ record: RefreshTokenRecord; token?: string; } | undefined>;
     /**
      * Atomically validates and revokes a refresh token in one transaction,
      * returning the pre-revocation record iff it was valid (not already
@@ -94,22 +97,54 @@ export function createFirestoreRefreshTokenStore(firestoreInstance?: Firestore):
     const db = () => firestoreInstance || getFirestore();
     const collection = () => db().collection("oauthRefreshTokens");
 
+    function newRecord({ uid, clientId, scope, agentGrant }: OAuthGrant) {
+        const token = generateOpaqueToken();
+        const now = Date.now();
+        const record: RefreshTokenRecord = {
+            tokenHash: hashToken(token),
+            ...(agentGrant && { agentGrant }),
+            uid,
+            clientId,
+            scope,
+            createdAt: now,
+            expiresAt: now + getOAuthRefreshTokenTtlSeconds() * 1000,
+            revoked: false,
+        };
+        return { token, record };
+    }
+
     return {
-        async issue({ uid, clientId, scope, agentGrant }) {
-            const token = generateOpaqueToken();
-            const now = Date.now();
-            const record: RefreshTokenRecord = {
-                tokenHash: hashToken(token),
-                ...(agentGrant && { agentGrant }),
-                uid,
-                clientId,
-                scope,
-                createdAt: now,
-                expiresAt: now + getOAuthRefreshTokenTtlSeconds() * 1000,
-                revoked: false,
-            };
-            await collection().add(record);
+        async issue(grant) {
+            const { token, record } = newRecord(grant);
+            if (grant.agentGrant) {
+                await db().runTransaction(async tx => {
+                    if (!await validateAgentGrant(grant, tx)) throw new Error("invalid_grant");
+                    tx.create(collection().doc(), record);
+                });
+            } else {
+                await collection().add(record);
+            }
             return token;
+        },
+
+        async rotate(token, clientId) {
+            return db().runTransaction(async tx => {
+                const snapshot = await tx.get(collection().where("tokenHash", "==", hashToken(token)).limit(1));
+                if (snapshot.empty) return undefined;
+                const doc = snapshot.docs[0];
+                const record = doc.data() as RefreshTokenRecord;
+                if (record.revoked || record.expiresAt < Date.now()) return undefined;
+                if (!record.agentGrant) {
+                    tx.update(doc.ref, { revoked: true });
+                    return { record };
+                }
+                if (!await validateAgentGrant(record, tx) || record.expiresAt < Date.now()) return undefined;
+                if (clientId && record.clientId !== clientId) return undefined;
+                const replacement = newRecord(record);
+                tx.update(doc.ref, { revoked: true });
+                tx.create(collection().doc(), replacement.record);
+                return { record, token: replacement.token };
+            });
         },
 
         async consumeAndRevoke(token) {
