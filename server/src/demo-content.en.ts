@@ -42,7 +42,9 @@ export function demoContentEn(): DemoLocaleContent {
                 lines: [
                     "Welcome to the Outliner Demo!",
                     "This is a public, collaborative demo project. Anyone can edit it, and the content resets every 24 hours.",
-                    'You can also reset the content right now with the "Reset demo content" button at the top of the demo project page.',
+                    "Select the project name to return to Pages. Choose + New page, type a name and press Enter to open it or Escape to cancel.",
+                    "Try View → Title and View → List. Your sort order and layout are saved in this browser.",
+                    "Open Demo management → Reset demo content and choose Cancel to leave the demo unchanged. Confirming erases current edits for everyone sharing this demo.",
                     "Each page of this project demonstrates a group of features. Follow the links below to take the tour.",
                     "Feature tour:",
                     "  [Formatting]: bold, italic, strike-through, code, and links.",
@@ -203,12 +205,14 @@ export function demoContentEn(): DemoLocaleContent {
                 key: "search and commands",
                 title: "Search and Commands",
                 lines: [
-                    "Use the Search button at the top of a page to search across the whole project.",
+                    "On desktop, use Search pages in the header to jump to a page. Choose Find and Replace beside the title to search text.",
+                    "Open + Insert beside the title to add an item, image or database. Press Enter while editing to create the next item.",
+                    "Open Page actions for Graph View, History / Diff and Keyboard Shortcuts.",
                     "Recent searches are remembered for quick access.",
                     "The inline command palette opens when you type / inside an item.",
                     'Replace only rewrites item text; page titles stay untouched unless you tick "Include page titles".',
                     "With that option on, renaming a page is confirmed first, and the open page follows its new name.",
-                    "Breadcrumbs at the top of each page let you jump back to the project or home.",
+                    "Select the project name in the header to return to the page list. Databases opens the database sidebar.",
                 ],
             },
             {
@@ -463,6 +467,10 @@ export function demoContentEn(): DemoLocaleContent {
                             { text: "[ ] This is a pending task" },
                             { text: "[x] This is a completed task" },
                         ],
+                    },
+                    {
+                        text:
+                            "On a phone, tap this line and try Add → Below, then Undo. Use the dots beside the title for page actions. Tap page search to finish editing.",
                     },
                     {
                         text:

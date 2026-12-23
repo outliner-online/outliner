@@ -162,6 +162,15 @@ test(
         await titleCell.locator("button.cell-value").click();
         await titleCell.locator("textarea.cell-input").fill("true title");
         await titleCell.locator("textarea.cell-input").press("Enter");
+        // Replace All deduplicates by physical cell. Either placement can supply
+        // the match, and refreshed rows render before write authority resolves.
+        for (const view of [fixture.gridA, fixture.gridB]) {
+            const row = view.getByTestId("yjs-table-grid").locator(`tr[data-record-id="${fixture.recordId}"]`);
+            await expect(row.locator('td[data-col="title"] button.cell-value')).toHaveText("true title");
+            const checkbox = row.locator('td[data-col="done"] input[type="checkbox"]');
+            await expect(checkbox).toBeChecked();
+            await expect(checkbox).toBeEnabled();
+        }
         await openSearch(page, "true", "settled");
         await confirmReplaceAll(page);
         await expect(page.getByTestId("replace-status")).toHaveText(

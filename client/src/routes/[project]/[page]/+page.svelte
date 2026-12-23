@@ -18,9 +18,7 @@ import { goto } from "$app/navigation";
     import { iterateItems } from "../../../utils/itemTraversal";
 import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     import { findPageByName as sharedFindPageByName } from "../../../utils/pageUtils";
-    import { projectPageRoute, projectPageScheduleRoute } from "../../../lib/publicProject";
-    import { projectGraphRoute } from "../../../lib/managementPaths";
-    import { isOnPrem } from "../../../lib/deployment";
+    import { projectPageRoute } from "../../../lib/publicProject";
     import { getAuthorizedClientByProjectTitle } from "../../../lib/yjsService.svelte";
     const logger = getLogger("+page");
 
@@ -600,28 +598,6 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 </svelte:head>
 
 <main class="w-full min-w-0 px-4 py-8 md:px-8" data-testid="fluid-page-main">
-    <div class="mb-4">
-        <!-- Page identity lives in two places only: the global toolbar names the
-             project, the editor below owns the editable page title. This row
-             carries actions, never identity. -->
-        <div class="flex items-center justify-end">
-            <div class="flex items-center space-x-2" data-testid="page-toolbar">
-                <button type="button"
-                    onclick={toggleSearchPanel}
-                    class="search-btn px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-                    data-testid="search-toggle-button"
-                    aria-label="Toggle Search Panel"
-                    aria-expanded={isSearchPanelVisible ? "true" : "false"}
-                >
-                    Search
-                </button>
-                {#if !isOnPrem}
-                    <a href={projectPageScheduleRoute(projectName, pageName)} class="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Schedule</a>
-                {/if}
-                <a href={projectGraphRoute(projectName)} data-testid="graph-view-button" class="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 inline-block text-center" style="text-decoration:none; display:inline-flex; align-items:center;">Graph View</a>
-            </div>
-        </div>
-    </div>
 
     <!-- Auth Component -->
     <div class="auth-section mb-6">
@@ -637,6 +613,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         <!-- Always mount OutlinerBase, switch display internally based on pageItem presence -->
         {#key lastReset}
             <OutlinerBase
+                pageActions={{ demo: false, searching: isSearchPanelVisible, toggleSearch: toggleSearchPanel }}
                 pageItem={store.currentPage}
                 projectName={projectName || ""}
                 pageName={pageName || ""}
@@ -732,3 +709,9 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         <!-- no-op: avoid misleading SSR/hydration fallback message -->
     {/if}
 </main>
+
+<style>
+@media (max-width: 768px) {
+    main { padding-block-start: 12px; }
+}
+</style>

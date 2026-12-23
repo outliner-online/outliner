@@ -36,7 +36,14 @@ import { isPublicProject } from "../lib/publicProject";
     import { isOnPrem } from "../lib/deployment";
 
 
-    let { isOpen = $bindable(true) } = $props();
+    import { MediaQuery } from "svelte/reactivity";
+    import LoginStatusIndicator from "./LoginStatusIndicator.svelte";
+    import { commandPaletteStore } from "../stores/CommandPaletteStore.svelte";
+    const phone = new MediaQuery("(max-width: 768px)");
+    let { isOpen = $bindable(true), onDatabases }: {
+        isOpen?: boolean;
+        onDatabases?: () => void;
+    } = $props();
 
     // Determine if we should show dev tools
     const isDevEnv = import.meta.env.DEV ||
@@ -280,6 +287,16 @@ import { isPublicProject } from "../lib/publicProject";
 
 <aside class="sidebar" class:open={isOpen} aria-label="Main Sidebar" inert={!isOpen} aria-hidden={!isOpen ? "true" : "false"}>
     <div class="sidebar-content">
+        {#if phone.current}
+            <div class="phone-navigation">
+                <LoginStatusIndicator />
+                <button type="button" onclick={onDatabases}>Databases</button>
+                <button type="button" disabled={!store.currentPage} onclick={() => {
+                    isOpen = false;
+                    commandPaletteStore.insert("yjstable");
+                }}>Add Database</button>
+            </div>
+        {/if}
         <h2 class="sidebar-title">Sidebar</h2>
 
 
@@ -1109,5 +1126,12 @@ import { isPublicProject } from "../lib/publicProject";
         font-size: 0.7rem;
         font-weight: 600;
         white-space: nowrap;
+    }
+    .phone-navigation { display: grid; gap: 4px; margin-bottom: 12px; }
+    .phone-navigation :global(.login-status-indicator) { min-height: 44px; }
+    .phone-navigation button { min-height: 44px; text-align: left; }
+    @media (max-width: 768px) {
+        .sidebar.open { transform: none; }
+        .sidebar { top: var(--toolbar-height); height: calc(100dvh - var(--toolbar-height)); z-index: 9999; }
     }
 </style>

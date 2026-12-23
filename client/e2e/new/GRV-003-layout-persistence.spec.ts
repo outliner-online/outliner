@@ -47,6 +47,7 @@ test.describe("GRV-0002: Graph view layout persistence", () => {
         test.setTimeout(120000); // Increase timeout for this test to accommodate long retry loops under load
 
         // Click the graph view button to navigate to the graph page
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await page.click('[data-testid="graph-view-button"]');
 
         // Wait for page transition (shorten timeout for debugging)

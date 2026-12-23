@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import {
     assertRecovered,
@@ -53,8 +54,10 @@ test("the Compose artifact refuses unauthorized access and preserves canonical s
     await page.getByRole("link", { name: /Create New Outliner/ }).click();
     await page.getByLabel("Outliner Name").fill(title);
     await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("button", { name: "+ New page", exact: true }).click();
     await page.getByLabel("New page name").fill("Release 1.0");
     await page.getByRole("button", { name: "Create new page" }).click();
+    await openInsert(page);
     await page.getByTestId("add-item-button").click();
     await page.getByTestId("outliner-base").locator(".outliner-item[data-item-id]").nth(1).click();
     await page.keyboard.type("Retained by Compose");

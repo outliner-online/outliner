@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 
 // Firebase UIDs can contain arbitrary prefixes but are limited to 128 characters.
-const agentId = z.string().regex(/^agent:[0-9a-f]{128}$/);
+export const agentId = z.string().regex(/^agent:[0-9a-f]{128}$/);
 const name = z.string().trim().min(1);
 const accountSchema = z.object({
     id: agentId,
@@ -51,11 +51,12 @@ export function isAgentId(id: string) {
 }
 
 // An unavailable identity or storage backend must never yield authority.
-export async function lookupActiveAgent(id: string) {
+export async function lookupActiveAgent(id: string, owner?: Owner) {
     if (!isAgentId(id)) return undefined;
     try {
         const account = accountSchema.parse((await accounts().doc(id).get()).data());
         if (account.id !== id || account.state !== "active") return undefined;
+        if (owner && !belongsTo(account, owner)) return undefined;
         const user = await getAuth().getUser(account.ownerUid);
         if (user.disabled || marker(user) !== account.incarnation) return undefined;
         return metadata(account);

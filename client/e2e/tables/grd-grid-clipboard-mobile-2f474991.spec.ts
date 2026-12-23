@@ -1,5 +1,6 @@
 /** @feature GRD-2f474991 */
 import { devices, expect, type Locator, type Page, test } from "@playwright/test";
+import { openMobileDatabasePanel } from "../utils/mobileDatabase";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
 import { TouchGestures } from "../utils/touchGestures";
@@ -9,13 +10,7 @@ test.use({ ...devices["Pixel 7"], hasTouch: true });
 
 /** Inserts a private "blank" preset Table+Grid (title text, done checkbox) on the first item, never touching the shared demo project. */
 async function createBlankTableGrid(page: Page): Promise<Locator> {
-    await page.locator(".outliner-item").first().click();
-    await page.waitForTimeout(300);
-    const addDatabaseBtn = page.getByTestId("main-toolbar").locator(".add-database-btn").last();
-    await expect(addDatabaseBtn).toBeVisible({ timeout: 10000 });
-    await addDatabaseBtn.click();
-    const createPanel = page.getByTestId("yjs-table-create-panel").first();
-    await expect(createPanel).toBeVisible({ timeout: 10000 });
+    const createPanel = await openMobileDatabasePanel(page);
     await createPanel.getByTestId("yjs-table-name-input").fill("ClipboardMobileTest");
     await createPanel.getByTestId("yjs-table-preset-select").selectOption("blank");
     await createPanel.getByTestId("yjs-table-create").click();

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
 
@@ -19,6 +20,7 @@ test.describe("Page Creation and Reload Persistence", () => {
 
         // 3. Create a new page via UI
         const newPageName = `Persistence Test Page ${Date.now()}`;
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         const pageNameInput = page.locator('input[placeholder="New page name"]');
         await expect(pageNameInput).toBeVisible();
         await pageNameInput.fill(newPageName);
@@ -41,6 +43,7 @@ test.describe("Page Creation and Reload Persistence", () => {
 
         // 5. Add some content
         // Click "Add Item" button in the toolbar to create the first item
+        await openInsert(page);
         await page.getByTestId("add-item-button").click();
 
         // Wait for the outliner item with data-item-id to appear in the MAIN outliner

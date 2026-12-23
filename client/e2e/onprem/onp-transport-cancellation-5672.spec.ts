@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { createProject, login, stackFor } from "./helpers";
 import type { OnPremProductionStack } from "./onpremProductionStack";
@@ -25,6 +26,7 @@ test.describe("production on-premises transport cancellation", () => {
         const title = `Independent-${Date.now()}`;
         const beforeTunnel = stack.transportSnapshot().length;
         await createProject(unrelated, title);
+        await unrelated.getByRole("button", { name: "+ New page", exact: true }).click();
         await unrelated.getByLabel("New page name").fill("Live peer");
         await unrelated.getByRole("button", { name: "Create new page" }).click();
         await expect(unrelated).toHaveURL(/\/Live%20peer$/);
@@ -49,6 +51,7 @@ test.describe("production on-premises transport cancellation", () => {
         expect(cancellation.id).toBe(headers.id);
         expect(stack.isTunnelOpen(unrelatedTunnel!.id)).toBe(true);
 
+        await openInsert(unrelated);
         await unrelated.getByTestId("add-item-button").click();
         const item = unrelated.getByTestId("outliner-base").locator(".outliner-item[data-item-id]").nth(1);
         await item.click();

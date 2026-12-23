@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { store } from "../../../stores/store.svelte";
 import { yjsStore } from "../../../stores/yjsStore.svelte";
@@ -192,7 +192,9 @@ describe("Demo Page View", () => {
         // Actions and the state message stay.
         expect(screen.getByTestId("demo-page-toolbar")).toBeInTheDocument();
         expect(screen.getByTestId("search-toggle-button")).toBeInTheDocument();
-        expect(screen.getByTestId("graph-view-button")).toBeInTheDocument();
+        expect(screen.queryByTestId("graph-view-button")).not.toBeInTheDocument();
+        await fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+        expect(screen.getByTestId("graph-view-button")).toHaveAttribute("href", "/demo/-/graph");
         expect(
             screen.getByText("This is a public, collaborative demo space. Content resets every 24 hours."),
         ).toBeInTheDocument();

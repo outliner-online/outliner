@@ -102,10 +102,13 @@ test.describe("Grid touch edge-scroll ownership and invalidation", () => {
             { x: gridBox.x + gridBox.width - 2, y: titleBox!.y + titleBox!.height / 2 },
             async contact => {
                 await expect.poll(() => grid.evaluate((node: HTMLElement) => node.scrollLeft)).toBeGreaterThan(0);
-                await contact.move({
-                    x: gridBox.x + gridBox.width / 2,
-                    y: titleBox!.y + titleBox!.height / 2,
-                });
+                // The edge loop can scroll the opposite handle offscreen before
+                // the first poll. Keep the owner down and drag back to a known
+                // origin so the second real contact can hit that handle.
+                const y = titleBox!.y + titleBox!.height / 2;
+                await contact.move({ x: gridBox.x + 2, y });
+                await expect.poll(() => grid.evaluate((node: HTMLElement) => node.scrollLeft)).toBe(0);
+                await contact.move({ x: gridBox.x + gridBox.width / 2, y });
                 await page.waitForTimeout(100);
                 const otherHandle = grid.getByRole("button", { name: "Resize selection from start" });
                 const before = await grid.locator("td.grid-selected").evaluateAll(cells =>

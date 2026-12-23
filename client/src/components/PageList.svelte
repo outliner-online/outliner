@@ -1,5 +1,5 @@
 <script lang="ts">
-import { createEventDispatcher } from "svelte";
+import { createEventDispatcher, tick } from "svelte";
 import { goto } from "$app/navigation";
 import {
     Item,
@@ -39,6 +39,34 @@ const dispatch = createEventDispatcher();
 const isDev = typeof import.meta !== "undefined" && import.meta.env?.DEV === true;
 let pageTitle = $state(isDev ? generateDefaultPageTitle() : "");
 let inputEl: HTMLInputElement | undefined = $state();
+let creating = $state(false);
+let newPageButton = $state<HTMLButtonElement>();
+let viewMenu: HTMLDetailsElement;
+const sortLabels: Record<string, string> = {
+    modified: "Modified", created: "Created", visited: "Last visited",
+    linked: "Most linked", viewed: "Most viewed", title: "Title",
+};
+
+async function startCreation() {
+    if (!canWrite) return;
+    viewMenu.open = false;
+    creating = true;
+    await tick();
+    inputEl?.focus();
+    inputEl?.select();
+}
+
+function cancelCreation() {
+    creating = false;
+    pageTitle = isDev ? generateDefaultPageTitle() : "";
+    newPageButton?.focus();
+}
+
+function closeView() {
+    viewMenu.open = false;
+    viewMenu.querySelector("summary")?.focus();
+}
+
 let isGridView = $state(true); // Default to grid view
 let sortBy = $state("modified");
 let initialized = $state(false);
@@ -50,7 +78,7 @@ $effect(() => {
             isGridView = savedView === 'grid';
         }
         const savedSort = localStorage.getItem('outliner_page_list_sort');
-        if (savedSort !== null) {
+        if (savedSort && Object.hasOwn(sortLabels, savedSort)) {
             sortBy = savedSort;
         }
         initialized = true;
@@ -98,6 +126,8 @@ let sortedItems = $derived.by(() => {
 });
 
 function handleCreatePage() {
+    if (!canWrite || !creating) return;
+    creating = false;
     if (!pageTitle.trim() && !isDev) {
         pageTitle = generateDefaultPageTitle();
     }
@@ -124,7 +154,12 @@ function handleCreatePage() {
 }
 
 function handleKeyDown(e: KeyboardEvent) {
-    if (e.key === "Enter" && !e.isComposing) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") {
+        e.preventDefault();
+        cancelCreation();
+    } else if (e.key === "Enter" && !e.repeat) {
+        e.preventDefault();
         handleCreatePage();
     }
 }
@@ -152,52 +187,40 @@ function selectPage(page: Item) {
 </script>
 
 <div class="mb-5 rounded-md border border-gray-200 bg-white p-4">
-    <div class="mb-4 flex items-center justify-between">
+    <div class="mb-4 flex flex-wrap items-center gap-3">
         <h2 class="m-0 text-lg font-medium text-gray-800">Pages</h2>
-
-        <div class="flex items-center gap-3">
-            <div class="flex items-center"
-                onmousedown={(e: Event) => e.stopPropagation()}
-                onclick={(e: Event) => e.stopPropagation()}
-                onpointerdown={(e: Event) => e.stopPropagation()}
-                onmouseup={(e: Event) => e.stopPropagation()}
-                role="presentation"
-            >
-                <label for="sort-order" class="sr-only">Sort order</label>
-                <select
-                    id="sort-order"
-                    bind:value={sortBy}
-                    class="block w-full rounded-md border-gray-300 py-1 pl-3 pr-8 text-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
-                >
-                    <option value="modified">Modified</option>
-                    <option value="created">Created</option>
-                    <option value="visited">Last visited</option>
-                    <option value="linked">Most linked</option>
-                    <option value="viewed">Most viewed</option>
-                    <option value="title">Title</option>
-                </select>
+        {#if canWrite}
+            <button type="button" bind:this={newPageButton} onclick={startCreation}
+                aria-expanded={creating}
+                class="rounded-md px-3 py-2 text-sm font-medium {creating ? 'text-gray-600' : 'bg-blue-600 text-white hover:bg-blue-700'}"
+            >+ New page</button>
+        {/if}
+        <details class="relative ml-auto" bind:this={viewMenu} name="project-controls">
+            <summary class="cursor-pointer rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-700">
+                View · {sortLabels[sortBy]} · {isGridView ? "Grid" : "List"}
+            </summary>
+            <div class="absolute right-0 z-10 mt-1 w-48 rounded-md border border-gray-200 bg-white p-2 text-sm shadow-lg">
+                <fieldset>
+                    <legend class="px-2 py-1 font-medium">Sort order</legend>
+                    {#each Object.entries(sortLabels) as [value, label] (value)}
+                        <button type="button" aria-pressed={sortBy === value}
+                            class="block w-full rounded px-2 py-1 text-left hover:bg-gray-100 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                            onclick={() => { sortBy = value; closeView(); }}>{label}</button>
+                    {/each}
+                </fieldset>
+                <fieldset class="mt-2">
+                    <legend class="px-2 py-1 font-medium">Layout</legend>
+                    {#each ["List", "Grid"] as layout (layout)}
+                        <button type="button" aria-label={layout + " view"} aria-pressed={isGridView === (layout === "Grid")}
+                            class="rounded px-2 py-1 hover:bg-gray-100 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                            onclick={() => { isGridView = layout === "Grid"; closeView(); }}>{layout}</button>
+                    {/each}
+                </fieldset>
             </div>
-
-            <div class="flex items-center gap-1 rounded-md bg-gray-100 p-1">
-            <button type="button"
-                onclick={() => (isGridView = false)}
-                class="rounded px-2 py-1 text-sm font-medium transition-colors {isGridView ? 'text-gray-500 hover:text-gray-700' : 'bg-white text-blue-600 shadow-sm'}"
-                aria-label="List view"
-            >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
-            </button>
-            <button type="button"
-                onclick={() => (isGridView = true)}
-                class="rounded px-2 py-1 text-sm font-medium transition-colors {isGridView ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}"
-                aria-label="Grid view"
-            >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
-            </button>
-            </div>
-        </div>
+        </details>
     </div>
 
-    {#if canWrite}
+    {#if canWrite && creating}
         <div class="mb-4 flex gap-2">
             <input
                 type="text"
@@ -206,7 +229,7 @@ function selectPage(page: Item) {
                 placeholder="New page name"
                 aria-label="New page name"
                 onkeydown={handleKeyDown}
-                class="flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm transition-shadow focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/10"
+                class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm transition-shadow focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/10"
             />
             <button type="button"
                 onclick={handleCreatePage}
@@ -219,10 +242,11 @@ function selectPage(page: Item) {
                 </svg>
                 <span>Create</span>
             </button>
+            <button type="button" class="text-sm text-gray-600" onclick={cancelCreation}>Cancel</button>
         </div>
     {/if}
 
-    <ul class="m-0 list-none gap-4 p-0 {isGridView ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4' : 'flex flex-col'}">
+    <ul aria-label="Pages" class="m-0 list-none gap-4 p-0 {isGridView ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4' : 'flex flex-col'}">
         {#each sortedItems as page (page.id)}
             {@const pageName = page.text.trimEnd()}
             {#if pageName}
@@ -240,7 +264,7 @@ function selectPage(page: Item) {
                     <p class="m-0 mb-2 text-sm">No pages found.</p>
                     {#if canWrite}
                         <button type="button"
-                            onclick={() => inputEl?.focus()}
+                            onclick={startCreation}
                             class="text-sm font-medium text-blue-600 hover:text-blue-500 hover:underline focus:outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
                         >
                             Create a new page to get started

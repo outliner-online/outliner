@@ -71,7 +71,7 @@ table/schedule/calendar routes all pick it up with no further changes.
   ([`server/src/demo-api.ts`](../server/src/demo-api.ts)) re-seeds the shared
   document when it is empty, when its content is older than 24 hours, or when
   its recorded revision differs from the content-derived `DEMO_TEMPLATE_REVISION`.
-- The demo project page also shows a "Reset demo content" button that sends
+- Choose Demo management → Reset demo content and confirm the selected demo to send
   `POST /api/seed-demo` with `{ "force": true }`, triggering the same reset
   immediately regardless of the 24-hour schedule (FTR-784f295f).
 - Tests:
@@ -82,7 +82,8 @@ table/schedule/calendar routes all pick it up with no further changes.
   - `client/e2e/core/dmo-demo-project-feature-tour-7d3e9a1c.spec.ts` validates
     the `/demo` route end to end.
   - `client/e2e/core/dmo-demo-manual-reset-784f295f.spec.ts` validates the
-    manual reset button.
+    manual reset flow on an isolated server.
+  - `client/e2e/new/SRE-002-demo-reset-readonly-feedback.spec.ts` covers cancellation, pending, success, rate limits, errors and read-only feedback.
   - `server/tests/demo-locale-content.test.ts` validates that every locale keeps
     the shared structure, locale-stable keys, and same-locale internal links.
   - `server/tests/demo-locale-isolation.test.ts` validates that the seeding

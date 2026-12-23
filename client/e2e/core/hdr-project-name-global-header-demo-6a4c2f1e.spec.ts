@@ -33,6 +33,7 @@ test.describe("HDR-6a4c2f1e: Project name in the global header (demo pages)", ()
         const actions = page.getByTestId("demo-page-toolbar");
         await expect(actions).toBeVisible({ timeout: 30000 });
         await expect(page.getByTestId("search-toggle-button")).toBeVisible();
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await expect(page.getByTestId("graph-view-button")).toBeVisible();
 
         // Conveys state rather than identity, so it stays.

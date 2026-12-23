@@ -72,7 +72,7 @@ describe("OutlinerToolbar", () => {
         expect(historyBtn.getAttribute("href")).toBe("/demo/TestPage/diff");
     });
 
-    test("renders mobile toolbar with expected buttons and offset", () => {
+    test("renders mobile toolbar with expected buttons and offset", async () => {
         const { getByTitle, getByTestId } = render(OutlinerToolbar, {
             props: {
                 mode: "mobile",
@@ -104,10 +104,10 @@ describe("OutlinerToolbar", () => {
 
         expect(getByTitle("Indent")).toBeTruthy();
         expect(getByTitle("Outdent")).toBeTruthy();
+        await fireEvent.click(getByTitle("Add"));
         expect(getByTitle("Insert Above")).toBeTruthy();
         expect(getByTitle("Insert Below")).toBeTruthy();
         expect(getByTitle("New Child")).toBeTruthy();
-        expect(getByTitle("Insert Sibling Below")).toBeTruthy();
         expect(getByTitle("Vote")).toBeTruthy();
         expect(getByTitle("Delete")).toBeTruthy();
         expect(getByTestId("mobile-toolbar-undo")).toBeTruthy();
@@ -170,7 +170,6 @@ describe("OutlinerToolbar", () => {
             onInsertAbove: vi.fn(),
             onInsertBelow: vi.fn(),
             onNewChild: vi.fn(),
-            onInsertSiblingBelow: vi.fn(),
             onVote: vi.fn(),
             onDelete: vi.fn(),
         };
@@ -188,21 +187,23 @@ describe("OutlinerToolbar", () => {
         await fireEvent.click(getByTitle("Outdent"));
         expect(handlers.onOutdent).toHaveBeenCalledTimes(1);
 
+        await fireEvent.click(getByTitle("Add"));
         await fireEvent.click(getByTitle("Insert Above"));
         expect(handlers.onInsertAbove).toHaveBeenCalledTimes(1);
 
+        await fireEvent.click(getByTitle("Add"));
         await fireEvent.click(getByTitle("Insert Below"));
         expect(handlers.onInsertBelow).toHaveBeenCalledTimes(1);
 
+        await fireEvent.click(getByTitle("Add"));
         await fireEvent.click(getByTitle("New Child"));
         expect(handlers.onNewChild).toHaveBeenCalledTimes(1);
 
-        await fireEvent.click(getByTitle("Insert Sibling Below"));
-        expect(handlers.onInsertSiblingBelow).toHaveBeenCalledTimes(1);
-
+        await fireEvent.click(getByTitle("Add"));
         await fireEvent.click(getByTitle("Vote"));
         expect(handlers.onVote).toHaveBeenCalledTimes(1);
 
+        await fireEvent.click(getByTitle("Add"));
         await fireEvent.click(getByTitle("Delete"));
         expect(handlers.onDelete).toHaveBeenCalledTimes(1);
     });
@@ -250,11 +251,11 @@ describe("OutlinerToolbar", () => {
         await fireEvent.focusIn(buttons[2]);
         expect(buttons[2].tabIndex).toBe(0);
 
-        // Dispatch End to jump to the last button (Delete)
+        // Dispatch End to jump to the last button (Add)
         await fireEvent.keyDown(toolbar, { key: "End", code: "End" });
-        expect(document.activeElement).toBe(buttons[9]); // Delete button
-        await fireEvent.focusIn(buttons[9]);
-        expect(buttons[9].tabIndex).toBe(0);
+        expect(document.activeElement).toBe(buttons[4]); // Add button
+        await fireEvent.focusIn(buttons[4]);
+        expect(buttons[4].tabIndex).toBe(0);
 
         // Dispatch ArrowRight to wrap around to the first enabled button (Undo)
         await fireEvent.keyDown(toolbar, { key: "ArrowRight", code: "ArrowRight" });
@@ -262,11 +263,11 @@ describe("OutlinerToolbar", () => {
         await fireEvent.focusIn(buttons[0]);
         expect(buttons[0].tabIndex).toBe(0);
 
-        // Dispatch ArrowLeft to wrap backwards to the last enabled button (Delete)
+        // Dispatch ArrowLeft to wrap backwards to the last enabled button (Add)
         await fireEvent.keyDown(toolbar, { key: "ArrowLeft", code: "ArrowLeft" });
-        expect(document.activeElement).toBe(buttons[9]); // Delete button
-        await fireEvent.focusIn(buttons[9]);
-        expect(buttons[9].tabIndex).toBe(0);
+        expect(document.activeElement).toBe(buttons[4]); // Add button
+        await fireEvent.focusIn(buttons[4]);
+        expect(buttons[4].tabIndex).toBe(0);
 
         // Dispatch Home to jump to the first enabled button (Undo)
         await fireEvent.keyDown(toolbar, { key: "Home", code: "Home" });

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { createProject, login, stackFor } from "./helpers";
 registerCoverageHooks();
@@ -16,6 +17,7 @@ test("a reset drains buffered upstream data to native close while the authentica
         try {
             await login(target, stack);
             await createProject(target, `Buffered-target-${Date.now()}`);
+            await target.getByRole("button", { name: "+ New page", exact: true }).click();
             await target.getByLabel("New page name").fill("Live target");
             await target.getByRole("button", { name: "Create new page" }).click();
             await expect(target).toHaveURL(/\/Live%20target$/);
@@ -35,6 +37,7 @@ test("a reset drains buffered upstream data to native close while the authentica
             // Model the paused reader left by pipe() when its destination closes.
             // Real edits on the other authenticated owner supply unread bytes.
             const bufferedBytes = stack.pauseTunnelUpstreamReads(tunnel.id);
+            await openInsert(peer);
             await peer.getByTestId("add-item-button").click();
             await peer.getByTestId("outliner-base").locator(".outliner-item[data-item-id]").nth(1).click();
             await peer.keyboard.type("Buffered real peer update");

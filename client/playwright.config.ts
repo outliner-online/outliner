@@ -327,7 +327,7 @@ export default defineConfig({
             // New feature tests 4: j-s
             name: "new-4",
             testDir: "./e2e/new",
-            testMatch: ["**/[j-s]*.spec.ts"],
+            testMatch: ["**/[j-s]*.spec.ts", "**/SRE-002-demo-reset-readonly-feedback.spec.ts"],
         },
         {
             // New feature tests 5: t-z

@@ -4,8 +4,18 @@
  */
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { TestHelpers } from "../utils/testHelpers";
+
+// Page actions mount with the editor. A missing page would exercise the
+// not-found screen instead of resolving a real outline with a management name.
+async function expectOrdinaryPage(page: Page, projectName: string, title: string) {
+    await TestHelpers.seedProjectDataOnly(page, null, ["Outline content"], { projectName, pageName: title });
+    await page.goto(`/${encodeURIComponent(projectName)}/${title}`);
+    await expect(page.locator(".page-title-content .item-text")).toHaveText(title, { timeout: 15000 });
+    await page.getByRole("button", { name: "Page actions", exact: true }).click();
+    await expect(page.getByTestId("graph-view-button")).toBeVisible({ timeout: 15000 });
+}
 
 // Only the literal segment `-` is reserved (issue: unify project-scoped
 // management routes under /:project/-/...). Everything else — including the
@@ -16,11 +26,7 @@ test.describe("FTR-e9bd4a60: project-management namespace", () => {
     test("an ordinary page named 'objects' is not shadowed by the Object Manager", async ({ page }, testInfo) => {
         const { projectName } = await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Home"]);
 
-        await page.goto(`/${encodeURIComponent(projectName)}/objects`);
-
-        // The per-page toolbar (Schedule/Graph buttons) only renders on the
-        // ordinary outline-page route, never on the Object Manager.
-        await expect(page.getByTestId("graph-view-button")).toBeVisible({ timeout: 15000 });
+        await expectOrdinaryPage(page, projectName, "objects");
         await expect(page.getByRole("heading", { name: "Objects Manager" })).toHaveCount(0);
     });
 
@@ -38,8 +44,7 @@ test.describe("FTR-e9bd4a60: project-management namespace", () => {
             const { projectName } = await TestHelpers.seedProjectAndNavigate(page, testInfo, ["Home"]);
 
             for (const title of ["tables", "settings", "graph"]) {
-                await page.goto(`/${encodeURIComponent(projectName)}/${title}`);
-                await expect(page.getByTestId("graph-view-button")).toBeVisible({ timeout: 15000 });
+                await expectOrdinaryPage(page, projectName, title);
             }
         },
     );

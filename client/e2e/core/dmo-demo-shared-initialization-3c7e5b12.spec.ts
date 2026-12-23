@@ -43,6 +43,7 @@ test.describe("Demo routes share one initialization workflow", () => {
         await expect(page).toHaveURL(/\/demo\/Formatting$/, { timeout: 15000 });
         await expect(page.getByTestId("demo-page-toolbar")).toBeVisible({ timeout: 30000 });
 
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await page.getByTestId("graph-view-button").click();
         await expect(page).toHaveURL(/\/demo\/-\/graph$/, { timeout: 15000 });
         await expect(page.locator(".graph-view")).toBeVisible({ timeout: 30000 });

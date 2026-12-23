@@ -1,6 +1,6 @@
 id: FTR-784f295f
 title: Demo Manual Reset Button
-description: The /demo route has a reset button that manually triggers the same demo content reset that otherwise runs automatically every 24 hours.
+description: Demo management appears beside the 24-hour reset notice on demo lists only.
 category: demo
 status: implemented
 components:
@@ -9,12 +9,13 @@ components:
 services:
 - server/src/demo-api.ts
 tests:
+- client/e2e/new/SRE-002-demo-reset-readonly-feedback.spec.ts
 - client/e2e/core/dmo-demo-manual-reset-784f295f.spec.ts
 - server/tests/demo-manual-reset.test.ts
 acceptance:
-- Clicking the button sends a forced seed request (POST /api/seed-demo with force=true) and re-seeds the demo content immediately, even if the last reset was less than 24 hours ago
+- Confirming the selected demo sends a forced seed request (POST /api/seed-demo with force=true) and re-seeds the demo content immediately, even if the last reset was less than 24 hours ago
 - Repeated resets keep the shared demo document loadable (the template is rebuilt with sequential writes in the live document, so the YTree root marker survives)
-- The /demo project page shows a "Reset demo content" button
-- The button is disabled while the reset is in progress and a confirmation message is shown when it completes
+- Demo management → Reset demo content names the demo and warns that everyone sharing it will lose current edits. Opening and cancelling send no manual request.
+- Pending resets block repeat requests and page creation. Success, rate limits, errors and temporary read-only feedback remain visible.
 - Without force, the seeding behavior is unchanged (reset only when empty, older than 24 hours, or template version changed)
 title-ja: デモ手動初期化ボタン

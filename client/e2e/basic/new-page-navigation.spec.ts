@@ -21,6 +21,7 @@ test.describe("New Page Navigation", () => {
         const newPageName = `Test Page ${Date.now()}`;
 
         // Find the input field for new page name in PageList
+        await page.getByRole("button", { name: "+ New page", exact: true }).click();
         const pageNameInput = page.locator('input[placeholder="New page name"]');
         await expect(pageNameInput).toBeVisible();
         await pageNameInput.fill(newPageName);

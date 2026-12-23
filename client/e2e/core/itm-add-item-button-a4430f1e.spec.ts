@@ -1,3 +1,4 @@
+import { openInsert } from "../utils/pageCommands";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -14,6 +15,7 @@ test.describe("ITM-0002: Add item via button", () => {
         await TestHelpers.seedProjectAndNavigate(page, testInfo);
 
         // Wait for the add item button to be displayed
+        await openInsert(page);
         await page.waitForSelector('[data-testid="add-item-button"]', { timeout: 10000 });
     });
 

@@ -42,6 +42,7 @@ test.describe("RTE-5a93f2c1: page history/diff route follows navigation", () => 
 
         // Page A: take a snapshot of its live content.
         await expect(pageTitle).toContainText(pageName, { timeout: 30000 });
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await followLink(page, historyLink, diffA);
         await expect(heading).toHaveText(`History / Diff — ${pageName}`);
         await page.getByRole("button", { name: "Add Snapshot" }).click();
@@ -59,6 +60,7 @@ test.describe("RTE-5a93f2c1: page history/diff route follows navigation", () => 
             new RegExp(`/${encodedProject}/${pageB}$`),
         );
         await expect(pageTitle).toContainText(pageB, { timeout: 30000 });
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
         await followLink(page, historyLink, diffB);
         await expect(heading).toHaveText(`History / Diff — ${pageB}`);
         await expect(noSnapshots).toBeVisible();
