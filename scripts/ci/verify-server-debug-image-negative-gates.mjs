@@ -23,7 +23,7 @@ const requiredStepNames = [
 export const observationBudget = {
     parentTimeoutMilliseconds: 15 * 60_000,
     scenarioCount: scenarios.length,
-    runDiscovery: { intervalMilliseconds: 2_000 },
+    runDiscovery: { intervalMilliseconds: 10_000 },
     runCompletion: { intervalMilliseconds: 2_000, nativeJobIntervalMilliseconds: 10_000 },
     jobEvidence: { attempts: 10, intervalMilliseconds: 2_000 },
     // Time left for final diagnostics, evidence recording/upload, deletion,
@@ -251,6 +251,7 @@ export async function observeVerifyRecordAndDelete(
             requireRemainingObservation();
             await record(evidence);
             await github(`/repos/${repository}/actions/runs/${completed.id}`, { method: "DELETE" });
+            requireRemainingObservation();
             return evidence;
         }
         lastProvenStage = observedCompletionStage(scenario, completed, response, lastProvenStage);
@@ -308,6 +309,7 @@ async function main() {
         if (remaining <= 0) throw new Error("GitHub API observation deadline exhausted");
         const response = await fetch(`https://api.github.com${path}`, {
             ...init,
+            redirect: "error",
             headers,
             signal: AbortSignal.timeout(remaining),
         });
@@ -344,11 +346,34 @@ export async function runNegativeGateScenarios({
 }) {
     sourceVerificationStep(headSha);
     if (!diagnosticRef) throw new Error("Missing trusted diagnostic workflow ref");
-    for (const scenario of scenarios) {
+    // This local budget cannot reserve GitHub quota against other consumers.
+    let remainingCalls = 3_000;
+    for (const [index, scenario] of scenarios.entries()) {
+        const laterReserve = (scenarios.length - index - 1) * 1_000;
+        let scenarioCalls = 0;
+        const bounded = (limit) => {
+            let calls = 0;
+            return async (path, init) => {
+                if (now() >= deadlineAt) throw observationDeadlineError(scenario, "API request unavailable");
+                if (calls >= limit || scenarioCalls >= 1_000 || remainingCalls <= laterReserve) {
+                    throw new Error(`${scenario}: verifier request budget exhausted`);
+                }
+                calls++;
+                scenarioCalls++;
+                remainingCalls--;
+                return github(path, init);
+            };
+        };
+        const dispatch = bounded(1);
+        const discovery = bounded(216);
+        const completionRun = bounded(360);
+        const completionJobs = bounded(360);
+        const terminalJobs = bounded(10);
+        const deletion = bounded(1);
         const verificationToken = `${parentRunId}-${parentRunAttempt}-${scenario}-${randomUUID()}`;
         const dispatchedAfter = now() - 1_000;
         try {
-            await github(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
+            await dispatch(`/repos/${repository}/actions/workflows/${diagnosticWorkflow}/dispatches`, {
                 method: "POST",
                 body: JSON.stringify({
                     // Dispatch on the trusted workflow branch. Its native check
@@ -364,27 +389,34 @@ export async function runNegativeGateScenarios({
                 }),
             });
 
-            const run = await waitForRun(github, repository, diagnosticRef, {
+            const run = await waitForRun(discovery, repository, diagnosticRef, {
                 verificationToken,
                 diagnosticRef,
                 dispatchedAfter,
             }, { deadlineAt, wait, now, scenario });
-            const { run: completed, lastProvenStage } = await waitForCompletion(github, repository, run, scenario, {
+            const { run: completed, lastProvenStage } = await waitForCompletion(completionRun, completionJobs,
+                repository, run, scenario, {
                 deadlineAt,
                 wait,
                 now,
             });
-            await observeVerifyRecordAndDelete(github, repository, scenario, completed, {
-                // Preserve the verified native conclusions in the parent artifact,
-                // then remove the deliberately red diagnostic run. A successful
-                // negative control must not masquerade as a current CI failure.
-                record,
-                sourceSha: headSha,
-                lastProvenStage,
-                deadlineAt,
-                wait,
-                now,
-            });
+            await observeVerifyRecordAndDelete(
+                (path, init) => init?.method === "DELETE" ? deletion(path, init) : terminalJobs(path, init),
+                repository,
+                scenario,
+                completed,
+                {
+                    // Preserve the verified native conclusions in the parent artifact,
+                    // then remove the deliberately red diagnostic run. A successful
+                    // negative control must not masquerade as a current CI failure.
+                    record,
+                    sourceSha: headSha,
+                    lastProvenStage,
+                    deadlineAt,
+                    wait,
+                    now,
+                },
+            );
             console.log(`${scenario}: observed intended blocking failure in diagnostic run ${run.id}`);
         } catch (error) {
             if (now() >= deadlineAt && !String(error.message).startsWith(`${scenario}:`)) {
@@ -408,14 +440,59 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
     const { intervalMilliseconds } = observationBudget.runDiscovery;
     const maxPolls = observationPollLimit(intervalMilliseconds);
     const detail = `dispatched run ${match.verificationToken} was not discovered`;
+    const query = new URLSearchParams({
+        event: "workflow_dispatch",
+        branch: diagnosticRef,
+        created: `>=${new Date(match.dispatchedAfter).toISOString()}`,
+        per_page: "100",
+    });
     for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
-        const response = await github(
-            `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?event=workflow_dispatch&branch=${
-                encodeURIComponent(diagnosticRef)
-            }&per_page=20`,
-        );
-        if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
-        const run = findMatchingRun(response.workflow_runs, match);
+        const runs = [];
+        const ids = new Set();
+        let total;
+        for (let page = 1; page <= 3; page++) {
+            let response;
+            try {
+                response = await github(
+                    `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?${query}&page=${page}`,
+                );
+            } catch (error) {
+                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+                throw new Error(`${scenario}: discovery unavailable: ${error.message}`);
+            }
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+            // The filtered listing's total_count is authoritative. Require
+            // consistent counts and complete, nonoverlapping pages.
+            if (
+                !Number.isSafeInteger(response?.total_count) || response.total_count < 0
+                || (total !== undefined && total !== response.total_count)
+                || !Array.isArray(response.workflow_runs)
+                || response.workflow_runs.length !== Math.min(100, response.total_count - runs.length)
+            ) {
+                throw new Error(`${scenario}: discovery inconclusive: incomplete or malformed listing`);
+            }
+            total = response.total_count;
+            for (const run of response.workflow_runs) {
+                if (
+                    !run || !Number.isSafeInteger(run.id) || run.id <= 0 || ids.has(run.id)
+                    || typeof run.display_title !== "string" || typeof run.head_branch !== "string"
+                    || typeof run.event !== "string" || typeof run.path !== "string"
+                    || !Number.isFinite(Date.parse(run.created_at))
+                ) {
+                    throw new Error(`${scenario}: discovery inconclusive: malformed or duplicate listing record`);
+                }
+                if (Date.parse(run.created_at) < match.dispatchedAfter) {
+                    throw new Error(`${scenario}: discovery inconclusive: stale listing record`);
+                }
+                ids.add(run.id);
+                runs.push(run);
+            }
+            if (runs.length === total) break;
+        }
+        if (runs.length !== total) {
+            throw new Error(`${scenario}: discovery inconclusive: listing exceeds three pages`);
+        }
+        const run = findMatchingRun(runs, match);
         if (run) return run;
         await waitWithinDeadline(
             wait,
@@ -456,7 +533,7 @@ function observedCompletionStage(scenario, run, response, previous) {
         : previous;
 }
 
-async function waitForCompletion(github, repository, selected, scenario, { deadlineAt, wait, now }) {
+async function waitForCompletion(github, jobsGithub, repository, selected, scenario, { deadlineAt, wait, now }) {
     const { id, run_attempt, head_sha } = selected;
     validateRun(scenario, { ...selected, status: "completed" });
     let stage = "evidence-unavailable (matching native debug job has not been observed)";
@@ -474,11 +551,14 @@ async function waitForCompletion(github, repository, selected, scenario, { deadl
                 throw new Error(scenario + ": completed run does not match selected run/attempt/head");
             }
             if (run.status === "completed") return { run, lastProvenStage: stage };
+            if (!["queued", "waiting", "pending", "requested", "in_progress"].includes(run.status)) {
+                throw new Error(`${scenario}: malformed exact-attempt run status`);
+            }
             if (
                 now() >= nextJobObservationAt || run.status !== lastRunStatus
                 || deadlineAt - now() <= observationBudget.runCompletion.intervalMilliseconds
             ) {
-                const response = await github(
+                const response = await jobsGithub(
                     "/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt
                         + "/jobs?per_page=100",
                 );

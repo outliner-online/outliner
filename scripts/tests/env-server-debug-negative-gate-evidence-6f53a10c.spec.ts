@@ -371,10 +371,11 @@ describe("unmasked server debug-image gate evidence", () => {
             }
             if (path.includes("/runs?")) {
                 return {
+                    total_count: 1,
                     workflow_runs: [{
                         ...evidence(selectedScenario).run,
                         display_title: `Docker Build gate ${verificationToken}`,
-                        created_at: new Date().toISOString(),
+                        created_at: new Date(clock).toISOString(),
                     }],
                 };
             }
@@ -446,6 +447,7 @@ describe("unmasked server debug-image gate evidence", () => {
             const { run, jobs } = selected;
             if (path.includes("/runs?")) {
                 return {
+                    total_count: 1,
                     workflow_runs: [{
                         ...run,
                         status: "in_progress",
@@ -496,8 +498,13 @@ describe("unmasked server debug-image gate evidence", () => {
             expect(readFileSync(filename, "utf8")).toBe(retained);
             expect(readdirSync(directory)).toEqual(["evidence.json"]);
             const dispatch = "POST /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/dispatches";
-            const discovery = "GET /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs"
-                + "?event=workflow_dispatch&branch=main&per_page=20";
+            const discovery = "GET /repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs?"
+                + new URLSearchParams({
+                    event: "workflow_dispatch",
+                    branch: "main",
+                    created: ">=" + new Date(-1000).toISOString(),
+                    per_page: "100",
+                }) + "&page=1";
             const earlierEvents = fixtures.slice(0, 2).flatMap(({ run }) => [
                 dispatch,
                 discovery,
@@ -582,7 +589,7 @@ describe("unmasked server debug-image gate evidence", () => {
                     title = "Docker Build gate " + inputs["verification-token"];
                     return { status: 204 };
                 } else if (path.includes("/runs?")) {
-                    data = { workflow_runs: [{ ...selected.run, display_title: title,
+                    data = { total_count: 1, workflow_runs: [{ ...selected.run, display_title: title,
                         created_at: new Date().toISOString() }] };
                 } else if (path === "/repos/owner/repo/actions/runs/123/attempts/1") {
                     data = selected.run;
