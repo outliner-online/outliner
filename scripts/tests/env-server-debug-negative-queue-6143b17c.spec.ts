@@ -27,6 +27,22 @@ type Mode =
     | "wrong-attempt"
     | "unexpected-success"
     | "frozen"
+    | "frozen-discovery"
+    | "quota"
+    | "ambiguous"
+    | "later-page"
+    | "over-cap"
+    | "malformed"
+    | "unavailable-page"
+    | "stale"
+    | "late-discovery"
+    | "rate-limit"
+    | "terminal-rate-limit"
+    | "terminal-exhaustion"
+    | "wrong-candidates"
+    | "malformed-attempt"
+    | "completion-exhaustion"
+    | "incomplete-jobs"
     | "late-response"
     | "workflow-queued"
     | "started-then-unavailable";
@@ -77,6 +93,9 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
     let selected = 0;
     let createdAt = 0;
     let verificationToken = "";
+    let completionReads = 0;
+    let discoveryPages = 0;
+    let terminalReads = 0;
     const dispatches: string[] = [];
     const deletes: number[] = [];
     const requests: { path: string; method: string; at: number; }[] = [];
@@ -84,6 +103,7 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
     const github = async (path: string, init?: { method?: string; body?: string; }) => {
         expect(clock).toBeLessThan(deadlineAt);
         requests.push({ path, method: init?.method ?? "GET", at: clock });
+        expect(requests.length).toBeLessThanOrEqual(3_000);
         if (path.endsWith("/dispatches")) {
             const dispatch = JSON.parse(init!.body!);
             expect(dispatch.ref).toBe("main");
@@ -94,39 +114,108 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
             dispatches.push(scenarios[selected]);
             verificationToken = dispatch.inputs["verification-token"];
             createdAt = clock;
+            completionReads = 0;
+            discoveryPages = 0;
+            terminalReads = 0;
             return;
         }
         const { run, job } = nativeEvidence(scenarios[selected], selected);
-        const terminal = selected > 0
-            || (["valid", "slow-discovery", "missing-dispatch", "wrong-attempt", "unexpected-success", "late-response"]
+        const terminal = (mode === "quota" && completionReads >= 360) || selected > 0
+            || (["valid", "slow-discovery", "missing-dispatch", "wrong-attempt", "unexpected-success", "late-response",
+                "ambiguous", "later-page", "over-cap", "malformed", "unavailable-page", "stale", "late-discovery",
+                "rate-limit", "terminal-rate-limit", "terminal-exhaustion", "wrong-candidates", "malformed-attempt",
+                "incomplete-jobs"]
                 .includes(mode)
                 && clock >= terminalAt);
         const pendingRun = {
             ...run,
-            status: mode === "workflow-queued" || (mode === "started-then-unavailable" && clock >= 250_000)
+            status: (["quota", "completion-exhaustion"].includes(mode) && completionReads % 2 === 0)
+                    || mode === "workflow-queued"
+                    || (mode === "started-then-unavailable" && clock >= 250_000)
                 ? "queued"
                 : "in_progress",
             conclusion: null,
             run_started_at: new Date(createdAt).toISOString(),
         };
         if (path.includes("/runs?")) {
-            if (
-                selected === 1
-                && (mode === "missing-dispatch" || (mode === "slow-discovery" && clock - createdAt < 40_000))
-            ) {
-                return { workflow_runs: [] };
-            }
-            return {
-                workflow_runs: [{
-                    ...pendingRun,
-                    display_title: "Docker Build gate " + verificationToken,
-                    created_at: new Date(createdAt).toISOString(),
-                }],
+            const url = new URL(path, "https://api.github.com");
+            expect(url.pathname).toBe("/repos/owner/repo/actions/workflows/firefox-selection-diagnostic.yml/runs");
+            expect(url.searchParams.get("event")).toBe("workflow_dispatch");
+            expect(url.searchParams.get("branch")).toBe("main");
+            expect(url.searchParams.get("created")).toBe(">=" + new Date(createdAt - 1000).toISOString());
+            expect(url.searchParams.get("per_page")).toBe("100");
+            const page = Number(url.searchParams.get("page"));
+            expect(page).toBeGreaterThanOrEqual(1);
+            expect(page).toBeLessThanOrEqual(3);
+            const matching = {
+                ...pendingRun,
+                display_title: "Docker Build gate " + verificationToken,
+                created_at: new Date(createdAt).toISOString(),
             };
+            discoveryPages++;
+            if ((mode === "frozen-discovery" || mode === "quota") && selected === 0) {
+                const records = Array.from({ length: page === 3 ? 1 : 100 }, (_, index) => ({
+                    ...matching,
+                    id: 1000 + (page - 1) * 100 + index,
+                    display_title: "foreign diagnostic",
+                }));
+                if (mode === "quota" && discoveryPages === 216) records[0] = matching;
+                return { total_count: 201, workflow_runs: records };
+            }
+            if (selected === 1) {
+                if (mode === "late-discovery") clock = deadlineAt;
+                if (mode === "wrong-candidates") {
+                    return {
+                        total_count: 3,
+                        workflow_runs: [
+                            { ...matching, id: 500, display_title: "Docker Build gate foreign-token" },
+                            { ...matching, id: 501, path: ".github/workflows/untrusted.yml" },
+                            { ...matching, id: 502, head_branch: "foreign" },
+                        ],
+                    };
+                }
+                if (mode === "malformed") return { workflow_runs: [matching] };
+                if (mode === "stale") {
+                    return {
+                        total_count: 1,
+                        workflow_runs: [{
+                            ...matching,
+                            created_at: new Date(createdAt - 2000).toISOString(),
+                        }],
+                    };
+                }
+                if (["ambiguous", "later-page", "over-cap", "unavailable-page"].includes(mode)) {
+                    if (page === 2 && mode === "unavailable-page") throw new Error("GitHub API 503");
+                    const total_count = mode === "over-cap" ? 301 : 101;
+                    const wrong = Array.from({ length: 100 }, (_, index) => ({
+                        ...matching,
+                        id: 1000 + (page - 1) * 100 + index,
+                        display_title: "generic foreign diagnostic",
+                    }));
+                    if (page === 1 && mode === "ambiguous") wrong[0] = matching;
+                    return {
+                        total_count,
+                        workflow_runs: page === 2 && total_count === 101
+                            ? [{ ...matching, id: mode === "ambiguous" ? 999 : matching.id }]
+                            : wrong,
+                    };
+                }
+            }
+            if (
+                mode === "frozen-discovery"
+                || (selected === 1
+                    && (mode === "missing-dispatch" || (mode === "slow-discovery" && clock - createdAt < 40_000)))
+            ) {
+                return { total_count: 0, workflow_runs: [] };
+            }
+            return { total_count: 1, workflow_runs: [matching] };
         }
         const attemptPath = "/repos/owner/repo/actions/runs/" + run.id + "/attempts/1";
         if (path === attemptPath) {
-            if (!terminal) return pendingRun;
+            completionReads++;
+            if (selected === 1 && mode === "rate-limit") throw new Error("GitHub API 429");
+            if (selected === 1 && mode === "malformed-attempt") return { ...run, status: null };
+            if (!terminal && !(mode === "quota" && completionReads === 360)) return pendingRun;
             if (mode === "late-response" && selected === 0) clock = deadlineAt + 1;
             return {
                 ...run,
@@ -135,7 +224,11 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
             };
         }
         if (path === attemptPath + "/jobs?per_page=100") {
+            if (selected === 1 && mode === "terminal-rate-limit") throw new Error("GitHub API 403 rate limit");
+            if (selected === 1 && mode === "terminal-exhaustion") return { total_count: 0, jobs: [] };
+            if (selected === 1 && mode === "incomplete-jobs") return { total_count: 2, jobs: [job] };
             if (terminal) {
+                if (mode === "quota" && selected === 0 && ++terminalReads < 10) return { total_count: 0, jobs: [] };
                 // The response can finish after the request began. Acceptance
                 // must still satisfy the parent's original absolute deadline.
                 if (finalJobsResponse?.scenarioIndex === selected) clock = finalJobsResponse.returnedAt;
@@ -191,8 +284,10 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
             now: () => clock,
             wait: async (milliseconds: number) => {
                 expect(milliseconds).toBeGreaterThan(0);
-                expect(milliseconds).toBeLessThanOrEqual(observationBudget.runCompletion.intervalMilliseconds);
-                if (mode !== "frozen") clock += milliseconds;
+                expect(milliseconds).toBeLessThanOrEqual(observationBudget.runDiscovery.intervalMilliseconds);
+                if (!["frozen", "frozen-discovery", "quota", "completion-exhaustion"].includes(mode)) {
+                    clock += milliseconds;
+                }
             },
             record: (entry: { scenario: string; runId: number; }) => {
                 // Observe expired writes instead of guarding the real recorder
@@ -210,6 +305,11 @@ test("discovers the native smoke run after 40 seconds without redispatch", async
     try {
         await fixture.run();
         expect(fixture.clock()).toBe(terminalAt + 40_000);
+        const discoveryTimes = fixture.requests.filter(request => request.path.includes("/runs?")).map(request =>
+            request.at
+        );
+        expect(discoveryTimes).toEqual([0, terminalAt, terminalAt + 10_000, terminalAt + 20_000, terminalAt + 30_000,
+            terminalAt + 40_000, terminalAt + 40_000]);
         expect(fixture.dispatches).toEqual(scenarios);
         expect(fixture.records.map(record => record.scenario)).toEqual(scenarios);
         expect(fixture.deletes).toEqual([700, 701, 702]);
@@ -371,6 +471,119 @@ test("final native jobs just inside the original deadline still verify and clean
         expect(fixture.records.map(record => record.scenario)).toEqual(scenarios);
         expect(fixture.records.every(record => record.at === deadlineAt - 1)).toBe(true);
         expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(3);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test.each(
+    ["ambiguous", "over-cap", "unavailable-page", "malformed", "stale", "late-discovery", "rate-limit",
+        "incomplete-jobs"] as const,
+)(
+    "rejects %s in the second control while retaining first-control evidence",
+    async mode => {
+        const fixture = parentFixture(mode);
+        try {
+            await expect(fixture.run()).rejects.toThrow(
+                /[Dd]iscovery|was not discovered|429|inconclusive|Ambiguous/,
+            );
+            expect(fixture.dispatches).toEqual(scenarios.slice(0, 2));
+            expect(fixture.records.map(record => record.runId)).toEqual([700]);
+            expect(fixture.deletes).toEqual([700]);
+            expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(1);
+            const pages = fixture.requests.filter(request => request.path.includes("/runs?"));
+            if (mode === "ambiguous" || mode === "unavailable-page") expect(pages).toHaveLength(3);
+            if (mode === "over-cap") expect(pages).toHaveLength(4);
+            if (mode === "malformed" || mode === "late-discovery") expect(pages).toHaveLength(2);
+        } finally {
+            fixture.cleanup();
+        }
+    },
+);
+
+test("accepts a unique later-page candidate and stops at the authoritative count", async () => {
+    const fixture = parentFixture("later-page");
+    try {
+        await fixture.run();
+        expect(fixture.dispatches).toEqual(scenarios);
+        expect(fixture.records.map(record => record.runId)).toEqual([700, 701, 702]);
+        expect(fixture.deletes).toEqual([700, 701, 702]);
+        expect(fixture.requests.filter(request => request.path.includes("/runs?"))).toHaveLength(4);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("nonadvancing discovery clock stops after 72 observations without redispatch", async () => {
+    const fixture = parentFixture("frozen-discovery");
+    try {
+        await expect(fixture.run()).rejects.toThrow(/discovery request bound exhausted after 72/);
+        expect(fixture.requests.filter(request => request.path.includes("/runs?"))).toHaveLength(216);
+        expect(fixture.requests).toHaveLength(217);
+        expect(fixture.dispatches).toEqual([scenarios[0]]);
+        expect(fixture.records).toEqual([]);
+        expect(fixture.deletes).toEqual([]);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("completion on read 360 preserves later control allocations and sequential evidence", async () => {
+    const fixture = parentFixture("quota");
+    try {
+        await fixture.run();
+        expect(fixture.requests.filter(request => request.path.endsWith("/700/attempts/1"))).toHaveLength(360);
+        expect(fixture.dispatches).toEqual(scenarios);
+        expect(fixture.records.map(record => record.runId)).toEqual([700, 701, 702]);
+        expect(fixture.deletes).toEqual([700, 701, 702]);
+        expect(fixture.requests.length).toBeLessThanOrEqual(3_000);
+        const dispatchIndices = fixture.requests.map((request, index) => request.method === "POST" ? index : -1)
+            .filter(index => index >= 0);
+        expect(dispatchIndices[1]).toBe(1 + 216 + 360 + 359 + 10 + 1);
+        const first = fixture.requests.slice(0, dispatchIndices[1]);
+        expect(first.filter(request => request.path.includes("/runs?"))).toHaveLength(216);
+        expect(first.filter(request => request.path.endsWith("/jobs?per_page=100"))).toHaveLength(369);
+        expect(dispatchIndices[2] - dispatchIndices[1]).toBeLessThanOrEqual(1_000);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test.each([
+    ["terminal-rate-limit", /403 rate limit/],
+    ["terminal-exhaustion", /timed out waiting for terminal native job evidence/],
+    ["wrong-candidates", /was not discovered/],
+    ["malformed-attempt", /malformed exact-attempt run status/],
+] as const)("rejects %s without recording or deleting the second run", async (mode, message) => {
+    const fixture = parentFixture(mode);
+    try {
+        await expect(fixture.run()).rejects.toThrow(message);
+        expect(fixture.dispatches).toEqual(scenarios.slice(0, 2));
+        expect(fixture.records.map(record => record.runId)).toEqual([700]);
+        expect(fixture.deletes).toEqual([700]);
+        expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(1);
+        const secondJobs = fixture.requests.filter(request =>
+            request.path.endsWith("/701/attempts/1/jobs?per_page=100")
+        );
+        if (mode === "terminal-rate-limit") expect(secondJobs).toHaveLength(1);
+        if (mode === "terminal-exhaustion") expect(secondJobs).toHaveLength(10);
+        if (mode === "wrong-candidates" || mode === "malformed-attempt") expect(secondJobs).toHaveLength(0);
+    } finally {
+        fixture.cleanup();
+    }
+});
+
+test("completion exhaustion stops at 360 exact-attempt reads and 360 completion jobs reads", async () => {
+    const fixture = parentFixture("completion-exhaustion");
+    try {
+        await expect(fixture.run()).rejects.toThrow(/completion request bound exhausted/);
+        expect(fixture.requests.filter(request => request.path.endsWith("/700/attempts/1"))).toHaveLength(360);
+        expect(fixture.requests.filter(request => request.path.endsWith("/700/attempts/1/jobs?per_page=100")))
+            .toHaveLength(360);
+        expect(fixture.dispatches).toEqual([scenarios[0]]);
+        expect(fixture.records).toEqual([]);
+        expect(fixture.deletes).toEqual([]);
+        expect(fixture.requests).toHaveLength(722);
     } finally {
         fixture.cleanup();
     }
