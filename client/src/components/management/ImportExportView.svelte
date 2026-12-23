@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { currentYjsSession, onYjsSessionChange } from "../../lib/yjsService.svelte";
+    import { userManager } from "../../auth/UserManager";
     import { goto } from "$app/navigation";
     import { getLogger } from "../../lib/logger";
     const logger = getLogger("SettingsPage");
@@ -54,10 +56,14 @@
         return false;
     }
 
+    function currentSnapshot() {
+        return loadProjectSnapshot(projectName, yjsStore.currentProjectId, userManager.getCurrentUser()?.id);
+    }
+
     function hydrateFromSnapshotIfNeeded() {
         if (!projectName) return;
         if (!projectLooksLikePlaceholder(store.project)) return;
-        const snapshot = loadProjectSnapshot(projectName);
+        const snapshot = currentSnapshot();
         if (!snapshot) return;
         try {
             const hydrated = snapshotToProject(snapshot);
@@ -85,32 +91,52 @@
         return true;
     }
 
-    onMount(() => {
-        const init = async () => {
-        // Ensure Yjs connection for the current project
-        if (projectName) {
+    let mounted = false;
+
+    function isCurrent(generation: number | undefined, name: string) {
+        return mounted && generation !== undefined && generation === currentYjsSession() && name === projectName;
+    }
+
+    function clearView() {
+        project = undefined;
+        exportText = "";
+        importText = "";
+    }
+
+    async function init() {
+        const generation = currentYjsSession();
+        const name = projectName;
+        if (!isCurrent(generation, name)) return;
+        if (name) {
             try {
-                const client = await getYjsClientByProjectTitle(projectName);
+                const client = await getYjsClientByProjectTitle(name);
+                if (!isCurrent(generation, name)) return;
                 if (client) {
-                    yjsStore.yjsClient = client as unknown as import("../../yjs/YjsClient").YjsClient;
+                    yjsStore.yjsClient = client;
                     project = client.getProject() as unknown as Project;
                 }
             } catch (err) {
                 logger.warn("SettingsPage: Failed to connect to Yjs", err);
             }
         }
-
-        // Try to get project from yjsStore first, then from store if Yjs fails
-        if (!project) {
-            project = (yjsStore.yjsClient?.getProject() as unknown as Project ||
-                store.project);
-        }
+        if (!isCurrent(generation, name)) return;
+        project ??= (yjsStore.yjsClient?.getProject() as unknown as Project) || store.project;
         hydrateFromSnapshotIfNeeded();
+    }
+
+    onMount(() => {
+        mounted = true;
+        const unsubscribe = onYjsSessionChange(clearView);
+        void init();
+        return () => {
+            mounted = false;
+            unsubscribe();
+            clearView();
         };
-        init();
     });
 
     async function doExport(format: "opml" | "markdown") {
+        if (!mounted || currentYjsSession() === undefined) return;
         logger.debug("doExport: Function started, format:", format);
 
         hydrateFromSnapshotIfNeeded();
@@ -126,7 +152,7 @@
                 projectLooksLikePlaceholder(projectForExport as unknown as Project)) &&
             projectName
         ) {
-            const snapshot = loadProjectSnapshot(projectName);
+            const snapshot = currentSnapshot();
             if (snapshot) {
                 logger.debug(
                     "doExport: Hydrating project from snapshot for export",
@@ -148,7 +174,7 @@
         }
 
         if (!hasMeaningfulContent(exportContent) && projectName) {
-            const snapshot = loadProjectSnapshot(projectName);
+            const snapshot = currentSnapshot();
             if (snapshot) {
                 logger.debug("doExport: Using snapshot fallback for export", {
                     projectName,
@@ -169,6 +195,9 @@
     }
 
     async function doImport() {
+        const generation = currentYjsSession();
+        const name = projectName;
+        if (!isCurrent(generation, name)) return;
         // First, ensure we're getting the Yjs-connected project
         const yjsProject = yjsStore.yjsClient?.getProject();
         const currentProject = yjsProject || store.project || project;
@@ -211,6 +240,7 @@
             logger.debug("doImport: First page after import:", text);
         }
 
+        if (!isCurrent(generation, name)) return;
         // If we modified a Yjs-backed project, make sure the changes are reflected in the stores
         if (yjsProject) {
             logger.debug(
@@ -239,6 +269,7 @@
         // Wait for Yjs to sync the changes - increase timeout to ensure proper synchronization
         await new Promise((resolve) => setTimeout(resolve, 2000));
 
+        if (!isCurrent(generation, name) || store.project !== currentProject) return;
         // Navigate to the first imported page instead of reloading
         if (currentProject.items && currentProject.items.length > 0) {
             const items = currentProject.items as unknown as Items;
@@ -265,7 +296,8 @@
                     logger.debug(
                         `doImport: Navigating to ${projectPagePath(projectName, pageName)}`,
                     );
-                    await goto(projectPageRoute(projectName, pageName));
+                    if (!isCurrent(generation, name) || store.project !== currentProject) return;
+                    await goto(projectPageRoute(name, pageName));
                 } else {
                     logger.debug(
                         "doImport: First page has no title, cannot navigate",

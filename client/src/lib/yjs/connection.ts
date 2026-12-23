@@ -8,6 +8,7 @@ import { type Auth, onAuthStateChanged } from "firebase/auth";
 import { IndexeddbPersistence } from "y-indexeddb";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { bindRoomScope, roomScope, watchRevocation } from "../../auth/accountScope";
 import { userManager } from "../../auth/UserManager";
 import { isOnPrem } from "../deployment";
 import { createPersistence, TimeoutError, waitForSync } from "../yjsPersistence";
@@ -248,33 +249,47 @@ const PERMANENT_CLOSE_CODES = new Set([4001, 4003, 4005]);
 // so we should keep HocuspocusProvider's built-in backoff.
 const RETRYABLE_CLOSE_CODES = new Set([4004, 4006, 4008]);
 
-async function attachIndexedDbPersistence(room: string, doc: Y.Doc): Promise<IndexeddbPersistence | undefined> {
-    if (typeof indexedDB === "undefined") return undefined;
+async function attachIndexedDbPersistence(
+    room: string,
+    doc: Y.Doc,
+    owner: string,
+    signal: AbortSignal,
+): Promise<() => Promise<void>> {
+    const noop = async () => {};
+    if (typeof indexedDB === "undefined") return noop;
     let persistence: IndexeddbPersistence | undefined;
+    let closing: Promise<void> | undefined;
+    const close = async () => {
+        closing ??= persistence?.destroy().catch(error => logger.error(error));
+        await closing;
+    };
     try {
-        persistence = createPersistence(room, doc);
-        await waitForSync(persistence);
-        return persistence;
+        // Never open or migrate the legacy container-<room> database.
+        persistence = createPersistence(owner, doc);
+        signal.addEventListener("abort", close, { once: true });
+        await waitForSync(persistence, undefined, signal);
+        return close;
     } catch (e) {
+        signal.throwIfAborted();
         if (e instanceof TimeoutError) {
             logger.warn(
                 `[yjs-connection] Timeout attaching IndexedDB persistence for room ${room}, continuing in background:`,
                 e,
             );
             setRoomPersistenceError(room, false); // Record that a timeout happened (UI can show warning), but don't drop persistence
-            return persistence;
+            return close;
         }
 
         logger.warn(`[yjs-connection] Failed to attach IndexedDB persistence for room ${room}:`, e);
-        if (persistence) {
-            await persistence.destroy();
-        }
+        await close();
+        signal.throwIfAborted();
         setRoomPersistenceError(room, true);
-        return undefined;
+        return close;
     }
 }
 
 interface ProviderSetup {
+    check: () => void;
     provider: HocuspocusProvider;
     awareness: Awareness | null;
     /** Waits for the room's initial sync, rejecting on fatal close codes and resolving `{ synced: false }` on timeout. */
@@ -289,8 +304,6 @@ interface SetupProviderOptions {
     bindPresence?: boolean;
     /** Re-send the auth token / reconnect when the Firebase auth state changes. */
     attachTokenRefreshHook?: boolean;
-    /** Persistence instance to dispose along with the provider. */
-    persistence?: IndexeddbPersistence;
 }
 
 /**
@@ -313,6 +326,32 @@ export async function setupProviderForRoom(
 ): Promise<ProviderSetup> {
     const { setAwarenessUser = false, bindPresence = false, attachTokenRefreshHook = false } = options;
     const isDemo = isDemoProjectSlug(projectId);
+    // Resolve cold-load auth before opening any database, including public demo rooms.
+    if (!userManager.getCurrentUser() && !isOnPrem) {
+        await userManager.auth.authStateReady();
+    }
+    const uid = userManager.getCurrentUser()?.id;
+    if (!uid && !isDemo) throw new Error("Authentication required for private room");
+    const owner = roomScope(uid, room);
+    bindRoomScope(doc, owner);
+
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const revocation = watchRevocation(uid, () => lifetime.abort());
+    signal.addEventListener("abort", revocation.dispose, { once: true });
+    const active = () => !signal.aborted && userManager.getCurrentUser()?.id === uid && !revocation.revoked();
+    const check = () => {
+        if (!active()) {
+            lifetime.abort();
+            throw new Error("Yjs account changed");
+        }
+    };
+    const unsubscribe = userManager.addEventListener(() => {
+        if (!active()) lifetime.abort();
+    });
+    signal.addEventListener("abort", unsubscribe, { once: true });
+    const closePersistence = await attachIndexedDbPersistence(room, doc, owner, signal);
+    check();
     let forceTokenRefresh = false;
     let authRetries = 0;
     const MAX_AUTH_RETRIES = 1;
@@ -321,6 +360,7 @@ export async function setupProviderForRoom(
     // HocuspocusProvider calls this function itself on every (re)connect attempt and whenever
     // sendToken() runs, so the token is always fresh without us having to patch a cached URL.
     const tokenProvider = async (): Promise<string> => {
+        check();
         if (isDemo) return "1"; // dummy token: demo rooms are unauthenticated but still need a truthy value
 
         const MAX_TOKEN_RETRIES = 3;
@@ -328,13 +368,16 @@ export async function setupProviderForRoom(
 
         for (let attempt = 1; attempt <= MAX_TOKEN_RETRIES; attempt++) {
             try {
+                check();
                 const token = await getFreshIdToken(forceTokenRefresh);
+                check();
                 forceTokenRefresh = false;
                 if (!token) {
                     throw new Error("getFreshIdToken returned an empty token for a non-demo room");
                 }
                 return token;
             } catch (e) {
+                check();
                 lastError = e;
                 logger.error(
                     { error: e },
@@ -357,6 +400,14 @@ export async function setupProviderForRoom(
         document: doc,
         token: tokenProvider,
     });
+    // Cover direct sends and the transport's queued-message flush during reconnect.
+    const socket = provider.configuration.websocketProvider;
+    if (socket) {
+        const send = socket.send.bind(socket);
+        socket.send = message => {
+            if (active()) send(message);
+        };
+    }
     logger.debug(`[${label}] Provider created for ${room}, wsBase=${wsBase}`);
     setRoomSyncState(room, "pending");
 
@@ -454,7 +505,7 @@ export async function setupProviderForRoom(
                     } catch (e) {
                         logger.error({ error: e }, `[yjs-conn] refresh token failed for ${room}`);
                     }
-                    provider.connect();
+                    if (active()) provider.connect();
                 })();
             } else {
                 isRetryingCurrentClose = false;
@@ -527,11 +578,12 @@ export async function setupProviderForRoom(
 
     const unbindPresence = bindPresence && awareness ? yjsService.bindProjectPresence(awareness) : undefined;
     const unsubTokenRefresh = attachTokenRefreshHook && !isDemo && !isOnPrem
-        ? attachTokenRefresh(provider as TokenRefreshableProvider)
+        ? attachTokenRefresh(provider as TokenRefreshableProvider, active)
         : undefined;
 
     const waitForInitialSync = (timeoutMs = 8000): Promise<{ synced: boolean; }> => {
         return new Promise((resolve, reject) => {
+            check();
             if (provider.isSynced) {
                 logger.debug(`[${label}] Room ${room} already synced`);
                 setRoomSyncState(room, "synced");
@@ -539,7 +591,13 @@ export async function setupProviderForRoom(
                 return;
             }
 
+            const cancel = () => {
+                cleanup();
+                reject(new Error("Yjs account changed"));
+            };
+            signal.addEventListener("abort", cancel, { once: true });
             const cleanup = () => {
+                signal.removeEventListener("abort", cancel);
                 clearTimeout(timer);
                 provider.off("synced", syncHandler);
                 provider.off("close", closeHandler);
@@ -577,7 +635,7 @@ export async function setupProviderForRoom(
         });
     };
 
-    const dispose = async () => {
+    signal.addEventListener("abort", () => {
         try {
             unbindPresence?.();
         } catch (_e) {
@@ -593,18 +651,15 @@ export async function setupProviderForRoom(
         } catch (_e) {
             logger.error(_e);
         }
-        if (options.persistence) {
-            try {
-                await options.persistence.destroy();
-            } catch (_e) {
-                logger.error(_e);
-            }
-        }
         deleteRoomSyncState(room);
         deleteRoomPersistenceError(room);
+    }, { once: true });
+    const dispose = async () => {
+        lifetime.abort();
+        await closePersistence();
     };
 
-    return { provider, awareness, waitForInitialSync, dispose };
+    return { provider, awareness, waitForInitialSync, dispose, check };
 }
 
 export async function createProjectConnection(projectId: string, bindPresence = true): Promise<ProjectConnection> {
@@ -612,14 +667,12 @@ export async function createProjectConnection(projectId: string, bindPresence = 
     const doc = new Y.Doc({ guid: projectId });
     const room = projectRoomPath(projectId);
 
-    const persistence = await attachIndexedDbPersistence(room, doc);
-
-    const { provider, awareness, waitForInitialSync, dispose: disposeProvider } = await setupProviderForRoom(
+    const { provider, awareness, waitForInitialSync, dispose: disposeProvider, check } = await setupProviderForRoom(
         projectId,
         room,
         doc,
         "createProjectConnection",
-        { setAwarenessUser: bindPresence, bindPresence, attachTokenRefreshHook: true, persistence },
+        { setAwarenessUser: bindPresence, bindPresence, attachTokenRefreshHook: true },
     );
 
     // Wait for initial project sync to complete (or time out) before connecting pages.
@@ -627,6 +680,7 @@ export async function createProjectConnection(projectId: string, bindPresence = 
     // room as "timed-out" so callers (see yjsStore) can surface a not-yet-synced state to the UI.
     try {
         await waitForInitialSync();
+        check();
     } catch (e) {
         await disposeProvider();
         try {
@@ -655,12 +709,10 @@ export async function connectProjectDoc(doc: Y.Doc, projectId: string): Promise<
     dispose: () => Promise<void>;
 }> {
     const room = projectRoomPath(projectId);
-    const persistence = await attachIndexedDbPersistence(room, doc);
 
     const { provider, awareness, dispose } = await setupProviderForRoom(projectId, room, doc, "connectProjectDoc", {
         setAwarenessUser: true,
         attachTokenRefreshHook: true,
-        persistence,
     });
     return { provider, awareness, dispose };
 }
@@ -676,14 +728,13 @@ export async function connectTableDoc(projectId: string, tableId: string, doc: Y
     dispose: () => Promise<void>;
 }> {
     const room = tableRoomPath(projectId, tableId);
-    const persistence = await attachIndexedDbPersistence(room, doc);
 
     const { provider, waitForInitialSync: originalWaitForInitialSync, dispose } = await setupProviderForRoom(
         projectId,
         room,
         doc,
         "connectTableDoc",
-        { attachTokenRefreshHook: true, persistence },
+        { attachTokenRefreshHook: true },
     );
 
     const waitForInitialSync = async (timeoutMs?: number) => {
@@ -706,14 +757,11 @@ export async function createMinimalProjectConnection(projectId: string): Promise
     const doc = new Y.Doc({ guid: projectId });
     const room = projectRoomPath(projectId);
 
-    const persistence = await attachIndexedDbPersistence(room, doc);
-
     const { provider, dispose: disposeProvider } = await setupProviderForRoom(
         projectId,
         room,
         doc,
         "createMinimalProjectConnection",
-        { persistence },
     );
 
     const dispose = async () => {

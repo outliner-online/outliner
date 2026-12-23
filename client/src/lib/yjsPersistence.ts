@@ -47,13 +47,23 @@ export function createPersistence(
  * @param timeoutMs - Maximum wait time in milliseconds
  * @returns Promise that resolves when synced or rejects on timeout/error
  */
-export function waitForSync(persistence: PersistenceLike, timeoutMs: number = 10000): Promise<void> {
+export function waitForSync(
+    persistence: PersistenceLike,
+    timeoutMs: number = 10000,
+    signal?: AbortSignal,
+): Promise<void> {
     if (persistence.synced) {
         return Promise.resolve();
     }
 
     return new Promise((resolve, reject) => {
+        const cancel = () => {
+            clearTimeout(timeoutId);
+            reject(signal?.reason);
+        };
+        signal?.addEventListener("abort", cancel, { once: true });
         const onSynced = () => {
+            signal?.removeEventListener("abort", cancel);
             clearTimeout(timeoutId);
             resolve();
         };
