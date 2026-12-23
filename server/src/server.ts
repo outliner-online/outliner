@@ -282,7 +282,7 @@ export async function startServer(
         res.json({ deploymentMode: "cloud" });
     });
 
-    const extensions = [
+    const extensions: unknown[] = [
         new Logger({}),
     ];
 

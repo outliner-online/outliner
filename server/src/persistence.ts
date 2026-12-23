@@ -2,8 +2,9 @@ import { SQLite } from "@hocuspocus/extension-sqlite";
 import type { Document, fetchPayload, storePayload } from "@hocuspocus/server";
 import * as Y from "yjs";
 import { Config } from "./config.js";
+import { JournalPersistence } from "./document-journal.js";
 
-export async function createPersistence(config: Config): Promise<InstanceType<typeof SQLite> | undefined> {
+export async function createPersistence(config: Config): Promise<JournalPersistence | undefined> {
     if (process.env.DISABLE_PERSISTENCE === "true") {
         return undefined;
     }
@@ -26,9 +27,7 @@ export async function createPersistence(config: Config): Promise<InstanceType<ty
     // Note: the extension opens its database in onConfigure (i.e. when
     // Hocuspocus is configured), so `persistence.db` does not exist yet here.
     // The schedule index is created in startServer once it does.
-    return new SQLite({
-        database: dbPath,
-    });
+    return new JournalPersistence(dbPath);
 }
 
 /**
@@ -60,7 +59,10 @@ export function createDocumentStore(persistence: InstanceType<typeof SQLite>): D
             // The extension's store silently no-ops before its database is
             // opened; that must never be reported as acknowledged storage.
             if (!persistence.db) throw new Error("Persistence database is not open");
-            const state = Buffer.from(Y.encodeStateAsUpdate(document));
+            const update = Y.encodeStateAsUpdate(document);
+            const state = Buffer.from(persistence instanceof JournalPersistence
+                ? persistence.checkpointState(documentName, update)
+                : update);
             await persistence.configuration.store({ documentName, document, state } as unknown as storePayload);
             const stored = await persistence.configuration.fetch({ documentName } as unknown as fetchPayload);
             if (!stored || !Buffer.from(stored).equals(state)) {
