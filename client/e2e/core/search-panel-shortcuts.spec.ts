@@ -11,7 +11,7 @@ test("the outline leaves browser Find and history shortcuts unhandled", async ({
     // Keep the trusted events to inspect cancellation after all handlers have run.
     const events = await page.evaluateHandle(() => {
         const keys: KeyboardEvent[] = [];
-        window.addEventListener("keydown", event => {
+        globalThis.addEventListener("keydown", event => {
             if (event.ctrlKey && ["f", "h"].includes(event.key)) keys.push(event);
         }, { capture: true, passive: true });
         return keys;

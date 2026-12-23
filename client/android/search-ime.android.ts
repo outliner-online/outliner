@@ -6,7 +6,8 @@ import { TestHelpers } from "../e2e/utils/testHelpers";
 import { observeScreen, observeTouchesAndInput } from "./evidence";
 import { nativeTaps } from "./native-tap";
 
-test("REQ-009: Android Chrome, real keyboard, two targets and both dismissal states", async ({}, info) => {
+test("REQ-009: Android Chrome, real keyboard, two targets and both dismissal states", async () => {
+    const info = test.info();
     console.log("Evidence directory", info.outputDir);
     const driver = process.env.ANDROID_IME_MODE ?? (process.env.CI ? undefined : "manual");
     assert(driver === "manual" || driver === "auto", "Expected ANDROID_IME_MODE=manual or auto");
