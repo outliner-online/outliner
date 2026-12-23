@@ -2355,6 +2355,7 @@ export function setSelectionPosition(start: number, end: number = start) {
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
     class="outliner-item"
+    class:active-search-item={searchHighlightStore.activeItemId === model.id}
     class:page-title={isPageTitle}
     style={"margin-left: " + (depth <= 1 ? 0 : (depth - 1) * 20) + "px"}
     onclick={handleClick}
