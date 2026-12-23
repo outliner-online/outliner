@@ -1,5 +1,3 @@
-process.env.NODE_ENV = "test";
-
 import { expect } from "chai";
 import crypto from "crypto";
 import express from "express";
@@ -72,10 +70,20 @@ function buildApp(verifyIdTokenCached: sinon.SinonStub) {
 }
 
 describe("oauth: end-to-end authorization-code + PKCE flow", () => {
+    let originalEnv: NodeJS.ProcessEnv;
     let verifyIdTokenCached: sinon.SinonStub;
     let app: express.Express;
 
     beforeEach(() => {
+        originalEnv = process.env;
+        process.env = {
+            ...originalEnv,
+            NODE_ENV: "test",
+            VITE_FIREBASE_API_KEY: "oauth-flow-test-key",
+            VITE_FIREBASE_AUTH_DOMAIN: "oauth-flow.example.invalid",
+            VITE_FIREBASE_PROJECT_ID: "oauth-flow-test",
+            VITE_FIREBASE_APP_ID: "1:42:web:oauthflowtest",
+        };
         delete process.env.OAUTH_ACCESS_TOKEN_SECRET;
         resetOAuthSigningSecretForTests();
         clearOAuthInMemoryStoresForTests();
@@ -95,6 +103,8 @@ describe("oauth: end-to-end authorization-code + PKCE flow", () => {
     });
 
     afterEach(() => {
+        process.env = originalEnv;
+        resetOAuthSigningSecretForTests();
         clearOAuthInMemoryStoresForTests();
     });
 
