@@ -1,11 +1,20 @@
 import { expect } from "chai";
 import fs from "fs-extra";
 import * as Y from "yjs";
-import { releaseWithoutStore } from "../src/mcp/live-room.js";
+import { type DirectConnection, releaseWithoutStore } from "../src/mcp/live-room.js";
 import { createDocumentLoader } from "../src/persistence.js";
 import { Project } from "../src/schema/app-schema.js";
 import { PROJECT, startMcpTestServer, UID } from "./mcp-create-table-fixture.js";
 import { restartFromStorage, stopTestServer } from "./server-create-table-fixture.js";
+
+export async function releasePageRoomPin(pin: DirectConnection) {
+    const document = pin.document!;
+    pin.instance.debouncer.cancel(`onStoreDocument-${document.name}`);
+    releaseWithoutStore(pin);
+    // Cancelling the fixture store removes the callback that would unload
+    // the last idle document. destroy() waits for that unload on each host.
+    await pin.instance.unloadDocument(document);
+}
 
 /** Real, separately loaded Hocuspocus Documents; only the room-identity transition is controlled. */
 export async function pageRoomFixture() {
@@ -43,11 +52,7 @@ export async function pageRoomFixture() {
             f.seams.afterStore = undefined;
             f.server.hocuspocus.documents.set(room, original);
             // Discard pending fixture updates before closing the SQLite handles.
-            for (const host of [f.server.hocuspocus, copy.server.hocuspocus]) {
-                host.debouncer.cancel(`onStoreDocument-${room}`);
-            }
-            releaseWithoutStore(originalPin);
-            releaseWithoutStore(replacementPin);
+            await Promise.all([releasePageRoomPin(originalPin), releasePageRoomPin(replacementPin)]);
             await f.stop();
             await stopTestServer(copy.server);
             await fs.remove(copy.dir);
