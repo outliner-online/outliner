@@ -17,6 +17,7 @@ import { yjsService } from "../../../lib/yjs/service";
 import { encodeDiagramCursor } from "../../../services/diagram/diagramPresence";
 import { createDiagram, getDiagramSourceYText } from "../../../services/diagram/diagramService";
 import { diagramPresenceStore } from "../../../stores/DiagramPresenceStore.svelte";
+import { performTestLogin } from "../../utils/testDataHelper";
 
 async function waitForSynced(...connections: { provider: { isSynced: boolean; }; }[]): Promise<void> {
     for (let i = 0; i < 100; i++) {
@@ -36,6 +37,7 @@ async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
 
 describe("Diagram cursor presence (#5312)", () => {
     it("reaches a peer through a different occurrence than the sender's, addressed by Diagram not page", async () => {
+        await performTestLogin();
         const projectId = `p-dia-presence-${Date.now()}`;
         const c1 = await createProjectConnection(projectId);
         const c2 = await createProjectConnection(projectId);
