@@ -5,6 +5,7 @@ import { z } from "zod";
 import { agentId, lookupActiveAgent } from "../agent-accounts.js";
 import { logger } from "../logger.js";
 import { verifyIdTokenCached as defaultVerifyIdTokenCached } from "../websocket-auth.js";
+import { grantSchema, persistAgentApproval, validateAgentGrant } from "./agent-grants.js";
 import { getAuthorizePageContentSecurityPolicy, renderAuthorizePage } from "./authorize-page.js";
 import { type ClientStore, createFirestoreClientStore, isValidRedirectUri } from "./clients.js";
 import {
@@ -23,7 +24,7 @@ import {
     issueAuthorizationCode,
     type RefreshTokenStore,
 } from "./store.js";
-import { signAccessToken } from "./tokens.js";
+import { AgentAuthorizationError, runAgentOperation, signAccessToken } from "./tokens.js";
 import type { AgentGrant, IssuedAuthorizationCode, OAuthGrant, RefreshTokenRecord } from "./types.js";
 
 export { verifyAccessToken } from "./tokens.js";
@@ -74,13 +75,6 @@ const RevokeBodySchema = z.object({
 });
 
 const hasSelection = (params: object) => "agentId" in params || "agent_id" in params;
-
-const grantSchema = z.object({
-    agentId,
-    ownerUid: z.string().min(1).max(128),
-    grantId: z.uuid(),
-    approvedGeneration: z.number().int().nonnegative(),
-});
 
 // Only forward the original approved fields, never request parameters or storage metadata.
 function readGrant(record: OAuthGrant, allowAgents: boolean): OAuthGrant | undefined {
@@ -279,6 +273,24 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
                 grantId: crypto.randomUUID(),
                 approvedGeneration: agent.generation,
             };
+            try {
+                const client = await clientStore.getClient(pending.clientId);
+                if (
+                    !client
+                    || !await persistAgentApproval({
+                        uid: agent.id,
+                        clientId: pending.clientId,
+                        scope: pending.scope,
+                        agentGrant,
+                    }, { ownerUid: decoded.uid, incarnation: incarnation as string }, client.clientName)
+                ) {
+                    res.status(403).json({ error: "access_denied" });
+                    return;
+                }
+            } catch {
+                res.status(403).json({ error: "access_denied" });
+                return;
+            }
         }
 
         const code = issueAuthorizationCode({
@@ -312,6 +324,7 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
 
             try {
                 let record: IssuedAuthorizationCode | RefreshTokenRecord | undefined;
+                let rotatedToken: string | undefined;
                 if (parsed.data.grant_type === "authorization_code") {
                     const { code, redirect_uri, client_id, code_verifier } = parsed.data;
                     record = consumeAuthorizationCode(code);
@@ -338,7 +351,13 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
                     // validates and revokes in one transaction, so two concurrent
                     // requests replaying the same refresh token cannot both succeed.
                     const { refresh_token, client_id } = parsed.data;
-                    record = await refreshTokenStore.consumeAndRevoke(refresh_token);
+                    if (allowAgents && refreshTokenStore.rotate) {
+                        const rotated = await refreshTokenStore.rotate(refresh_token, client_id);
+                        record = rotated?.record;
+                        rotatedToken = rotated?.token;
+                    } else {
+                        record = await refreshTokenStore.consumeAndRevoke(refresh_token);
+                    }
                     if (!record) {
                         res.status(400).json({
                             error: "invalid_grant",
@@ -357,27 +376,51 @@ export function createOAuthRouter(overrides: OAuthRouterOverrides = {}) {
                     }
                 }
                 const grant = readGrant(record, allowAgents);
-                if (!grant) {
+                if (
+                    !grant || (grant.agentGrant && (
+                        (parsed.data.grant_type === "refresh_token" && !rotatedToken)
+                        || !await validateAgentGrant(grant)
+                    ))
+                ) {
                     res.status(400).json({ error: "invalid_grant" });
                     return;
                 }
                 const { token: accessToken, expiresIn } = signAccessToken(grant);
-                const newRefreshToken = await refreshTokenStore.issue(grant);
-
-                logger.info({
-                    event: "oauth_token_issued",
-                    uid: record.uid,
-                    clientId: record.clientId,
-                    grant: parsed.data.grant_type,
-                });
-                res.status(200).json({
-                    access_token: accessToken,
-                    token_type: "Bearer",
-                    expires_in: expiresIn,
-                    refresh_token: newRefreshToken,
-                    scope: record.scope,
-                });
+                const disclose = (newRefreshToken: string) => {
+                    logger.info({
+                        event: "oauth_token_issued",
+                        uid: grant.uid,
+                        clientId: grant.clientId,
+                        grant: parsed.data.grant_type,
+                    });
+                    res.status(200).json({
+                        access_token: accessToken,
+                        token_type: "Bearer",
+                        expires_in: expiresIn,
+                        refresh_token: newRefreshToken,
+                        scope: grant.scope,
+                    });
+                };
+                if (grant.agentGrant) {
+                    await runAgentOperation(
+                        accessToken,
+                        authorization =>
+                            rotatedToken
+                                ? Promise.resolve(rotatedToken)
+                                : authorization.effect(() => refreshTokenStore.issue(grant)),
+                        disclose,
+                        error => {
+                            throw error;
+                        },
+                    );
+                } else {
+                    disclose(await refreshTokenStore.issue(grant));
+                }
             } catch (e) {
+                if (e instanceof AgentAuthorizationError) {
+                    res.status(400).json({ error: "invalid_grant" });
+                    return;
+                }
                 // Covers a missing signing secret (production misconfiguration) and
                 // any Firestore failure. Never leak internal error detail to the
                 // client; log server-side only.
