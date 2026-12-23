@@ -72,7 +72,7 @@ async function runControl(mode: "moved" | "unchanged" | "wrong-source" | "missin
             };
             return;
         }
-        if (path.includes("/runs?")) return { workflow_runs: [selected] };
+        if (path.includes("/runs?")) return { total_count: 1, workflow_runs: [selected] };
         if (path.endsWith("/jobs?per_page=100")) return { total_count: 1, jobs: [job] };
         if (init?.method === "DELETE") {
             deletes.push(selected.id);
