@@ -262,6 +262,7 @@ export function demoContentJa(): DemoLocaleContent {
                 title: "検索とコマンド",
                 lines: [
                     "デスクトップでは、ヘッダーの Search pages でページに移動し、タイトル横の Find and Replace で本文を検索できます。",
+                    "「ページ」を検索し、Next と Previous で移動してみましょう。Replace や Options を閉じると、検索結果を広く表示できます。",
                     "タイトル横の + Insert から項目、画像、データベースを追加できます。編集中に Enter を押すと次の項目を作成できます。",
                     "Page actions から Graph View、History / Diff、Keyboard Shortcuts を開けます。",
                     "最近の検索語は、すぐ呼び出せるよう記憶されます。",

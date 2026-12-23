@@ -1,0 +1,14 @@
+id: FND-9e33125b
+title: Responsive Find and Replace panel
+title-ja: 画面サイズに対応した検索と置換パネル
+description: Open Find and Replace from the page toolbar or Page actions. The query and close button stay above scrollable results. Collapse Replace and Options independently without losing the active match. Escape dismisses the panel. Browser and embedded editor shortcuts remain unchanged.
+category: search
+status: implemented
+components:
+- client/src/components/SearchPanel.svelte
+tests:
+- client/e2e/core/search-panel-focus.spec.ts
+- client/e2e/core/search-panel-shortcuts.spec.ts
+- client/src/components/SearchPanel.svelte.test.ts
+- client/e2e/core/srg-search-replace-page-title-guard-3f9c1a7d.spec.ts
+- client/e2e/new/fnd-unified-text-grid-find-5193aace.spec.ts

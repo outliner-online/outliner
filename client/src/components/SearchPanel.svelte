@@ -88,12 +88,47 @@ const logger = getLogger("SearchPanel");
     let showRenameConfirm = $state(false);
     let pendingRename: { pages: Item[]; run: () => void | Promise<void> } | undefined = $state(undefined);
 
+    let replaceOpen = $state(true);
+    let optionsOpen = $state(true);
+
     $effect(() => {
-        if (isVisible && inputEl) {
-            inputEl.focus();
-        }
+        const match = matches[activeMatchIndex];
+        searchHighlightStore.activeMatch = isVisible && match?.kind === "text-item" ? match : undefined;
     });
 
+    function keepQueryFocus(event: MouseEvent) {
+        if (document.activeElement === inputEl) event.preventDefault();
+    }
+
+    function closePanel() {
+        replaceOpen = true;
+        optionsOpen = true;
+        onclose?.();
+    }
+
+    // The fixed toolbar publishes its measured border-box height. Android
+    // Chrome can pan the visual viewport as well as shrink it for the IME.
+    function fitViewport(panel: HTMLElement) {
+        const viewport = window.visualViewport;
+        function update() {
+            panel.style.setProperty("--visible-top", (viewport?.offsetTop ?? 0) + "px");
+            panel.style.setProperty("--visible-left", (viewport?.offsetLeft ?? 0) + "px");
+            panel.style.setProperty("--visible-width", (viewport?.width ?? window.innerWidth) + "px");
+            panel.style.setProperty("--visible-height", (viewport?.height ?? window.innerHeight) + "px");
+        }
+        update();
+        panel.querySelector("input")?.focus({ preventScroll: true });
+        viewport?.addEventListener("resize", update);
+        viewport?.addEventListener("scroll", update);
+        window.addEventListener("resize", update);
+        return {
+            destroy() {
+                viewport?.removeEventListener("resize", update);
+                viewport?.removeEventListener("scroll", update);
+                window.removeEventListener("resize", update);
+            },
+        };
+    }
 
     function getPagesToSearch(): Item[] {
         // 1) Prioritize project.items
@@ -451,6 +486,7 @@ const logger = getLogger("SearchPanel");
 
     onDestroy(() => {
         clearGridSearchHighlights();
+        searchHighlightStore.activeMatch = undefined;
         searchHighlightStore.searchQuery = "";
     });
 
@@ -469,107 +505,38 @@ const logger = getLogger("SearchPanel");
         const isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || (active as HTMLElement).isContentEditable);
         const isWithinSearchPanel = inputEl?.contains(active) || active?.closest('.search-panel');
         if (!isInput || isWithinSearchPanel) {
-            onclose?.();
+            closePanel();
         }
     }
 }} />
 
 {#if isVisible}
     <div
+        use:fitViewport
         class="search-panel"
         data-testid="search-panel"
         role="search"
         aria-label="Search and Replace"
     >
-        <div class="search-panel-header">
-            <h3>Search and Replace</h3>
-            <button
-                type="button"
-                class="close-btn"
-                aria-label="Close Search Panel"
-                onclick={() => onclose?.()}
-            >×</button>
+        <div class="search-input-group">
+            <input
+                aria-label="Search"
+                id="search-input"
+                type="text"
+                bind:this={inputEl}
+                bind:value={searchQuery}
+                placeholder="Enter search term"
+                class="search-input"
+                data-testid="search-input"
+            />
+            <button type="button"
+                onmousedown={keepQueryFocus} onclick={handleSearch}
+                class="search-btn-action"
+                data-testid="search-button">Search</button
+            >
+            <button type="button" class="close-btn" aria-label="Close Search Panel" onmousedown={keepQueryFocus} onclick={closePanel}>×</button>
         </div>
-
         <section class="search-panel-content" aria-label="Search and Replace">
-            <div class="search-input-group">
-                <label for="search-input">Search:</label>
-                <input
-                    id="search-input"
-                    type="text"
-                    bind:this={inputEl}
-                    bind:value={searchQuery}
-                    placeholder="Enter search term"
-                    class="search-input"
-                    data-testid="search-input"
-                />
-                <button type="button"
-                    onclick={handleSearch}
-                    class="search-btn-action"
-                    data-testid="search-button">Search</button
-                >
-            </div>
-
-            <div class="replace-input-group">
-                <label for="replace-input">Replace:</label>
-                <input
-                    id="replace-input"
-                    type="text"
-                    bind:value={replaceText}
-                    placeholder="Enter replacement term"
-                    class="replace-input"
-                    data-testid="replace-input"
-                />
-                <button type="button"
-                    onclick={handleReplace}
-                    disabled={replacePending}
-                    class="replace-btn"
-                    data-testid="replace-button">Replace</button
-                >
-                <button type="button"
-                    onclick={handleReplaceAll}
-                    disabled={replacePending}
-                    class="replace-all-btn"
-                    data-testid="replace-all-button">Replace All</button
-                >
-            </div>
-            {#if replaceStatus}
-                <p class="replace-status" data-testid="replace-status" role="status">{replaceStatus}</p>
-            {/if}
-
-            <div class="search-options">
-                <label class="option-checkbox" for="regex-checkbox">
-                    <input id="regex-checkbox" type="checkbox" bind:checked={isRegexMode} />
-                    Regex
-                </label>
-                <label class="option-checkbox" for="case-sensitive-checkbox">
-                    <input id="case-sensitive-checkbox" type="checkbox" bind:checked={isCaseSensitive} />
-                    Case Sensitive
-                </label>
-                <label class="option-checkbox" for="whole-word-checkbox">
-                    <input id="whole-word-checkbox" type="checkbox" bind:checked={isWholeWord} />
-                    Whole Word
-                </label>
-                <label for="search-scope">Scope:</label>
-                <select id="search-scope" bind:value={searchScope}>
-                    <option value="project">Project text</option>
-                    <option value="page">Page</option>
-                    <option value="selection">Selection</option>
-                </select>
-                {#if searchScope === "project"}
-                    <span class="scope-hint">Grid cells are available in Page or Selection scope.</span>
-                {/if}
-                <label class="option-checkbox" for="include-page-titles-checkbox">
-                    <input
-                        id="include-page-titles-checkbox"
-                        type="checkbox"
-                        data-testid="include-page-titles-checkbox"
-                        bind:checked={includePageTitles}
-                    />
-                    Include page titles
-                </label>
-            </div>
-
             <div class="search-results" data-testid="search-results">
                 <p data-testid="search-results-hits" aria-live="polite">Hits: {matchCount}</p>
                 {#if replaceableCount < matchCount}
@@ -583,9 +550,77 @@ const logger = getLogger("SearchPanel");
                     </p>
                 {/if}
                 <div class="search-navigation">
-                    <button type="button" onclick={() => moveMatch(-1)} disabled={!matchCount}>Previous</button>
-                    <button type="button" onclick={() => moveMatch(1)} disabled={!matchCount}>Next</button>
+                    <button type="button" onmousedown={keepQueryFocus} onclick={() => moveMatch(-1)} disabled={!matchCount}>Previous</button>
+                    <button type="button" onmousedown={keepQueryFocus} onclick={() => moveMatch(1)} disabled={!matchCount}>Next</button>
                 </div>
+            </div>
+            <div class="sections">
+                <button type="button" aria-label="Toggle Replace" aria-expanded={replaceOpen} onclick={() => replaceOpen = !replaceOpen}>Replace</button>
+                <button type="button" aria-label="Search options" aria-expanded={optionsOpen} onclick={() => optionsOpen = !optionsOpen}>Options</button>
+            </div>
+            {#if replaceOpen}
+                <div class="replace-input-group">
+                    <input
+                        aria-label="Replacement text"
+                        id="replace-input"
+                        type="text"
+                        bind:value={replaceText}
+                        placeholder="Enter replacement term"
+                        class="replace-input"
+                        data-testid="replace-input"
+                    />
+                    <button type="button"
+                        onclick={handleReplace}
+                        disabled={replacePending}
+                        class="replace-btn"
+                        data-testid="replace-button">Replace</button
+                    >
+                    <button type="button"
+                        onclick={handleReplaceAll}
+                        disabled={replacePending}
+                        class="replace-all-btn"
+                        data-testid="replace-all-button">Replace All</button
+                    >
+                </div>
+                {#if replaceStatus}
+                    <p class="replace-status" data-testid="replace-status" role="status">{replaceStatus}</p>
+                {/if}
+            {/if}
+            {#if optionsOpen}
+                <div class="search-options">
+                    <label class="option-checkbox" for="regex-checkbox">
+                        <input id="regex-checkbox" type="checkbox" bind:checked={isRegexMode} />
+                        Regex
+                    </label>
+                    <label class="option-checkbox" for="case-sensitive-checkbox">
+                        <input id="case-sensitive-checkbox" type="checkbox" bind:checked={isCaseSensitive} />
+                        Case Sensitive
+                    </label>
+                    <label class="option-checkbox" for="whole-word-checkbox">
+                        <input id="whole-word-checkbox" type="checkbox" bind:checked={isWholeWord} />
+                        Whole Word
+                    </label>
+                    <label for="search-scope">Scope:</label>
+                    <select id="search-scope" bind:value={searchScope}>
+                        <option value="project">Project text</option>
+                        <option value="page">Page</option>
+                        <option value="selection">Selection</option>
+                    </select>
+                    {#if searchScope === "project"}
+                        <span class="scope-hint">Grid cells are available in Page or Selection scope.</span>
+                    {/if}
+                    <label class="option-checkbox" for="include-page-titles-checkbox">
+                        <input
+                            id="include-page-titles-checkbox"
+                            type="checkbox"
+                            data-testid="include-page-titles-checkbox"
+                            bind:checked={includePageTitles}
+                        />
+                        Include page titles
+                    </label>
+                </div>
+            {/if}
+            <div class="search-results">
                 <ul data-testid="search-results-list">
                     {#each matches as m, index (`${m.kind}-${m.pageId}-${m.kind === "grid-cell" ? `${m.placementId}-${m.rowId}-${m.columnId}` : m.itemId}-${m.range.index}`)}
                         <li
@@ -594,6 +629,7 @@ const logger = getLogger("SearchPanel");
                         >
                             <button type="button"
                                 class="result-button"
+                                aria-current={index === activeMatchIndex ? "true" : undefined}
                                 data-testid="search-result-button"
                                 data-placement-id={m.kind === "grid-cell" ? m.placementId : undefined}
                                 onclick={() => { activeMatchIndex = index; jumpTo(m); }}
@@ -651,64 +687,72 @@ const logger = getLogger("SearchPanel");
 <style>
     .search-panel {
         position: fixed;
-        top: 60px;
-        right: 20px;
-        width: 500px;
+        --panel-top: max(var(--toolbar-height, 0px), var(--visible-top));
+        box-sizing: border-box;
+        top: var(--panel-top);
+        left: calc(var(--visible-left) + max(0px, var(--visible-width) - 520px));
+        width: min(500px, var(--visible-width));
+        max-height: calc(var(--visible-top) + var(--visible-height) - var(--panel-top));
+        display: flex;
+        flex-direction: column;
+        overflow-wrap: anywhere;
         background: white;
         border: 1px solid #ddd;
         border-radius: 8px;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        z-index: 1000;
+        z-index: 1001;
     }
 
-    .search-panel-header {
+    .search-input-group, .replace-input-group, .sections, .search-results, .search-navigation, .search-options {
         display: flex;
-        justify-content: space-between;
         align-items: center;
-        padding: 12px 16px;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .search-input-group {
+        flex: none;
+        flex-wrap: nowrap;
+        padding: 8px;
         border-bottom: 1px solid #eee;
-        background: #f8f9fa;
-        border-radius: 8px 8px 0 0;
     }
 
     .close-btn {
+        width: 40px;
+        height: 40px;
         background: none;
         border: none;
-        font-size: 20px;
+        font-size: 24px;
         cursor: pointer;
-        color: #666;
-        line-height: 1;
-        padding: 0;
-    }
-
-    .close-btn:hover {
-        color: #333;
-    }
-
-    .search-panel-header h3 {
-        margin: 0;
-        font-size: 16px;
-        font-weight: 600;
-        color: #333;
     }
 
     .search-panel-content {
-        padding: 16px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 8px;
     }
 
-    .search-input-group,
-    .replace-input-group {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 12px;
+    .search-results p { margin: 0; }
+    .search-navigation { margin-left: auto; }
+    .sections, .replace-input-group, .search-options { margin-top: 8px; }
+    .sections button, .search-navigation button {
+        padding: 6px 10px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        cursor: pointer;
     }
 
-    .search-input-group label,
-    .replace-input-group label {
-        min-width: 50px;
-        font-size: 14px;
-        color: #555;
+    .search-navigation button:disabled { color: #666; cursor: default; }
+    .sections button[aria-expanded=true] { background: #edf6ff; }
+    .sections button::before { content: "▸ "; }
+    .sections button[aria-expanded=true]::before { content: "▾ "; }
+    .replace-input-group .replace-input { flex-basis: 160px; }
+    .result-button[aria-current=true] { background: #fff3cd; }
+    :global(.search-highlight[aria-current="true"]) { outline: 2px solid currentColor; }
+
+    @media (max-width: 768px) {
+        .search-panel { left: var(--visible-left); width: var(--visible-width); }
+        .replace-input-group .replace-input { flex-basis: 100%; }
     }
 
     .search-input,
@@ -718,7 +762,7 @@ const logger = getLogger("SearchPanel");
         padding: 8px 12px;
         border: 1px solid #ddd;
         border-radius: 4px;
-        font-size: 14px;
+        font-size: 16px;
     }
 
     .search-input:focus,
@@ -756,12 +800,6 @@ const logger = getLogger("SearchPanel");
 
     .replace-all-btn:hover {
         background: #c13a00;
-    }
-
-    .search-options {
-        display: flex;
-        gap: 16px;
-        margin-top: 12px;
     }
 
     .replace-status {
@@ -808,8 +846,7 @@ const logger = getLogger("SearchPanel");
         list-style: none;
         padding: 0;
         margin-top: 10px;
-        max-height: 200px;
-        overflow: auto;
+        width: 100%;
     }
 
     .result-item {
@@ -825,6 +862,7 @@ const logger = getLogger("SearchPanel");
         border: none;
         width: 100%;
         text-align: left;
+        overflow-wrap: anywhere;
         padding: 4px 0;
         cursor: pointer;
     }

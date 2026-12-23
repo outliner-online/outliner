@@ -21,14 +21,27 @@ test("one Find session navigates from outline text to a logical Grid cell", asyn
     await page.keyboard.press("Enter");
     await expect(row).toContainText("needle", { timeout: 30000 });
 
+    const titleCell = row.locator('td[data-col="title"]');
+    await titleCell.click();
     await page.getByTestId("search-toggle-button").click();
     await page.getByTestId("search-input").fill("needle");
     await page.getByTestId("search-button").click();
     await expect(page.getByTestId("search-results-hits")).toHaveText("Hits: 2");
-    // Wait before clicking Next so that indexing has fully settled
-    await page.waitForTimeout(500);
-    await page.getByRole("button", { name: "Next" }).click();
-    // Sometimes the first "Next" only selects the match in the outline, try clicking again to reach the grid
-    await page.getByRole("button", { name: "Next" }).click();
-    await expect(row.locator('td[data-col="title"]')).toHaveClass(/grid-find-match/, { timeout: 15000 });
+    const panel = page.getByTestId("search-panel");
+    const gridHit = panel.locator("[data-placement-id]");
+    await expect(gridHit).toHaveText(/needle in Grid/);
+    await panel.getByTestId("search-result-button").filter({ hasText: "Find needle in outline" }).click();
+    await panel.getByRole("button", { name: "Next" }).click();
+    await expect(titleCell).toHaveClass(/grid-find-match/, { timeout: 15000 });
+
+    await panel.getByLabel("Scope").selectOption("selection");
+    await panel.getByTestId("search-button").click();
+    await expect(panel.getByTestId("search-results-hits")).toHaveText("Hits: 1");
+    await expect(gridHit).toHaveText(/needle in Grid/);
+
+    await panel.getByLabel("Scope").selectOption("project");
+    await panel.getByTestId("search-button").click();
+    await expect(panel.getByTestId("search-results-hits")).toHaveText("Hits: 1");
+    await expect(gridHit).toHaveCount(0);
+    await expect(panel.getByTestId("search-result-button")).toContainText("Find needle in outline");
 });

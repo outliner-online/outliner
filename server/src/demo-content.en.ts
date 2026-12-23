@@ -206,6 +206,7 @@ export function demoContentEn(): DemoLocaleContent {
                 title: "Search and Commands",
                 lines: [
                     "On desktop, use Search pages in the header to jump to a page. Choose Find and Replace beside the title to search text.",
+                    "Try searching for page. Use Next and Previous, then collapse Replace or Options to see more results.",
                     "Open + Insert beside the title to add an item, image or database. Press Enter while editing to create the next item.",
                     "Open Page actions for Graph View, History / Diff and Keyboard Shortcuts.",
                     "Recent searches are remembered for quick access.",

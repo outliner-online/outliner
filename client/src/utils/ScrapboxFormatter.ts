@@ -1,4 +1,4 @@
-import { buildRegExp, nextCodePointIndex, type SearchOptions } from "../lib/search";
+import { buildRegExp, type MatchPosition, nextCodePointIndex, type SearchOptions } from "../lib/search";
 import { store } from "../stores/store.svelte";
 import { iterateItems } from "./itemTraversal";
 /**
@@ -55,7 +55,12 @@ export class ScrapboxFormatter {
     private static readonly RX_PLACEHOLDER = /\x01HTML_\d+\x01/g;
     private static readonly RX_SANITIZED_URL = /^\s*(javascript|vbscript|data):/i;
 
-    public static applySearchHighlight(html: string, searchQuery: string, options?: SearchOptions): string {
+    public static applySearchHighlight(
+        html: string,
+        searchQuery: string,
+        options?: SearchOptions,
+        active?: { text: string; range: MatchPosition; },
+    ): string {
         if (!searchQuery) return html;
         const regex = buildRegExp(searchQuery, options);
         let result = "";
@@ -63,16 +68,17 @@ export class ScrapboxFormatter {
         const tagRegex = /<[^>]*>/g;
         let match;
 
-        // Helper to safely apply regex to a text node that contains HTML entities
-        const highlightTextNode = (textNode: string): string => {
-            // Unescape entities so we can search the real text
-            const unescaped = textNode
+        const decode = (node: string) =>
+            node
                 .replace(/&amp;/g, "&")
                 .replace(/&lt;/g, "<")
                 .replace(/&gt;/g, ">")
                 .replace(/&quot;/g, '"')
                 .replace(/&#039;/g, "'");
 
+        const target = active && this.calibrateSearchRange(active.text, active.range, html, tagRegex, decode);
+        const highlightTextNode = (textNode: string, run: number): string => {
+            const unescaped = decode(textNode);
             let res = "";
             let textLastIndex = 0;
             let textMatch;
@@ -81,7 +87,11 @@ export class ScrapboxFormatter {
             while ((textMatch = regex.exec(unescaped)) !== null) {
                 const textBefore = unescaped.substring(textLastIndex, textMatch.index);
                 res += ScrapboxFormatter.escapeHtml(textBefore);
-                res += `<span class="search-highlight">${ScrapboxFormatter.escapeHtml(textMatch[0])}</span>`;
+                const current = target?.run === run && textMatch.index === target.index
+                    && textMatch[0].length === target.length;
+                res += `<span class="search-highlight"${current ? ' aria-current="true"' : ""}>${
+                    ScrapboxFormatter.escapeHtml(textMatch[0])
+                }</span>`;
                 textLastIndex = regex.lastIndex;
                 if (textMatch[0].length === 0) regex.lastIndex = nextCodePointIndex(unescaped, regex.lastIndex);
             }
@@ -89,19 +99,69 @@ export class ScrapboxFormatter {
             return res;
         };
 
+        let run = 0;
         while ((match = tagRegex.exec(html)) !== null) {
             const textBefore = html.substring(lastIndex, match.index);
             if (textBefore) {
-                result += highlightTextNode(textBefore);
+                result += highlightTextNode(textBefore, run);
             }
+            run++;
             result += match[0];
             lastIndex = tagRegex.lastIndex;
         }
         const textAfter = html.substring(lastIndex);
         if (textAfter) {
-            result += highlightTextNode(textAfter);
+            result += highlightTextNode(textAfter, run);
         }
         return result;
+    }
+
+    // Align escaped text runs before the legacy entity decoding changes their lengths.
+    // Control-character rendering normally exposes the entire source verbatim.
+    private static calibrateSearchRange(
+        text: string,
+        range: MatchPosition,
+        html: string,
+        tags: RegExp,
+        decode: (node: string) => string,
+    ): (MatchPosition & { run: number; }) | undefined {
+        const { index, length } = range;
+        if (!length || text.includes("\x01") || text.includes("\x00")) return undefined;
+        const runs = html.split(tags);
+        const visible = runs.join("");
+        const spans: MatchPosition[] = [];
+        if (visible === this.escapeHtml(text)) {
+            spans.push({ index: 0, length: text.length });
+        } else {
+            // Only the selected formatted item needs a source map. Replay the unchanged
+            // input and reject a map from any other rendering mode.
+            if (this.formatToHtmlAdvanced(text, undefined, undefined, spans) !== html) return undefined;
+            spans.sort((a, b) => a.index - b.index);
+        }
+
+        let projected = "";
+        let target: number | undefined;
+        for (const span of spans) {
+            const raw = text.slice(span.index, span.index + span.length);
+            if (index >= span.index && index + length <= span.index + span.length) {
+                target = projected.length + this.escapeHtml(raw.slice(0, index - span.index)).length;
+            }
+            projected += this.escapeHtml(raw);
+        }
+        if (target === undefined || projected !== visible) return undefined;
+        const selected = text.slice(index, index + length);
+        const escaped = this.escapeHtml(selected);
+        for (const [run, value] of runs.entries()) {
+            if (target < value.length) {
+                if (!value.startsWith(escaped, target)) return undefined;
+                const before = decode(value.slice(0, target));
+                const after = decode(value.slice(target + escaped.length));
+                if (before + selected + after !== decode(value)) return undefined;
+                return { run, index: before.length, length };
+            }
+            target -= value.length;
+        }
+        return undefined;
     }
 
     public static escapeHtml(str: string): string {
@@ -575,7 +635,12 @@ export class ScrapboxFormatter {
      * @param text Text to convert
      * @returns Text converted to HTML
      */
-    static formatToHtmlAdvanced(text: string, searchQuery?: string, options?: SearchOptions): string {
+    static formatToHtmlAdvanced(
+        text: string,
+        searchQuery?: string,
+        options?: SearchOptions,
+        spans?: MatchPosition[],
+    ): string {
         if (!text) return "";
 
         // Strip control characters that are used for internal processing
@@ -594,17 +659,24 @@ export class ScrapboxFormatter {
                 `${leadingSpaces}<input type="checkbox" class="inline-checkbox" aria-label="${ariaLabel}" ${
                     isChecked ? 'checked="checked"' : ""
                 } /> `;
+            if (leadingSpaces) spans?.push({ index: 0, length: leadingSpaces.length });
+            spans?.push({ index: checkboxMatch[0].length - 1, length: 1 });
             text = remainderText;
         }
 
+        const widths = spans && new Map<string, number>();
+        const prefix = checkboxMatch?.[0].length ?? 0;
         // Temporarily replace underline tags with placeholders
         const underlinePlaceholders: string[] = [];
+        const underlineOffsets: number[] = [];
         let tempText = text;
         // Optimization: Skip expensive regex replacement if <u> tag is absent
         // RX_HTML_UNDERLINE is case-sensitive (/<u>...<\/u>/g), so checking for "<u>" is safe
         if (text.includes("<u>")) {
-            tempText = text.replace(ScrapboxFormatter.RX_HTML_UNDERLINE, (match, content) => {
+            tempText = text.replace(ScrapboxFormatter.RX_HTML_UNDERLINE, (match, content, offset) => {
+                if (spans) underlineOffsets.push(prefix + offset + 3);
                 const placeholder = `__UNDERLINE_${underlinePlaceholders.length}__`;
+                widths?.set(placeholder, match.length);
                 underlinePlaceholders.push(content);
                 return placeholder;
             });
@@ -614,26 +686,56 @@ export class ScrapboxFormatter {
         const globalPlaceholders: Map<string, string> = new Map();
         let globalPlaceholderIndex = 0;
 
+        // Formatting replaces raw tokens with variable-width placeholders. Keep their
+        // original widths only when collecting source spans for the selected item.
+        const placeholders = underlinePlaceholders.length
+            ? new RegExp(ScrapboxFormatter.RX_PLACEHOLDER.source + "|__UNDERLINE_[0-9]+__", "g")
+            : ScrapboxFormatter.RX_PLACEHOLDER;
+        const width = (fragment: string) => {
+            let size = fragment.length;
+            if (widths) {
+                for (const [key] of fragment.matchAll(placeholders)) {
+                    size += (widths.get(key) ?? key.length) - key.length;
+                }
+            }
+            return size;
+        };
+        const plain = (fragment: string, base: number) => {
+            if (!spans) return;
+            let last = 0;
+            for (const match of fragment.matchAll(placeholders)) {
+                const length = match.index - last;
+                if (length) spans.push({ index: base, length });
+                base += length + (widths?.get(match[0]) ?? match[0].length);
+                last = match.index + match[0].length;
+            }
+            if (last < fragment.length) spans.push({ index: base, length: fragment.length - last });
+        };
+
         // Function to generate placeholders (use control characters to avoid recognition as internal links)
-        const createPlaceholder = (html: string): string => {
+        const createPlaceholder = (html: string, raw: string): string => {
             const placeholder = `\x01HTML_${globalPlaceholderIndex++}\x01`;
+            widths?.set(placeholder, width(raw));
             globalPlaceholders.set(placeholder, html);
             return placeholder;
         };
 
         // Function to process formatting recursively
-        const processFormat = (input: string): string => {
+        const processFormat = (input: string, base: number): string => {
+            const at = (offset: number) => spans ? base + width(input.slice(0, offset)) : 0;
             // Fast path: if no formatting characters, just escape and return
             if (!ScrapboxFormatter.hasFormatting(input)) {
+                plain(input, base);
                 return this.escapeHtml(input);
             }
 
             // Code (do not recursively process inside code)
             // Processed before bold/italic to ensure code spans are captured verbatim
             if (input.includes("`")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_CODE, (match, content) => {
+                input = input.replace(ScrapboxFormatter.RX_HTML_CODE, (match, content, offset) => {
+                    plain(content, at(offset + 1));
                     const html = `<code>${this.escapeHtml(content)}</code>`;
-                    return createPlaceholder(html);
+                    return createPlaceholder(html, match);
                 });
             }
 
@@ -647,8 +749,8 @@ export class ScrapboxFormatter {
                 for (const match of boldMatches) {
                     result += input.substring(lastIndex, match.start);
                     // Recursively process internal content too
-                    const html = `<strong>${processFormat(match.content)}</strong>`;
-                    const placeholder = createPlaceholder(html);
+                    const html = `<strong>${processFormat(match.content, at(match.start + 2))}</strong>`;
+                    const placeholder = createPlaceholder(html, input.slice(match.start, match.end));
                     result += placeholder;
                     lastIndex = match.end;
                 }
@@ -666,8 +768,8 @@ export class ScrapboxFormatter {
                 for (const match of italicMatches) {
                     result += input.substring(lastIndex, match.start);
                     // Recursively process internal content too
-                    const html = `<em>${processFormat(match.content)}</em>`;
-                    const placeholder = createPlaceholder(html);
+                    const html = `<em>${processFormat(match.content, at(match.start + 3))}</em>`;
+                    const placeholder = createPlaceholder(html, input.slice(match.start, match.end));
                     result += placeholder;
                     lastIndex = match.end;
                 }
@@ -678,7 +780,8 @@ export class ScrapboxFormatter {
             // Project internal link - no space: [/project/page] or [/page]
             // Match only if there is no space after slash
             if (input.includes("[/")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_PROJECT_LINK, (match, path) => {
+                input = input.replace(ScrapboxFormatter.RX_HTML_PROJECT_LINK, (match, path, offset) => {
+                    plain(path, at(offset + 2));
                     // Split path to get project name and page name
                     const parts = path.split("/").filter((p: string) => p);
                     let html: string;
@@ -712,21 +815,21 @@ export class ScrapboxFormatter {
                             this.escapeHtml(path)
                         }</a></span>`;
                     }
-                    return createPlaceholder(html);
+                    return createPlaceholder(html, match);
                 });
             }
 
             // Strikethrough
             if (input.includes("[-")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_STRIKETHROUGH, (match, content) => {
-                    const html = `<s>${processFormat(content)}</s>`;
-                    return createPlaceholder(html);
+                input = input.replace(ScrapboxFormatter.RX_HTML_STRIKETHROUGH, (match, content, offset) => {
+                    const html = `<s>${processFormat(content, at(offset + 2))}</s>`;
+                    return createPlaceholder(html, match);
                 });
             }
 
             // External link (allow if label is whitespace only)
             if (input.includes("[http")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_EXT_LINK, (match, url, label) => {
+                input = input.replace(ScrapboxFormatter.RX_HTML_EXT_LINK, (match, url, label, offset) => {
                     const trimmedLabel = label?.trim();
                     const safeUrl = ScrapboxFormatter.sanitizeUrl(url);
                     const escapedUrl = this.escapeHtml(safeUrl);
@@ -734,28 +837,32 @@ export class ScrapboxFormatter {
                     if (ScrapboxFormatter.isImageUrl(safeUrl)) {
                         const altText = trimmedLabel ? this.escapeHtml(trimmedLabel) : escapedUrl;
                         const html = `<img src="${escapedUrl}" alt="${altText}" class="scrapbox-image" />`;
-                        return createPlaceholder(html);
+                        return createPlaceholder(html, match);
                     }
 
-                    const text = trimmedLabel ? processFormat(trimmedLabel) : escapedUrl;
+                    if (!trimmedLabel) plain(url, at(offset + 1));
+                    const text = trimmedLabel
+                        ? processFormat(trimmedLabel, at(offset + match.length - 1 - label.length))
+                        : escapedUrl;
                     const html = `<a href="${escapedUrl}" target="_blank" rel="noopener noreferrer">${text}</a>`;
-                    return createPlaceholder(html);
+                    return createPlaceholder(html, match);
                 });
             }
 
             // Bare URL (not in brackets)
             if (input.includes("http")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_BARE_URL, (match, url) => {
+                input = input.replace(ScrapboxFormatter.RX_HTML_BARE_URL, (match, url, offset) => {
                     const safeUrl = ScrapboxFormatter.sanitizeUrl(url);
                     const escapedUrl = this.escapeHtml(safeUrl);
 
                     if (ScrapboxFormatter.isImageUrl(safeUrl)) {
                         const html = `<img src="${escapedUrl}" alt="${escapedUrl}" class="scrapbox-image" />`;
-                        return createPlaceholder(html);
+                        return createPlaceholder(html, match);
                     }
 
+                    plain(url, at(offset));
                     const html = `<a href="${escapedUrl}" target="_blank" rel="noopener noreferrer">${escapedUrl}</a>`;
-                    return createPlaceholder(html);
+                    return createPlaceholder(html, match);
                 });
             }
 
@@ -764,9 +871,10 @@ export class ScrapboxFormatter {
             // Normal internal links - must be processed after external links
             // [text] format where text does not contain [ or ]
             if (input.includes("[")) {
-                input = input.replace(ScrapboxFormatter.RX_HTML_INT_LINK, (match, text) => {
+                input = input.replace(ScrapboxFormatter.RX_HTML_INT_LINK, (match, text, offset) => {
                     // Ignore checkboxes
                     if (text === " " || text === "x") return match;
+                    plain(text, at(offset + 1));
 
                     // Fallback for project links with spaces that RX_HTML_PROJECT_LINK missed
                     if (text.startsWith("/")) {
@@ -787,7 +895,7 @@ export class ScrapboxFormatter {
                             }" class="internal-link project-link ${existsClass}" data-project="${
                                 this.escapeHtml(projectName)
                             }" data-page="${this.escapeHtml(pageName)}">${this.escapeHtml(text)}</a></span>`;
-                            return createPlaceholder(html);
+                            return createPlaceholder(html, match);
                         } else {
                             const existsClass = this.checkPageExists(text) ? "page-exists" : "page-not-exists";
                             const html = `<span class="link-preview-wrapper"><a href="/${
@@ -795,7 +903,7 @@ export class ScrapboxFormatter {
                             }" class="internal-link ${existsClass}" data-page="${this.escapeHtml(text)}">${
                                 this.escapeHtml(text)
                             }</a></span>`;
-                            return createPlaceholder(html);
+                            return createPlaceholder(html, match);
                         }
                     }
 
@@ -810,10 +918,11 @@ export class ScrapboxFormatter {
                     }" class="internal-link ${existsClass}" data-page="${this.escapeHtml(text)}">${
                         this.escapeHtml(text)
                     }</a></span>`;
-                    return createPlaceholder(html);
+                    return createPlaceholder(html, match);
                 });
             }
 
+            plain(input, base);
             // Escape plain text parts
             input = this.escapeHtml(input);
 
@@ -834,18 +943,22 @@ export class ScrapboxFormatter {
         const processLines = (lines: string[]): string => {
             let result = "";
 
+            let next = 0;
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i];
+                const base = spans ? prefix + width(tempText.slice(0, next)) : 0;
+                next += line.length;
+                next += tempText[next] === "\r" ? 2 : 1;
 
                 // Quote
                 const quoteMatch = line.match(/^>\s(.*?)$/);
                 if (quoteMatch) {
-                    result += `<blockquote>${processFormat(quoteMatch[1])}</blockquote>`;
+                    result += `<blockquote>${processFormat(quoteMatch[1], base + 2)}</blockquote>`;
                     continue;
                 }
 
                 // Normal text - process formatting syntax
-                result += processFormat(line);
+                result += processFormat(line, base);
 
                 // Add newline if not the last line
                 if (i < lines.length - 1) {
@@ -867,7 +980,8 @@ export class ScrapboxFormatter {
         // Restore placeholders to actual underline tags
         underlinePlaceholders.forEach((content, index) => {
             const placeholder = `__UNDERLINE_${index}__`;
-            result = result.replace(placeholder, `<u>${this.escapeHtml(processFormat(content))}</u>`);
+            result = result.replace(placeholder,
+                `<u>${this.escapeHtml(processFormat(content, underlineOffsets[index] ?? 0))}</u>`);
         });
 
         if (searchQuery) {
