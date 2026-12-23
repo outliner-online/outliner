@@ -3,9 +3,11 @@ const logger = getLogger("prsCursorSync");
 
 import { describe, expect, it } from "vitest";
 import { createProjectConnection } from "../../../lib/yjs/connection";
+import { performTestLogin } from "../../utils/testDataHelper";
 
 describe("yjs presence", () => {
     it("propagates cursor between clients", async () => {
+        await performTestLogin();
         const projectId = `p-${Date.now()}`;
         const c1 = await createProjectConnection(projectId);
         const c2 = await createProjectConnection(projectId);

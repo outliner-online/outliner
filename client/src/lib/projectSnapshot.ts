@@ -1,4 +1,6 @@
+import { boundRoomScope, roomScope } from "../auth/accountScope";
 import { getLogger } from "./logger";
+import { projectRoomPath } from "./yjs/roomPath";
 const logger = getLogger("projectSnapshot");
 import { Project } from "../schema/app-schema";
 
@@ -16,10 +18,6 @@ const STORAGE_PREFIX = "outliner:project-snapshot:";
 
 function hasWindowStorage(): boolean {
     return typeof window !== "undefined" && ("sessionStorage" in window || "localStorage" in window);
-}
-
-function getStorageKey(title: string): string {
-    return `${STORAGE_PREFIX}${encodeURIComponent(title || "__untitled__")}`;
 }
 
 function toPlainText(value: unknown): string {
@@ -92,6 +90,9 @@ function hasMeaningfulContent(snapshot: ProjectSnapshot): boolean {
 
 export function saveProjectSnapshot(project: Project | undefined): void {
     if (!project || !hasWindowStorage()) return;
+    // Never attribute a delayed write to whoever happens to be signed in now.
+    const scope = boundRoomScope(project.ydoc);
+    if (!scope) return;
     try {
         const snapshot: ProjectSnapshot = {
             title: project.title ?? "",
@@ -99,7 +100,7 @@ export function saveProjectSnapshot(project: Project | undefined): void {
         };
         if (isPlaceholder(snapshot)) return;
         if (!hasMeaningfulContent(snapshot)) return;
-        const key = getStorageKey(snapshot.title);
+        const key = STORAGE_PREFIX + scope;
         const payload = JSON.stringify(snapshot);
         try {
             window.sessionStorage?.setItem(key, payload);
@@ -116,17 +117,21 @@ export function saveProjectSnapshot(project: Project | undefined): void {
     }
 }
 
-export function loadProjectSnapshot(title: string | undefined): ProjectSnapshot | null {
-    if (!title || !hasWindowStorage()) return null;
+export function loadProjectSnapshot(
+    title: string | undefined,
+    projectId: string | undefined,
+    uid: string | undefined,
+): ProjectSnapshot | null {
+    if (!projectId || !title || !hasWindowStorage()) return null;
     try {
-        const key = getStorageKey(title);
+        const key = STORAGE_PREFIX + roomScope(uid, projectRoomPath(projectId));
         const sources = [() => window.sessionStorage?.getItem(key), () => window.localStorage?.getItem(key)];
         for (const get of sources) {
             try {
                 const raw = get();
                 if (!raw) continue;
                 const data = JSON.parse(raw) as ProjectSnapshot;
-                if (!data || !Array.isArray(data.items)) continue;
+                if (!data || data.title !== title || !Array.isArray(data.items)) continue;
                 return data;
             } catch (_e) {
                 logger.error(_e);

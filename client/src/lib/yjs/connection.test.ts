@@ -6,13 +6,15 @@ import { getRoomSyncState } from "./roomSyncState";
 
 vi.mock("../../auth/UserManager", () => ({
     userManager: {
-        getCurrentUser: vi.fn(),
+        getCurrentUser: () => ({ id: "alice" }),
+        addEventListener: () => () => {},
         refreshToken: vi.fn(),
     },
 }));
 
 vi.mock("@hocuspocus/provider", () => {
     class MockHocuspocusProvider {
+        configuration = {};
         handlers: Record<string, unknown[]> = {};
         awareness = { setLocalStateField: vi.fn() };
         isSynced = true; // prevent waitForInitialSync timeout wait
