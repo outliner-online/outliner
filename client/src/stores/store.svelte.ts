@@ -342,6 +342,11 @@ export class GeneralStore {
         // Guard against setting null/undefined - just clear state without observers
         if (!v) {
             this._project = undefined;
+            this.currentPage = undefined;
+            this._pagesData.items = undefined;
+            this._aliasIndex.clear();
+            this._aliasIndexInitialized = false;
+            this.pagesVersion++;
             this.projectVersion += 1;
             destroyDiagramUndoManager();
             invalidatePendingCut();
@@ -392,6 +397,7 @@ export class GeneralStore {
         const handler = (events: Array<Y.YEvent<Y.AbstractType<unknown>>>, _tr?: Y.Transaction) => {
             /* eslint-disable-next-line svelte/prefer-svelte-reactivity -- This set is local to the event loop, no reactivity needed */
             const checkboxParentsToUpdate = new Set<string>();
+            if (this._project !== project) return;
             // Debounce saveProjectSnapshot to avoid O(N) traversal on every transaction
             if (!snapshotTimeout) {
                 // Check if this project provider is still doing its initial sync.
@@ -519,6 +525,7 @@ export class GeneralStore {
                 updatePending = true;
                 queueMicrotask(() => {
                     updatePending = false;
+                    if (this._project !== project) return;
                     this.pagesVersion++; // Trigger signal
                     if (updateAliasesPending) {
                         /* eslint-disable-next-line svelte/prefer-svelte-reactivity */

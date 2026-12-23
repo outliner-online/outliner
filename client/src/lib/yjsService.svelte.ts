@@ -3,11 +3,13 @@ import { isDemoProjectSlug } from "$shared/demoProjects";
 import { SvelteMap } from "svelte/reactivity";
 import { v4 as uuid } from "uuid";
 import type * as Y from "yjs";
+import { watchRevocation } from "../auth/accountScope";
 import { userManager } from "../auth/UserManager";
 import { Project } from "../schema/yjs-schema";
 import { createProjectDescriptor, type ProjectDescriptor, resolveProject } from "../services/projectDirectoryService";
 import { bindProjectHistoryAuthorization } from "../services/undo/projectHistoryAuthorization";
 import { projectStore } from "../stores/projectStore.svelte";
+import { store } from "../stores/store.svelte";
 import { yjsStore } from "../stores/yjsStore.svelte";
 import { YjsClient } from "../yjs/YjsClient";
 import { isOnPrem } from "./deployment";
@@ -198,7 +200,7 @@ export async function createNewProject(projectName: string, existingProjectId?: 
     const canonicalTitle = savedDescriptor?.title ?? projectName;
     const project = Project.createInstance(canonicalTitle);
     logger.info(`[yjsService] createNewProject: Connecting to YjsClient for projectId "${projectId}"...`);
-    const client = await YjsClient.connect(projectId, project);
+    const client = await connectInSession(projectId, project);
     authorizeClientHistory(client, userId);
     if (userManager.getCurrentUser()?.id !== userId) {
         client.dispose();
@@ -228,7 +230,7 @@ const inFlight = new Map<string, Promise<YjsClient | undefined>>();
 export function getClientByProjectTitle(projectTitle: string, signal?: AbortSignal): Promise<YjsClient | undefined> {
     const principalId = userManager.getCurrentUser()?.id
         ?? (isDemoProjectSlug(projectTitle) ? "anonymous-demo" : "anonymous");
-    const requestKey = `${principalId}:${projectTitle}`;
+    const requestKey = JSON.stringify([session, principalId, projectTitle]);
     const existing = inFlight.get(requestKey);
     if (existing) return existing;
     const p = resolveClientByProjectTitle(projectTitle, signal).finally(() => inFlight.delete(requestKey));
@@ -265,9 +267,9 @@ export interface AcquiredProjectClient {
 
 /** Return an already-authorized live project document without opening a connection. */
 export function getLoadedProjectDocById(projectId: string): Y.Doc | undefined {
-    for (const [, [client]] of registry.entries()) {
-        if (client && !client.isDestroyed && client.project.ydoc.guid === projectId) return client.project.ydoc;
-    }
+    const principal = userManager.getCurrentUser()?.id ?? (isDemoProjectSlug(projectId) ? "anonymous-demo" : undefined);
+    const client = registry.get(keyFor(principal, projectId))?.[0];
+    if (client && !client.isDestroyed && client.project.ydoc.guid === projectId) return client.project.ydoc;
     return undefined;
 }
 
@@ -337,6 +339,17 @@ function authorizeClientHistory(client: YjsClient, principalId: string | undefin
     });
 }
 
+async function connectInSession(projectId: string, project: Project, bindPresence = true): Promise<YjsClient> {
+    if (revocation.revoked()) throw new Error("Yjs account changed");
+    const generation = session;
+    const client = await YjsClient.connect(projectId, project, bindPresence);
+    if (generation !== session || revocation.revoked()) {
+        client.dispose();
+        throw new Error("Yjs account changed");
+    }
+    return client;
+}
+
 async function connectAndRegister(
     projectId: string,
     title: string,
@@ -345,7 +358,7 @@ async function connectAndRegister(
 ): Promise<YjsClient> {
     const project = Project.createInstance(title);
     logger.info(`[connectAndRegister] Calling YjsClient.connect for projectId=${projectId}`);
-    const client = await YjsClient.connect(projectId, project, bindPresence);
+    const client = await connectInSession(projectId, project, bindPresence);
     authorizeClientHistory(client, userId);
     logger.info(`[connectAndRegister] YjsClient.connect completed`);
     registry.set(keyFor(userId, projectId), [client, project]);
@@ -434,7 +447,9 @@ async function resolveClientByProjectTitle(
     // If not in registry, try to find the projectId by title
     logger.info(`[getClientByProjectTitle] Called for title="${projectTitle}"`);
 
+    const started = session;
     const projectId = authorizedProjectId ?? await resolveProjectId(projectTitle);
+    if (started !== session) return undefined;
 
     logger.info(`[getClientByProjectTitle] projectId from resolution=${projectId}`);
     if (signal?.aborted) return undefined;
@@ -487,7 +502,7 @@ const inFlightCreate = new Map<string, Promise<YjsClient>>();
 /* eslint-enable svelte/prefer-svelte-reactivity */
 
 export function createClient(containerId?: string): Promise<YjsClient> {
-    const key = containerId || "new";
+    const key = JSON.stringify([session, userManager.getCurrentUser()?.id, containerId]);
     const existing = inFlightCreate.get(key);
     if (existing) return existing;
     const p = resolveCreateClient(containerId).finally(() => inFlightCreate.delete(key));
@@ -517,7 +532,7 @@ async function resolveCreateClient(containerId?: string): Promise<YjsClient> {
         : "Test Project";
 
     const project = Project.createInstance(title);
-    const client = await YjsClient.connect(resolvedId, project);
+    const client = await connectInSession(resolvedId, project);
     authorizeClientHistory(client, userId);
     registry.set(keyFor(userId, resolvedId), [client, project]);
 
@@ -536,10 +551,6 @@ export function cleanupClient() {
     }
     yjsStore.yjsClient = undefined;
 }
-
-userManager.addEventListener(result => {
-    if (!result) cleanupClient();
-});
 
 /**
  * Dispose the registered client for a project and drop it from the registry,
@@ -567,18 +578,57 @@ export function removeClientByProjectId(projectId: string): void {
 /* eslint-disable svelte/prefer-svelte-reactivity -- Plain bookkeeping: no UI reads these. */
 const demoRefCounts = new Map<string, number>();
 const demoAcquirePromises = new Map<string, Promise<YjsClient | undefined>>();
+
+// Views must drop retained data even if the same UID signs back in before a callback resumes.
+const sessionListeners = new Set<() => void>();
 /* eslint-enable svelte/prefer-svelte-reactivity */
+
+let session = 0;
+let principal = userManager.getCurrentUser()?.id;
+let revocation = watchRevocation(principal, clearSession);
+
+export function currentYjsSession(): number | undefined {
+    return principal === userManager.getCurrentUser()?.id && !revocation.revoked() ? session : undefined;
+}
+
+export function onYjsSessionChange(listener: () => void): () => void {
+    sessionListeners.add(listener);
+    return () => sessionListeners.delete(listener);
+}
+
+function clearSession() {
+    session++;
+    for (const listener of sessionListeners) listener();
+    resetDemoClientState();
+    cleanupClient();
+    store.project = undefined;
+    if (typeof window !== "undefined") {
+        delete window.__CURRENT_PROJECT__;
+        delete window.__CURRENT_PROJECT_TITLE__;
+    }
+}
+
+userManager.addEventListener(result => {
+    const next = result?.user.id;
+    if (principal === next) return;
+    principal = next;
+    revocation.dispose();
+    revocation = watchRevocation(principal, clearSession);
+    clearSession();
+});
 
 export async function acquireDemoClient(
     project: string,
     signal?: AbortSignal,
 ): Promise<YjsClient | undefined> {
+    if (!isOnPrem && !userManager.getCurrentUser()) await userManager.auth.authStateReady();
     let promise = demoAcquirePromises.get(project);
     if ((demoRefCounts.get(project) ?? 0) === 0 || !promise) {
         promise = getClientByProjectTitle(project, signal);
         demoAcquirePromises.set(project, promise);
     }
     const client = await promise;
+    if (demoAcquirePromises.get(project) !== promise) return undefined;
     if (client && !signal?.aborted) {
         demoRefCounts.set(project, (demoRefCounts.get(project) ?? 0) + 1);
     }

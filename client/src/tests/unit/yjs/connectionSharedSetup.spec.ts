@@ -70,9 +70,9 @@ const { MockHocuspocusProvider, getIdToken, refreshToken } = vi.hoisted(() => {
 const getIdTokenSpy = vi.fn(getIdToken);
 const refreshTokenSpy = vi.fn(refreshToken);
 
-const { mockPersistenceDestroy } = vi.hoisted(() => ({ mockPersistenceDestroy: vi.fn() }));
+const { mockPersistenceDestroy } = vi.hoisted(() => ({ mockPersistenceDestroy: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/yjsPersistence", () => ({
-    createPersistence: vi.fn().mockResolvedValue({ destroy: mockPersistenceDestroy }),
+    createPersistence: vi.fn().mockReturnValue({ destroy: mockPersistenceDestroy }),
     waitForSync: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -81,6 +81,7 @@ vi.mock("@hocuspocus/provider", () => ({
 }));
 
 const mockAuth = {
+    authStateReady: () => new Promise<void>(resolve => mockOnAuthStateChanged.callbacks.push(() => resolve())),
     currentUser: { getIdToken: (forceRefresh: boolean) => getIdTokenSpy(forceRefresh) } as unknown as User | null,
 };
 
@@ -109,7 +110,7 @@ vi.mock("../../../auth/UserManager", () => ({
         get auth() {
             return mockAuth;
         },
-        getCurrentUser: () => null,
+        getCurrentUser: () => mockAuth.currentUser ? { id: "alice" } : null,
         addEventListener: vi.fn(() => () => {}),
         refreshToken: () => refreshTokenSpy(),
     },
@@ -180,42 +181,17 @@ describe("yjs connection: shared provider setup", () => {
 
         const promise = createProjectConnection("proj-hydrate-test");
         await flushMicrotasks();
+        expect(MockHocuspocusProvider.instances).toHaveLength(0);
+        mockAuth.currentUser = {
+            getIdToken: (forceRefresh: boolean) => getIdTokenSpy(forceRefresh),
+        } as unknown as User;
+        mockOnAuthStateChanged.callbacks.splice(0).forEach(cb => cb(mockAuth.currentUser));
+        await flushMicrotasks();
         const provider = MockHocuspocusProvider.instances[0] as MockProviderInstance;
         provider.markSynced();
         await promise;
-
-        const tokenFn = provider.configuration.token;
         getIdTokenSpy.mockResolvedValue("hydrated-token");
-
-        vi.useFakeTimers();
-        try {
-            let resolvedToken: string | undefined;
-            const tokenPromise = tokenFn().then((t: string) => {
-                resolvedToken = t;
-            });
-
-            // Advance time a bit but not enough to timeout the 5s loop
-            await vi.advanceTimersByTimeAsync(1000);
-
-            // Still waiting
-            expect(resolvedToken).toBeUndefined();
-
-            // Simulate hydration
-            mockAuth.currentUser = {
-                getIdToken: (forceRefresh: boolean) => getIdTokenSpy(forceRefresh),
-            } as unknown as User;
-
-            // Trigger the onAuthStateChanged callbacks
-            mockOnAuthStateChanged.callbacks.forEach((cb: (user: unknown) => void) => cb(mockAuth.currentUser));
-
-            // Advance time to allow the loop to see currentUser and break
-            await vi.advanceTimersByTimeAsync(200);
-
-            await tokenPromise;
-            expect(resolvedToken).toBe("hydrated-token");
-        } finally {
-            vi.useRealTimers();
-        }
+        await expect(provider.configuration.token()).resolves.toBe("hydrated-token");
     });
 
     it("never resolves to the demo dummy token '1' when getFreshIdToken returns empty", async () => {

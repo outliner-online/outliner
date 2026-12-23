@@ -15,6 +15,7 @@ import { isOnPrem, verifyDeployment } from "../lib/deployment";
 import { getEnv } from "../lib/env";
 import { getFirebaseApp } from "../lib/firebase-app";
 import { getLogger } from "../lib/logger"; // Import log function
+import { sessionRevocationKey } from "./accountScope";
 
 const logger = getLogger();
 
@@ -45,6 +46,20 @@ export class UserManager {
     private localUser: IUser | null = null;
     private authGeneration = 0;
     private localAuthError: string | undefined;
+    private lastPrincipal: string | null | undefined;
+
+    // A revocation hint only. A tab may still have the old Firebase user while
+    // the SDK propagates a sign-out or switch through its own IndexedDB.
+    private revokePreviousSession(next: string | null): void {
+        const previous = this.lastPrincipal;
+        this.lastPrincipal = next;
+        if (previous === undefined || previous === next || typeof window === "undefined") return;
+        try {
+            window.localStorage.setItem(sessionRevocationKey(previous), crypto.randomUUID());
+        } catch {
+            // Storage may be disabled. Firebase's auth events still invalidate local consumers.
+        }
+    }
 
     private async disarmPushEnrollmentBeforeSignIn(): Promise<void> {
         if (typeof window === "undefined") return;
@@ -557,7 +572,9 @@ export class UserManager {
 
     // Notify listeners of auth state change
     private notifyListeners(authResult: IAuthResult | null): void {
-        for (const listener of this.listeners) {
+        this.revokePreviousSession(authResult?.user.id ?? null);
+        // A listener can unsubscribe itself while disposing a room on an account change.
+        for (const listener of [...this.listeners]) {
             listener(authResult);
         }
     }
@@ -590,6 +607,7 @@ export class UserManager {
             }
             // force refresh
             await current.getIdToken(true);
+            if (current !== this.auth.currentUser) return;
             const user = this.getCurrentUser();
             if (user) {
                 // Notification updates provider auth params via attachTokenRefresh

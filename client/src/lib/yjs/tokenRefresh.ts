@@ -16,7 +16,7 @@ export type TokenRefreshableProvider = HocuspocusProvider & {
     url?: string;
 };
 
-export function refreshAuthAndReconnect(provider: TokenRefreshableProvider): () => Promise<void> {
+export function refreshAuthAndReconnect(provider: TokenRefreshableProvider, active = () => true): () => Promise<void> {
     return async () => {
         try {
             logger.debug("[tokenRefresh] refreshAuthAndReconnect triggered");
@@ -24,7 +24,9 @@ export function refreshAuthAndReconnect(provider: TokenRefreshableProvider): () 
             // This function is triggered by onIdTokenChanged.
             // getIdToken(true) forces a refresh, which triggers onIdTokenChanged again, causing an infinite loop.
             // The token provided here via the SDK's event or cache is already sufficiently fresh.
+            if (!active()) return;
             const t = await userManager.auth.currentUser?.getIdToken();
+            if (!active()) return;
             logger.debug("[tokenRefresh] Got new token:", !!t);
             // HocuspocusProvider handles token via the token function passed at creation
             // To refresh, we can call sendToken() which will invoke the token function
@@ -87,6 +89,7 @@ export function refreshAuthAndReconnect(provider: TokenRefreshableProvider): () 
                 logger.debug("[tokenRefresh] provider.sendToken() success");
             } catch (e) {
                 logger.debug("[tokenRefresh] provider.sendToken() failed:", e);
+                if (!active()) return;
                 // If sendToken fails, try reconnecting
                 provider.disconnect();
                 logger.debug("[tokenRefresh] Calling provider.connect()");
@@ -98,8 +101,8 @@ export function refreshAuthAndReconnect(provider: TokenRefreshableProvider): () 
     };
 }
 
-export function attachTokenRefresh(provider: TokenRefreshableProvider): () => void {
-    const handler = refreshAuthAndReconnect(provider);
+export function attachTokenRefresh(provider: TokenRefreshableProvider, active = () => true): () => void {
+    const handler = refreshAuthAndReconnect(provider, active);
     // Hook into auth state notification to perform re-authentication and reconnection (argument is unused)
     return userManager.addEventListener(() => {
         void handler();

@@ -105,6 +105,9 @@ async function snapshot(projectId: string, tableId: string, persisted: boolean) 
 let releaseDemoTables: (() => void) | undefined;
 
 async function dispatch(command: string, input: Record<string, any>) {
+    if (command === "offlineEdits") {
+        return room(`projects/${input.projectId}`, doc => doc.getArray<string>("offlineEdits").toArray().sort());
+    }
     // Hold real table loading across an event-loop turn. Otherwise Hocuspocus
     // can coalesce the start and end of a fast reset into a single broadcast.
     // The production reset handler alone writes the read-only metadata.
