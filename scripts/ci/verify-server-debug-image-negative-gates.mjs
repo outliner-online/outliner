@@ -23,7 +23,7 @@ const requiredStepNames = [
 export const observationBudget = {
     parentTimeoutMilliseconds: 15 * 60_000,
     scenarioCount: scenarios.length,
-    runDiscovery: { attempts: 15, intervalMilliseconds: 2_000 },
+    runDiscovery: { intervalMilliseconds: 2_000 },
     runCompletion: { intervalMilliseconds: 2_000, nativeJobIntervalMilliseconds: 10_000 },
     jobEvidence: { attempts: 10, intervalMilliseconds: 2_000 },
     // Time left for final diagnostics, evidence recording/upload, deletion,
@@ -395,25 +395,39 @@ export async function runNegativeGateScenarios({
     }
 }
 
+// Cover the shared observation window even when GitHub delays indexing a
+// dispatch, while keeping requests bounded if the clock stops advancing.
+function observationPollLimit(intervalMilliseconds) {
+    return Math.ceil(
+        (observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds)
+            / intervalMilliseconds,
+    );
+}
+
 async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt, wait, now, scenario }) {
-    for (let attempt = 0; attempt < observationBudget.runDiscovery.attempts; attempt++) {
+    const { intervalMilliseconds } = observationBudget.runDiscovery;
+    const maxPolls = observationPollLimit(intervalMilliseconds);
+    const detail = `dispatched run ${match.verificationToken} was not discovered`;
+    for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
         const response = await github(
             `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?event=workflow_dispatch&branch=${
                 encodeURIComponent(diagnosticRef)
             }&per_page=20`,
         );
+        if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
         const run = findMatchingRun(response.workflow_runs, match);
         if (run) return run;
         await waitWithinDeadline(
             wait,
-            observationBudget.runDiscovery.intervalMilliseconds,
+            Math.min(intervalMilliseconds, deadlineAt - now()),
             deadlineAt,
             now,
             scenario,
-            `dispatched run ${match.verificationToken} was not discovered`,
+            detail,
         );
     }
-    throw new Error(`Timed out locating dispatched run ${match.verificationToken}`);
+    if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+    throw new Error(`${scenario}: discovery request bound exhausted after ${maxPolls} polls: ${detail}`);
 }
 
 function observedCompletionStage(scenario, run, response, previous) {
@@ -451,12 +465,7 @@ async function waitForCompletion(github, repository, selected, scenario, { deadl
     const detail = () =>
         "terminal workflow-run evidence is unresolved: dispatched run " + id + " attempt " + run_attempt
         + "; last proven stage=" + stage;
-    // This ceiling spans the entire existing shared window and also bounds a
-    // nonadvancing clock. It cannot impose the former early queue cutoff.
-    const maxPolls = Math.ceil(
-        (observationBudget.parentTimeoutMilliseconds - observationBudget.requiredReserveMilliseconds)
-            / observationBudget.runCompletion.intervalMilliseconds,
-    );
+    const maxPolls = observationPollLimit(observationBudget.runCompletion.intervalMilliseconds);
     for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
         try {
             const run = await github("/repos/" + repository + "/actions/runs/" + id + "/attempts/" + run_attempt);

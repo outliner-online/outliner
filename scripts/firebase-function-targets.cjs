@@ -24,9 +24,9 @@ function targets(filename) {
                 if (
                     !ts.isPropertyAccessExpression(left) || !ts.isExpressionStatement(node.parent)
                     || node.parent.parent !== source || !ts.isCallExpression(node.right)
-                    || node.right.expression.getText(source) !== "onRequest"
+                    || !["onRequest", "onSchedule"].includes(node.right.expression.getText(source))
                 ) {
-                    throw new Error("Every Function must be a static top-level onRequest export");
+                    throw new Error("Every Function must be a static top-level onRequest or onSchedule export");
                 }
                 const name = left.name.text;
                 if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || result.some(x => x.name === name)) {

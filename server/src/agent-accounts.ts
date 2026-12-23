@@ -46,9 +46,13 @@ async function enroll(uid: string) {
     });
 }
 
+export function isAgentId(id: string) {
+    return agentId.safeParse(id).success;
+}
+
 // An unavailable identity or storage backend must never yield authority.
 export async function lookupActiveAgent(id: string, owner?: Owner) {
-    if (!agentId.safeParse(id).success) return undefined;
+    if (!isAgentId(id)) return undefined;
     try {
         const account = accountSchema.parse((await accounts().doc(id).get()).data());
         if (account.id !== id || account.state !== "active") return undefined;
@@ -64,7 +68,7 @@ export async function lookupActiveAgent(id: string, owner?: Owner) {
 type Change = { name: string; } | { state: Account["state"]; };
 
 async function changeAgent(owner: Owner, id: string, change: Change) {
-    if (!agentId.safeParse(id).success) return undefined;
+    if (!isAgentId(id)) return undefined;
     const ref = accounts().doc(id);
     return getFirestore().runTransaction(async tx => {
         const account = accountSchema.safeParse((await tx.get(ref)).data()).data;

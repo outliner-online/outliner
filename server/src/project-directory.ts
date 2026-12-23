@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore, getFirestore } from "firebase-admin/firestore";
+import { isAgentId, lookupActiveAgent } from "./agent-accounts.js";
 
 const UUID_TITLE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -82,12 +83,19 @@ function descriptorFromData(
     }
 }
 
+async function requireActivePrincipal(uid: string) {
+    if (isAgentId(uid) && !await lookupActiveAgent(uid)) {
+        throw new ProjectDirectoryError("forbidden", "Project is inaccessible");
+    }
+}
+
 export async function getAuthorizedProjectDescriptorForWrite(
     uid: string,
     projectId: string,
     firestore: Firestore = getFirestore(),
 ): Promise<ProjectDescriptor> {
     validateProjectId(projectId);
+    await requireActivePrincipal(uid);
     const snapshot = await firestore.collection("projectUsers").doc(projectId).get();
     return descriptorFromData(uid, projectId, snapshot.exists ? snapshot.data() : undefined);
 }
@@ -97,6 +105,7 @@ export async function listAccessibleProjectDescriptors(
     firestore: Firestore = getFirestore(),
     onQuarantinedDescriptor?: (error: ProjectDirectoryError) => void,
 ): Promise<ProjectDescriptor[]> {
+    if (isAgentId(uid) && !await lookupActiveAgent(uid)) return [];
     const snapshot = await firestore.collection("projectUsers")
         .where("accessibleUserIds", "array-contains", uid)
         .get();
@@ -176,6 +185,7 @@ export async function renameProject(
     firestore: Firestore = getFirestore(),
 ): Promise<ProjectDescriptor> {
     validateProjectId(projectId);
+    await requireActivePrincipal(uid);
     const title = normalizeProjectTitle(requestedTitle);
     const collection = firestore.collection("projectUsers");
     const ref = collection.doc(projectId);
@@ -207,6 +217,7 @@ export async function ensureProjectDescriptorForWrite(
     firestore: Firestore = getFirestore(),
 ): Promise<ProjectDescriptor> {
     validateProjectId(projectId);
+    await requireActivePrincipal(uid);
     const title = normalizeProjectTitle(requestedTitle);
     const collection = firestore.collection("projectUsers");
     const ref = collection.doc(projectId);
@@ -214,6 +225,8 @@ export async function ensureProjectDescriptorForWrite(
     return await firestore.runTransaction(async transaction => {
         const snapshot = await transaction.get(ref);
         if (!snapshot.exists) {
+            // An agent needs an explicit invitation to an existing project.
+            if (isAgentId(uid)) throw new ProjectDirectoryError("forbidden", "Project is inaccessible");
             const conflictingDocument = await findNormalizedTitleConflict(
                 transaction,
                 collection,

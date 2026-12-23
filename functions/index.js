@@ -36,6 +36,7 @@ if (!process.env.FUNCTIONS_EMULATOR) {
 const { getApps, getApp, initializeApp } = require("firebase-admin/app");
 const { FieldValue } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const logger = require("firebase-functions/logger");
 
 const Sentry = require("@sentry/node");
@@ -1029,6 +1030,146 @@ exports.generateProjectShareLink = onRequest(
   }),
 );
 
+const agentPattern = /^agent:[0-9a-f]{128}$/;
+const agentAccounts = db.collection("agentAccounts");
+const membershipIndex = db.collection("userProjects");
+
+async function verifiedHuman(idToken) {
+  if (typeof idToken !== "string" || !idToken) { return; }
+  const auth = require("firebase-admin/auth").getAuth();
+  try {
+    const claims = await auth.verifyIdToken(idToken, true);
+    if (
+      claims.agentId || claims.firebase.tenant ||
+      claims.firebase.sign_in_provider === "anonymous"
+    ) { return; }
+    return claims;
+  } catch {
+    return undefined;
+  }
+}
+
+async function currentOwner(agent) {
+  try {
+    const owner = await require("firebase-admin/auth").getAuth().getUser(
+      agent.ownerUid,
+    );
+    if (
+      agent.incarnation &&
+      owner.customClaims?.agentOwnerIncarnation === agent.incarnation
+    ) {
+      return owner;
+    }
+  } catch (error) {
+    if (error.code !== "auth/user-not-found") { throw error; }
+  }
+  return undefined;
+}
+
+async function ownsAgent(claims, agent) {
+  if (
+    !agent || claims.uid !== agent.ownerUid || !agent.incarnation ||
+    claims.agentOwnerIncarnation !== agent.incarnation
+  ) { return false; }
+  const owner = await currentOwner(agent);
+  return !!owner && !owner.disabled;
+}
+
+// Neither the response nor the mutation depends on project visibility.
+exports.removeProjectAgent = onRequest(
+  { cors: true },
+  wrapWithSentry(async (req, res) => {
+    setCorsHeaders(req, res);
+    if (req.method === "OPTIONS") { return res.status(204).end(); }
+    if (req.method !== "POST") { return res.sendStatus(405); }
+    const { idToken, projectId, agentId } = req.body || {};
+    const claims = await verifiedHuman(idToken);
+    if (!claims) { return res.sendStatus(401); }
+    if (
+      typeof agentId !== "string" || !agentPattern.test(agentId) ||
+      typeof projectId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(projectId)
+    ) { return res.sendStatus(400); }
+    const allowed = await db.runTransaction(async tx => {
+      const agent = (await tx.get(agentAccounts.doc(agentId))).data();
+      if (
+        agent?.id !== agentId ||
+        (!isAdmin(claims) && !await ownsAgent(claims, agent))
+      ) { return false; }
+      const project = await tx.get(projectUsersCollection.doc(projectId));
+      const index = await tx.get(membershipIndex.doc(agentId));
+      if (project.data()?.accessibleUserIds?.includes(agentId)) {
+        tx.update(project.ref, {
+          accessibleUserIds: FieldValue.arrayRemove(agentId),
+        });
+      }
+      if (index.data()?.accessibleProjectIds?.includes(projectId)) {
+        tx.update(index.ref, {
+          accessibleProjectIds: FieldValue.arrayRemove(projectId),
+        });
+      }
+      return true;
+    });
+    return res.sendStatus(allowed ? 204 : 403);
+  }),
+);
+
+// Fence in-flight grants before scanning ACLs. Firebase bulk deletes do not
+// produce individual Auth delete events. A missing incarnation also covers UID reuse.
+async function retired(ref) {
+  return db.runTransaction(async tx => {
+    const account = (await tx.get(ref)).data();
+    if (!account || account.state === "deleted") { return true; }
+    if (await currentOwner(account)) { return false; }
+    tx.update(ref, { state: "deleted", generation: FieldValue.increment(1) });
+    return true;
+  });
+}
+
+async function reconcileMembership(index) {
+  const id = index.id;
+  if (!agentPattern.test(id) || !await retired(agentAccounts.doc(id))) {
+    return;
+  }
+  const projects = await projectUsersCollection.where(
+    "accessibleUserIds",
+    "array-contains",
+    id,
+  ).get();
+  for (const project of projects.docs) {
+    await db.runTransaction(async tx => {
+      if ((await tx.get(project.ref)).data()?.accessibleUserIds?.includes(id)) {
+        tx.update(project.ref, {
+          accessibleUserIds: FieldValue.arrayRemove(id),
+        });
+      }
+    });
+  }
+  // Keep this durable retry record until every ACL update has succeeded.
+  await index.ref.update({ accessibleProjectIds: [] });
+}
+
+exports.reconcileAgentMemberships = onSchedule(
+  { schedule: "every 15 minutes", timeoutSeconds: 540 },
+  async () => {
+    const field = require("firebase-admin/firestore").FieldPath.documentId();
+    const indexes = membershipIndex.orderBy(field).startAt("agent:")
+      .endBefore("agent;");
+    let failed = false;
+    for await (const index of indexes.stream()) {
+      if (!index.data().accessibleProjectIds?.length) { continue; }
+      try {
+        await reconcileMembership(index);
+      } catch (error) {
+        failed = true;
+        logger.error("Agent membership reconciliation failed", error);
+      }
+    }
+    if (failed) {
+      throw new Error("Incomplete agent membership reconciliation");
+    }
+  },
+);
+
 // Endpoint to accept a share link
 exports.acceptProjectShareLink = onRequest(
   { cors: true },
@@ -1040,14 +1181,22 @@ exports.acceptProjectShareLink = onRequest(
     }
 
     try {
-      const { idToken, token } = req.body;
+      const { idToken, token, agentId } = req.body;
       if (!idToken || !token) {
         return res.status(400).json({ error: "Invalid request" });
       }
 
-      const decodedToken = await require("firebase-admin/auth").getAuth()
-        .verifyIdToken(idToken);
-      const userId = decodedToken.uid;
+      if (
+        agentId !== undefined &&
+        (typeof agentId !== "string" || !agentPattern.test(agentId))
+      ) {
+        return res.sendStatus(400);
+      }
+      const decodedToken = agentId === undefined
+        ? await require("firebase-admin/auth").getAuth().verifyIdToken(idToken)
+        : await verifiedHuman(idToken);
+      if (!decodedToken || decodedToken.agentId) { return res.sendStatus(403); }
+      const userId = agentId ?? decodedToken.uid;
 
       const linkDoc = await db.collection("shareLinks").doc(token).get();
       if (!linkDoc.exists) {
@@ -1057,7 +1206,15 @@ exports.acceptProjectShareLink = onRequest(
       const { projectId } = linkDoc.data();
 
       let projectTitle = projectId;
-      await db.runTransaction(async transaction => {
+      const accepted = await db.runTransaction(async transaction => {
+        if (agentId) {
+          const agent = (await transaction.get(agentAccounts.doc(agentId)))
+            .data();
+          if (
+            agent?.id !== agentId || agent.state !== "active" ||
+            !await ownsAgent(decodedToken, agent)
+          ) { return false; }
+        }
         const projectRef = projectUsersCollection.doc(projectId);
         const projectSnap = await transaction.get(projectRef);
 
@@ -1073,7 +1230,16 @@ exports.acceptProjectShareLink = onRequest(
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
+        if (agentId) {
+          transaction.set(
+            membershipIndex.doc(agentId),
+            { accessibleProjectIds: FieldValue.arrayUnion(projectId) },
+            { merge: true },
+          );
+        }
+        return true;
       });
+      if (!accepted) { return res.sendStatus(403); }
 
       return res.status(200).json({ projectId, projectTitle });
     } catch (error) {

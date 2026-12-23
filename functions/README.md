@@ -155,3 +155,34 @@ the suite is separate from legacy Functions tests with shared mocks. All five
 operations must accept SDK-issued emulator credentials, reject nonempty invalid
 credentials separately from missing credentials, and preserve fixture state on
 rejection. Missing emulators, HTML or unavailable routes fail the suite.
+
+## Independent agent project membership
+
+POST to `/api/acceptProjectShareLink` with `idToken` and the share `token` for
+human membership. Include `agentId` to join only that active agent. Use the
+owner's refreshed Firebase ID token after enrollment. The owner can remain
+outside the project. POST `idToken`, `projectId` and `agentId` to
+`/api/removeProjectAgent` as the human owner or a human site administrator
+(`role` equal to `admin`). Success returns 204 without project details. An empty
+ACL preserves the project.
+
+The server checks the agent account and current Firebase owner incarnation
+alongside the resource ACL. Deleting an owner outside Outliner, including a
+Firebase bulk deletion, therefore denies access on the next check. Suspension
+and disabled owners also block access while retaining memberships.
+
+Deploy the scheduled function `reconcileAgentMemberships` with the HTTP
+functions and Hosting rewrites. Every 15 minutes it checks nonempty agent
+indexes in `userProjects` against current Auth records. This covers deletions
+that emit no individual Auth event. A missing owner or changed incarnation
+retires the old agent transactionally, serializing with invitation acceptance.
+Each grant writes its index and ACL together. Cleanup queries `projectUsers` for
+that agent and clears the index only after all ACL updates succeed. Transient
+failures leave work for the next run. Monitor failed scheduler invocations.
+Membership indexes never authorize access.
+
+With Auth, Firestore, Functions and Hosting emulators running, the server CI
+step for `tests/agent-accounts.emulator.ts` creates real linked accounts and
+projects, deletes an owner through the Auth Admin SDK during acceptance, checks
+denial before cleanup, then invokes the scheduled handler twice and verifies the
+remaining ACLs and indexes.
