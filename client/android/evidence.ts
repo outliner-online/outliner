@@ -37,7 +37,7 @@ export function observeScreen(
     const query = page.getByTestId("search-input");
     const shell = (...args: string[]) => adb("shell", ...args).toString().trim();
     const active = page.locator(".active-search-item .item-text").filter({
-        has: page.locator(".search-highlight"),
+        has: page.locator('.search-highlight[aria-current="true"]'),
     });
     const imeState = () => shell("dumpsys", "input_method").match(/\bmInputShown=(true|false)\b/)?.[1];
     const capture = async (step: string, shown: boolean) => {

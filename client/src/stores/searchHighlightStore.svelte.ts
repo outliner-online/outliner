@@ -1,5 +1,8 @@
+import type { TextItemSearchMatch } from "../lib/search/unifiedSearch";
+
 export class SearchHighlightStore {
-    activeItemId = $state<string>();
+    activeMatch = $state.raw<TextItemSearchMatch>();
+    activeItemId = $derived(this.activeMatch?.itemId);
     searchQuery = $state("");
     isRegexMode = $state(false);
     isCaseSensitive = $state(false);

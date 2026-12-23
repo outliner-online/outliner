@@ -763,14 +763,21 @@ let showDeleteConfirm = $state(false);
 let ownsNativeComposition = $derived(editorOverlayStore.compositionOwner?.itemId === model.id);
 let displayedText = $derived(ownsNativeComposition ? (editorOverlayStore.compositionNativeValue ?? textString) : textString);
 let hasFormatting = $derived(ScrapboxFormatter.hasFormatting(displayedText));
+let activeSearchMatch = $derived(searchHighlightStore.activeItemId === model.id ? searchHighlightStore.activeMatch : undefined);
 let formattedHtml = $derived(
     (() => {
         let html = hasFormatting
-            ? ((isItemActive || ownsNativeComposition) ? ScrapboxFormatter.formatWithControlChars(displayedText, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }) : ScrapboxFormatter.formatToHtml(displayedText, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord }))
+            ? (isItemActive || ownsNativeComposition
+                ? ScrapboxFormatter.formatWithControlChars(displayedText)
+                : ScrapboxFormatter.formatToHtml(displayedText))
             : ScrapboxFormatter.escapeHtml(displayedText);
 
-        if (!hasFormatting && searchHighlightStore.searchQuery) {
-            html = ScrapboxFormatter.applySearchHighlight(html, searchHighlightStore.searchQuery, { regex: searchHighlightStore.isRegexMode, caseSensitive: searchHighlightStore.isCaseSensitive, wholeWord: searchHighlightStore.isWholeWord });
+        if (searchHighlightStore.searchQuery) {
+            html = ScrapboxFormatter.applySearchHighlight(html, searchHighlightStore.searchQuery, {
+                regex: searchHighlightStore.isRegexMode,
+                caseSensitive: searchHighlightStore.isCaseSensitive,
+                wholeWord: searchHighlightStore.isWholeWord,
+            }, activeSearchMatch?.text === displayedText ? activeSearchMatch : undefined);
         }
         return ownsNativeComposition
             ? maskCompositionGlyphs(html, editorOverlayStore.compositionStartOffset, editorOverlayStore.compositionLength)

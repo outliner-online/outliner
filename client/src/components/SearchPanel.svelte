@@ -93,7 +93,7 @@ const logger = getLogger("SearchPanel");
 
     $effect(() => {
         const match = matches[activeMatchIndex];
-        searchHighlightStore.activeItemId = isVisible && match?.kind === "text-item" ? match.itemId : undefined;
+        searchHighlightStore.activeMatch = isVisible && match?.kind === "text-item" ? match : undefined;
     });
 
     function keepQueryFocus(event: MouseEvent) {
@@ -486,7 +486,7 @@ const logger = getLogger("SearchPanel");
 
     onDestroy(() => {
         clearGridSearchHighlights();
-        searchHighlightStore.activeItemId = undefined;
+        searchHighlightStore.activeMatch = undefined;
         searchHighlightStore.searchQuery = "";
     });
 
@@ -748,7 +748,7 @@ const logger = getLogger("SearchPanel");
     .sections button[aria-expanded=true]::before { content: "▾ "; }
     .replace-input-group .replace-input { flex-basis: 160px; }
     .result-button[aria-current=true] { background: #fff3cd; }
-    :global(.active-search-item .search-highlight) { background: #ffbf47; }
+    :global(.search-highlight[aria-current="true"]) { outline: 2px solid currentColor; }
 
     @media (max-width: 768px) {
         .search-panel { left: var(--visible-left); width: var(--visible-width); }

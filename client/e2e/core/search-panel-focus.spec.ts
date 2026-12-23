@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { checkPanel, expectPointerTarget } from "../utils/searchPanelLayout";
 import "../utils/registerAfterEachSnapshot";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 registerCoverageHooks();
@@ -20,52 +20,6 @@ test("Search panel input focuses automatically when opened", async ({ page }, te
     await page.keyboard.type("grandchild");
     await expect(searchInput).toHaveValue("grandchild");
 });
-
-async function expectPointerTarget(control: Locator) {
-    await expect(control).toBeInViewport({ ratio: 1 });
-    expect(await control.evaluate(el => {
-        const rect = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-    })).toBe(true);
-}
-
-async function checkPanel(page: Page, width: number, height: number) {
-    const panel = page.getByTestId("search-panel");
-    const input = panel.getByTestId("search-input");
-    const close = panel.getByLabel("Close Search Panel");
-    if (width <= 768) await page.getByRole("button", { name: "Page actions", exact: true }).click();
-    await page.getByTestId("search-toggle-button").click();
-    await expect(input).toBeFocused();
-    const header = (await page.locator('header[data-testid="main-toolbar"]').boundingBox())!;
-    const box = (await panel.boundingBox())!;
-    expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    expect(box.y + box.height).toBeLessThanOrEqual(height);
-    await expectPointerTarget(input);
-    await expectPointerTarget(close);
-    await input.click();
-    for (const el of [panel.getByTestId("search-results-hits"), panel.getByText("Previous"), panel.getByText("Next")]) {
-        await expect(el).toBeInViewport({ ratio: 1 });
-    }
-    await expect(panel.getByTestId("replace-input")).toBeVisible();
-    await expect(panel.getByLabel("Include page titles")).toBeVisible();
-    for (const el of await panel.locator("input, button, select, label").all()) {
-        await el.scrollIntoViewIfNeeded();
-        await expectPointerTarget(el);
-        const bounds = (await el.boundingBox())!;
-        expect(bounds.x).toBeGreaterThanOrEqual(box.x);
-        expect(bounds.x + bounds.width).toBeLessThanOrEqual(box.x + box.width);
-    }
-    expect(await panel.evaluate(el =>
-        [el, ...el.querySelectorAll("section, .search-options")]
-            .every(node => node.scrollWidth <= node.clientWidth && node.scrollLeft === 0)
-    )).toBe(true);
-    await expectPointerTarget(input);
-    await expectPointerTarget(close);
-    await close.click();
-    await expect(panel).toBeHidden();
-}
 
 for (const [width, height] of [[320, 568], [390, 844], [1280, 800]]) {
     test.describe(`Chromium viewport ${width} × ${height}`, () => {
@@ -148,4 +102,60 @@ test("long results scroll vertically while the query and close stay reachable", 
     );
     await expectPointerTarget(query);
     await expectPointerTarget(panel.getByLabel("Close Search Panel"));
+});
+
+for (const [title, line, term = "Orbit"] of [
+    ["Next and Previous move the text target within one formatted item", "[[Orbit]] & Orbit"],
+    ["Next and Previous track nested bold and italic hits", "[[Orbit [/ Orbit]]]"],
+    ["Next and Previous track hits after a literal entity", "&lt; Orbit Orbit"],
+    ["Next and Previous track both URL schemes", "[[Links]] https://one.example https://two.example", "ttps"],
+]) {
+    test(title, async ({ page }, info) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await TestHelpers.seedProjectAndNavigate(page, info, ["Other item", line]);
+        await page.locator(".item-text").filter({ hasText: "Other item" }).click();
+        if (line.includes("[/")) await expect(page.locator(".item-text strong em")).toHaveText("Orbit");
+        if (term === "ttps") {
+            await expect(page.locator(".item-text a")).toHaveText(["https://one.example", "https://two.example"]);
+        }
+        const url = page.url();
+        await page.getByRole("button", { name: "Page actions", exact: true }).click();
+        await page.getByTestId("search-toggle-button").click();
+        const panel = page.getByTestId("search-panel");
+        const query = panel.getByTestId("search-input");
+        await query.fill(term);
+        await expect(panel.getByTestId("search-results-hits")).toHaveText("Hits: 2");
+        const hits = page.locator(".item-text .search-highlight");
+        for (const [step, direction] of ["", "Next", "Previous"].entries()) {
+            if (direction) await panel.getByText(direction, { exact: true }).click();
+            await expect(query).toBeFocused();
+            await expect(query).toHaveValue(term);
+            await expect(hits).toHaveText([term, term]);
+            const current = page.locator('.item-text .search-highlight[aria-current="true"]');
+            await expect(current).toBeVisible();
+            await expect(current).toHaveCSS("outline-style", "solid");
+            await expect.poll(() =>
+                hits.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-current") === "true"))
+            )
+                .toEqual(step === 1 ? [false, true] : [true, false]);
+        }
+        await expect(page).toHaveURL(url);
+    });
+}
+
+test("a hidden URL hit never claims the visible link label", async ({ page }, info) => {
+    await TestHelpers.seedProjectAndNavigate(page, info, ["Other item", "[https://example.com/Orbit Orbit]"]);
+    await page.locator(".item-text").filter({ hasText: "Other item" }).click();
+    await page.getByTestId("search-toggle-button").click();
+    const panel = page.getByTestId("search-panel");
+    await panel.getByTestId("search-input").fill("Orbit");
+    await expect(panel.getByTestId("search-results-hits")).toHaveText("Hits: 2");
+    const label = page.locator('.item-text a[href="https://example.com/Orbit"] .search-highlight');
+    for (const [step, direction] of ["", "Next", "Previous"].entries()) {
+        if (direction) await panel.getByText(direction, { exact: true }).click();
+        await expect(panel.locator(".search-match-position")).toHaveText(`Match ${step === 1 ? 2 : 1} of 2`);
+        await expect(label).toHaveText("Orbit");
+        if (step === 1) await expect(label).toHaveAttribute("aria-current", "true");
+        else await expect(label).not.toHaveAttribute("aria-current", "true");
+    }
 });
