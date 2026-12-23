@@ -18,13 +18,24 @@ directory for all persistent data, and optionally a host port (the default is
 `7070`). Do not put the password in the image or in a `VITE_` build variable.
 
 ```bash
-mkdir -p "$HOME/.local/share/outliner"
+export OUTLINER_STORAGE_UID="$(id -u)"
+export OUTLINER_STORAGE_GID="$(id -g)"
+mkdir -p -m 0700 "$HOME/.local/share/outliner"
 export OUTLINER_LOCAL_PASSWORD='replace-with-a-long-password'
 export OUTLINER_DATA_DIR="$HOME/.local/share/outliner"
 export OUTLINER_ONPREM_PORT=7070
 docker compose -f compose.onprem.yml build
 docker compose -f compose.onprem.yml up -d
 ```
+
+Use a non-root storage operator on Linux with a direct host bind mount.
+The image builds its `node` account with the operator's numeric UID and GID
+(both default to 1000). Rebuild after changing these values. The IDs must
+be available to that account in the image. For an existing deployment, use
+the owner of the retained files. Check with `stat -c '%u:%g %a %n' "$OUTLINER_DATA_DIR"/*`
+before rebuilding. If Docker remaps user IDs, match the mapped owner on the
+host. Keep the directory private and the document database and maintenance
+file at mode 0600.
 
 Open `http://127.0.0.1:7070`. Compose refuses to resolve the configuration if
 the password or data directory is missing. The application also refuses to
@@ -66,14 +77,19 @@ docker compose -f compose.onprem.yml up -d --force-recreate
 
 ## Stopped backup and restore
 
-Stop the deployment before copying data. A live copy of only
+Run the copy and restore as the storage owner. Stop all writers before
+copying data. Include the entire directory, including the journal in
+`database.sqlite`, any SQLite recovery files and `database.sqlite.maintenance`.
+The maintenance lock is released when the process exits. Leave the file in
+place. Use fresh destinations and stop on any copy error. A live copy of only
 `projects.sqlite` is not a complete or necessarily consistent backup: the
 whole directory also contains document storage. Forced termination cannot
 recover edits that had not yet committed to that storage.
 
 ```bash
-docker compose -f compose.onprem.yml down
-cp -a "$OUTLINER_DATA_DIR" "${OUTLINER_DATA_DIR}.backup"
+docker compose -f compose.onprem.yml down &&
+  test ! -e "${OUTLINER_DATA_DIR}.backup" &&
+  cp -a "$OUTLINER_DATA_DIR" "${OUTLINER_DATA_DIR}.backup"
 ```
 
 To validate a restore with the same application version, copy that complete
@@ -83,10 +99,10 @@ source identities are retained.
 
 ```bash
 restore_dir="$HOME/.local/share/outliner-restored"
-rm -rf "$restore_dir"
-cp -a "${OUTLINER_DATA_DIR}.backup" "$restore_dir"
-export OUTLINER_DATA_DIR="$restore_dir"
-docker compose -f compose.onprem.yml up -d
+test ! -e "$restore_dir" &&
+  cp -a "${OUTLINER_DATA_DIR}.backup" "$restore_dir" &&
+  export OUTLINER_DATA_DIR="$restore_dir" &&
+  docker compose -f compose.onprem.yml up -d
 ```
 
 If startup or `/health` fails, inspect `docker compose ... logs app`; do not

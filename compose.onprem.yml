@@ -6,6 +6,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.onprem
+      args:
+        OUTLINER_STORAGE_UID: "${OUTLINER_STORAGE_UID:-1000}"
+        OUTLINER_STORAGE_GID: "${OUTLINER_STORAGE_GID:-1000}"
     environment:
       OUTLINER_DEPLOYMENT_MODE: onprem
       OUTLINER_LOCAL_PASSWORD: "${OUTLINER_LOCAL_PASSWORD:?Set OUTLINER_LOCAL_PASSWORD to a nonempty password}"
