@@ -157,7 +157,7 @@ describe("server debug image cache export", () => {
         expect(negativeGateJob.permissions.actions).toBe("write");
         expect(negativeGateJob.steps.at(-2).run).toContain("verify-server-debug-image-negative-gates.mjs");
         expect(negativeGateJob.steps.at(-2).env).toMatchObject({
-            HEAD_REF: "${{ github.event.pull_request.head.ref || github.ref_name }}",
+            DIAGNOSTIC_REF: "${{ github.event.repository.default_branch }}",
             HEAD_SHA: "${{ github.event.pull_request.head.sha || github.sha }}",
             PARENT_RUN_ID: "${{ github.run_id }}",
             PARENT_RUN_ATTEMPT: "${{ github.run_attempt }}",
