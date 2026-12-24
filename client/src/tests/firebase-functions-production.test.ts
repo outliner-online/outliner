@@ -22,6 +22,7 @@ describe("#5932 production Firebase origin", () => {
             }
             for (
                 const [name, path] of Object.entries({
+                    getProjectUsers: "get-project-users",
                     createSchedule: "create-schedule",
                     listSchedules: "list-schedules",
                     updateSchedule: "update-schedule",
@@ -43,6 +44,8 @@ describe("#5932 production Firebase origin", () => {
         vi.stubEnv("MODE", "development");
         vi.stubEnv("DEV", true);
         vi.stubEnv("VITE_FIREBASE_FUNCTIONS_URL", "http://localhost:57000");
+        expect(getFirebaseFunctionUrl("getProjectUsers"))
+            .toBe("http://localhost:57000/api/get-project-users");
         expect(getFirebaseFunctionUrl("getUserProjects"))
             .toBe("http://localhost:57000/api/getUserProjects");
     });
@@ -50,6 +53,8 @@ describe("#5932 production Firebase origin", () => {
     it("retains the existing test emulator destination (REQ-005)", () => {
         vi.stubEnv("MODE", "test");
         vi.stubEnv("VITE_FIREBASE_FUNCTIONS_URL", "http://127.0.0.1:57070");
+        expect(getFirebaseFunctionUrl("getProjectUsers"))
+            .toBe("http://127.0.0.1:57070/outliner-d57b0/us-central1/getProjectUsers");
         expect(getFirebaseFunctionUrl("getUserProjects"))
             .toBe("http://127.0.0.1:57070/outliner-d57b0/us-central1/getUserProjects");
     });

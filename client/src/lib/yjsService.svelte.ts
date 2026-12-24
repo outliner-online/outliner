@@ -17,6 +17,7 @@ import { getFirebaseFunctionUrl } from "./firebaseFunctionsUrl";
 import { getLogger } from "./logger";
 import { projectRoomPath } from "./yjs/roomPath";
 import { getRoomSyncState } from "./yjs/roomSyncState";
+import { resolveApiBaseUrl } from "./yjsApiUrl";
 const logger = getLogger("yjsService");
 
 interface ClientKey {
@@ -808,4 +809,62 @@ if (process.env.NODE_ENV === "test" && typeof window !== "undefined") {
         createClient,
         cleanupClient,
     };
+}
+
+interface ProjectIdentity {
+    id: string;
+    name: string;
+    kind: "agent" | "human";
+    owner?: "you";
+}
+
+interface ThreadTarget {
+    itemKey: string;
+    itemId: string;
+    commentIds: string[];
+}
+
+export async function projectIdentities(
+    projectId: string | undefined,
+    viewer: string | undefined,
+    thread?: ThreadTarget,
+) {
+    if (!projectId || !viewer || isOnPrem || isDemoProjectSlug(projectId) || thread?.commentIds.length === 0) return;
+    try {
+        const user = userManager.auth.currentUser;
+        if (!user || user.isAnonymous || user.uid !== viewer) return;
+        const idToken = await user.getIdToken();
+        const url = thread
+            ? resolveApiBaseUrl().replace(/\/$/, "") + "/api/comment-identities"
+            : getFirebaseFunctionUrl("getProjectUsers");
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (thread) headers.Authorization = `Bearer ${idToken}`;
+        const response = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(thread ? { projectId, ...thread } : { projectId, idToken }),
+        });
+        if (!response.ok) return;
+        const data: { users?: string[]; identities: (ProjectIdentity & { commentId?: string; })[]; } = await response
+            .json();
+        if (userManager.auth.currentUser !== user) return;
+        const labels = new Map<string, string>();
+        const matches = new Map<string, { author: string; label: string; }>();
+        for (const identity of data.identities) {
+            const suffix = identity.kind === "agent"
+                ? (identity.owner === "you" ? " (agent, owned by you)" : " (agent)")
+                : "";
+            const label = identity.name + suffix;
+            if (thread) {
+                if (!identity.commentId || matches.has(identity.commentId)) return;
+                matches.set(identity.commentId, { author: identity.id, label });
+            } else {
+                if (labels.has(identity.id)) return;
+                labels.set(identity.id, label);
+            }
+        }
+        return { users: data.users, labels, matches };
+    } catch {
+        return;
+    }
 }

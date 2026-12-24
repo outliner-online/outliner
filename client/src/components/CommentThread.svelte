@@ -1,10 +1,14 @@
 <script lang="ts">
+import { projectIdentities } from "$lib/yjsService.svelte";
+import { authStore } from "../stores/authStore.svelte";
+import { yjsStore } from "../stores/yjsStore.svelte";
 import { Comments } from "../schema/app-schema";
 import * as Y from "yjs";
 import type { Comment } from "../schema/app-schema";
 import type { ItemLike } from "../types/yjs-types";
 import { getLogger } from "../lib/logger";
 import { isForeignInput } from "../lib/KeyEventHandler";
+import { createSubscriber } from "svelte/reactivity";
 import { onMount } from "svelte";
 import { editorOverlayStore } from "../stores/EditorOverlayStore.svelte";
 import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -91,7 +95,8 @@ onMount(() => {
                     const needsUpdate = plainComments.length !== currentRenderState.length ||
                         plainComments.some((yjsComment, index) => {
                             const currentComment = currentRenderState[index];
-                            return !currentComment || currentComment.id !== yjsComment.id || currentComment.text !== yjsComment.text;
+                            return !currentComment || currentComment.id !== yjsComment.id
+                                || currentComment.author !== yjsComment.author || currentComment.text !== yjsComment.text;
                         });
 
                     if (needsUpdate) {
@@ -294,6 +299,26 @@ function saveEdit(id: string) {
 }
 
 
+const room = $derived(yjsStore.yjsClient);
+const projectId = $derived(yjsStore.syncedProjectIdFor(props.item?.ydoc));
+// A local author edit may still be in transit when the mirror redraws.
+const subscribeToSync = createSubscriber(update => {
+    const provider = room?.wsProvider;
+    provider?.on("unsyncedChanges", update);
+    return () => { provider?.off("unsyncedChanges", update); };
+});
+const hints = $derived.by(() => {
+    if (!projectId || !props.item) return;
+    if (room?.wsProvider?.hasUnsyncedChanges) {
+        subscribeToSync();
+        return;
+    }
+    return projectIdentities(projectId, authStore.user?.id, {
+        itemKey: props.item.key,
+        itemId: props.item.id,
+        commentIds: renderCommentsState.map(c => c.id),
+    });
+});
 </script>
 
 
@@ -327,6 +352,12 @@ function saveEdit(id: string) {
                 <button type="button" onclick={() => (editingId = null)} data-testid="cancel-edit-{c.id}" title="Cancel">Cancel</button>
             {:else}
                 <span class="author">{c.author}:</span>
+                {#await hints then result}
+                    {@const match = result?.matches.get(c.id)}
+                    {#if match && match.author === c.author}
+                        <small class="identity-hint">Unverified match: {match.label}</small>
+                    {/if}
+                {/await}
                 <span class="text">{c.text}</span>
                 <button type="button" onclick={() => startEdit(c)} class="edit" aria-label="Edit comment" title="Edit">✎</button>
                 <button type="button" onclick={() => { commentToDelete = c; showDeleteConfirm = true; }} class="delete" aria-label="Delete comment" title="Delete">×</button>
@@ -346,7 +377,7 @@ function saveEdit(id: string) {
     <ConfirmDialog
         bind:isOpen={showDeleteConfirm}
         title="Delete Comment"
-        message={`Are you sure you want to delete this comment by ${commentToDelete?.author}: "${commentToDelete?.text?.substring(0, 50)}${commentToDelete?.text && commentToDelete.text.length > 50 ? '...' : ''}"?`}
+        message={`Are you sure you want to delete this comment labeled ${commentToDelete?.author}: "${commentToDelete?.text?.substring(0, 50)}${commentToDelete?.text && commentToDelete.text.length > 50 ? '...' : ''}"?`}
         confirmText="Delete"
         cancelText="Cancel"
         isDestructive={true}

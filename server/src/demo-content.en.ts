@@ -262,6 +262,10 @@ export function demoContentEn(): DemoLocaleContent {
                 items: [
                     { text: "Items can carry comment threads and votes." },
                     {
+                        text:
+                            "Private projects can show unverified name matches beside comment labels. Local snapshot labels stay unchanged. Admins can see project members in Settings. This public demo keeps the original labels.",
+                    },
+                    {
                         text: "Comments:",
                         children: [
                             { text: "Open an item's comment thread to discuss it with others." },
