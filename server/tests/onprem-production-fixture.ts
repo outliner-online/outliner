@@ -147,14 +147,20 @@ export class ProductionOnPrem {
         if (!response.ok) throw new Error(`Project creation failed: ${response.status}`);
     }
 
-    connect(room: string, cookie: string): { provider: HocuspocusProvider; doc: Y.Doc; } {
+    connect(
+        room: string,
+        cookie: string,
+        { Provider = HocuspocusProvider, doc = new Y.Doc() }: {
+            Provider?: typeof HocuspocusProvider;
+            doc?: Y.Doc;
+        } = {},
+    ): { provider: HocuspocusProvider; doc: Y.Doc; } {
         class CookieWebSocket extends WebSocket {
             constructor(address: string | URL, protocols?: string | string[]) {
                 super(address, protocols, { headers: { cookie } });
             }
         }
-        const doc = new Y.Doc();
-        const provider = new HocuspocusProvider({
+        const provider = new Provider({
             url: `ws://127.0.0.1:${this.port}/${room}`,
             name: room,
             document: doc,

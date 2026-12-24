@@ -1,3 +1,4 @@
+import { browserSubmissions } from "./browser-submissions.js";
 import { createCommentIdentityRouter } from "./comment-identities.js";
 import { serverLogger as logger } from "./utils/log-manager.js";
 
@@ -390,6 +391,13 @@ export async function startServer(
                     room,
                 };
             },
+            beforeHandleMessage: browserSubmissions<ConnectionContext>(persistence, async (context, project) => {
+                if (isDemoProjectSlug(project)) return undefined;
+                if (!await checkContainerAccess(context.user.uid, project)) {
+                    throw Object.assign(new Error("Access denied"), { code: 4003, reason: "FORBIDDEN" });
+                }
+                return context.user.uid;
+            }),
             async onAfterAuthenticate(data: import("@hocuspocus/server").onAuthenticatePayload<ConnectionContext>) {
                 logger.debug(`[Hocuspocus] onAfterAuthenticate: room=${data.documentName}`);
             },
