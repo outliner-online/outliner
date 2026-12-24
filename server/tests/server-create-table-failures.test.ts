@@ -7,7 +7,6 @@ import { Project } from "../src/schema/app-schema.js";
 import {
     AclStore,
     dbFile,
-    deferred,
     projectState,
     rejection,
     restartFromStorage,
@@ -72,17 +71,22 @@ describe("standalone Table creation failure outcomes (#5411 AS-006, AS-007)", fu
     });
 
     it("does not publish a Table prepared before a crash, even after restart", async () => {
-        const prepared = deferred();
-        void serviceWith(realStore).createTable(UID, "proj-a", { name: "F", schemaSql: SCHEMA }, {
-            beforePublication: () => {
-                prepared.resolve();
-                return new Promise(() => {}); // execution stops before publication
-            },
-        });
-        await prepared.promise;
-        const restarted = await restartFromStorage(dir, acl);
-        dirs.push(restarted.dir);
-        servers.push(restarted.server);
+        let restarted: Awaited<ReturnType<typeof restartFromStorage>> | undefined;
+        const error = await rejection(
+            serviceWith(realStore).createTable(UID, "proj-a", { name: "F", schemaSql: SCHEMA }, {
+                beforePublication: async () => {
+                    // Capture the crash image before either connection can flush.
+                    // Then abort publication so the original service releases both.
+                    restarted = await restartFromStorage(dir, acl);
+                    dirs.push(restarted.dir);
+                    servers.push(restarted.server);
+                    throw new Error("interrupted before publication");
+                },
+            }),
+        );
+        expect(error.code).to.equal("internal_failure");
+        expect(error.debug).to.include({ outcome: "not_published", cause: "interrupted before publication" });
+        if (!restarted) throw new Error("Missing crash image");
         // The prepared room may physically remain in storage...
         const candidateRooms = storedRooms(restarted.dir).filter(room =>
             room.startsWith("projects/proj-a/tables/") && !room.endsWith("table-existing")

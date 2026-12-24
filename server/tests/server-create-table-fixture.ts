@@ -2,6 +2,7 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import { type Hocuspocus, Server } from "@hocuspocus/server";
 import Database from "better-sqlite3";
 import fs from "fs-extra";
+import { once } from "node:events";
 import os from "os";
 import path from "path";
 import WebSocket from "ws";
@@ -58,7 +59,7 @@ export class AclStore {
     readonly checkAccess = (uid: string, projectId: string) => checkContainerAccess(uid, projectId, this.firestore);
 }
 
-export type TestServer = Awaited<ReturnType<typeof startTestServer>>;
+export type TestServer = Awaited<ReturnType<typeof startServer>>;
 
 export function tempDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), "create-table-"));
@@ -73,35 +74,64 @@ let savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string>> | undefined;
 let runningServers = 0;
 
 export async function startTestServer(dir: string, acl: AclStore) {
+    return startFixture(() =>
+        startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+            checkContainerAccess: acl.checkAccess,
+            verifyIdTokenCached: async () => {
+                throw new Error("websocket auth is not used by these tests");
+            },
+        })
+    );
+}
+
+type FixtureHandle = Pick<TestServer, "server" | "persistence" | "shutdown">;
+
+export async function startFixture<T extends FixtureHandle>(launch: () => Promise<T>): Promise<T> {
     // Restored once the last fixture server stops, so later suites in the
     // same mocha process (e.g. the job scheduler) see their own environment.
     if (runningServers++ === 0) savedEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
     process.env.ALLOW_TEST_ACCESS = "false";
     process.env.DISABLE_JOB_SCHEDULER = "true";
     delete process.env.DISABLE_PERSISTENCE;
-    const res = await startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
-        checkContainerAccess: acl.checkAccess,
-        verifyIdTokenCached: async () => {
-            throw new Error("websocket auth is not used by these tests");
-        },
-    });
-    await waitFor(() => Boolean(res.persistence?.db));
-    return res;
+    let handle: T | undefined;
+    try {
+        const res = await launch();
+        handle = res;
+        // SQLite now opens before listen(). Wait for the actual bind before
+        // port discovery or a Supertest request that could bind and close it.
+        if (!res.server.listening) await once(res.server, "listening");
+        await waitFor(() => Boolean(res.persistence?.db));
+        return res;
+    } catch (error) {
+        // Once a handle exists, stop owns the environment release even if
+        // shutdown fails. Never force-close a DB whose rooms may still write.
+        try {
+            if (handle) await stopTestServer(handle);
+            else releaseEnvironment();
+        } catch {
+            // Preserve the startup failure for the caller.
+        }
+        throw error;
+    }
 }
 
-export async function stopTestServer(server: TestServer | undefined) {
+export async function stopTestServer(server: FixtureHandle | undefined) {
     if (!server) return;
     try {
         await server.shutdown();
         server.persistence?.db?.close();
     } finally {
-        if (--runningServers === 0 && savedEnv) {
-            for (const key of ENV_KEYS) {
-                if (savedEnv[key] === undefined) delete process.env[key];
-                else process.env[key] = savedEnv[key];
-            }
-        }
+        releaseEnvironment();
     }
+}
+
+function releaseEnvironment() {
+    if (--runningServers !== 0 || !savedEnv) return;
+    for (const key of ENV_KEYS) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+    }
+    savedEnv = undefined;
 }
 
 /**
