@@ -14,6 +14,7 @@ COPY shared/ ./shared/
 # compiles it from source: python3/make/g++ are needed during install only and are
 # purged in the same layer to keep the image small.
 COPY server/package*.json ./server/
+COPY server/patches/ ./server/patches/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 make g++ \
     && (cd server && npm ci) \

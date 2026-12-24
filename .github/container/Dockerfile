@@ -29,7 +29,9 @@ COPY scripts/ scripts/
 RUN cd scripts && npm ci
 COPY firebase.json firebase.emulator.json .firebaserc ecosystem.config.cjs ./
 COPY client/package.json client/package-lock.json ./client/
+COPY client/patches/ ./client/patches/
 COPY server/package.json server/package-lock.json ./server/
+COPY server/patches/ ./server/patches/
 COPY functions/package.json functions/package-lock.json ./functions/
 # Shared schema package manifest: the client postinstall installs ../shared so
 # the framework-neutral schema resolves its Yjs copy during type-checking.
