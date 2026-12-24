@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
+
+registerCoverageHooks();
+
 test.use({ viewport: { width: 1280, height: 800 } });
 for (const route of ["project", "demo"]) {
     test(route + " desktop title and first line", async ({ page }, info) => {

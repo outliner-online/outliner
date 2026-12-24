@@ -2,6 +2,9 @@ import { expect, type Page, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { CatalogBrowserServer } from "../utils/catalogBrowserServer";
 import { configureCatalogPage } from "../utils/catalogBrowserUi";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
+
+registerCoverageHooks();
 
 const fixture = (page: Page, action: string, ...args: unknown[]) =>
     page.evaluate(([method, ...params]) => (globalThis as any).offlineFixture[method as string](...params), [action,
