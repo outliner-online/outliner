@@ -184,8 +184,10 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         expect(result).to.have.property("message", "Agent authorization is unavailable");
     };
 
-    for (const tool of ["write_relation", "update_table_records", "update_schedule_rule"] as const) {
-        it(`denies ${tool} effects when agent authority is lost during preparation`, async () => {
+    const effectRaces = (["write_relation", "update_table_records", "update_schedule_rule"] as const)
+        .flatMap(tool => (["membership removal", "grant revocation"] as const).map(loss => ({ tool, loss })));
+    for (const { tool, loss } of effectRaces) {
+        it(`denies ${tool} effects after ${loss} during preparation`, async () => {
             const { rm } = await import("node:fs/promises");
             const Y = await import("yjs");
             const { loadConfig } = await import("../../src/config.js");
@@ -344,7 +346,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
                             throw new Error(`${tool} did not reach the preparation gate`);
                         }),
                     ]);
-                    if (tool === "update_table_records") {
+                    if (loss === "membership removal") {
                         await acl.update({ accessibleUserIds: [ownerUid] });
                     } else {
                         await manage("delete", grantId(admitted)).expect(204);
@@ -358,7 +360,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
                     error: "Project is inaccessible",
                     requestId,
                 });
-                if (tool === "update_table_records") await acl.set(membership);
+                if (loss === "membership removal") await acl.set(membership);
                 await assertUnchanged();
                 expect((await call(tool, input)).payload).to.include({ applied: true, replayed: false });
                 await assertChanged();
