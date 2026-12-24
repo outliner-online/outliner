@@ -29,6 +29,7 @@ import type {
 import { validateScheduleRowIdentities } from "../scheduler/row-validation.js";
 import { materializeScheduleRecords } from "../scheduler/table-materialization.js";
 import { type Item, Project } from "../schema/app-schema.js";
+import { agentProjectAuthority } from "./agent-project-authority.js";
 import { readGridPresentation } from "./grid-presentation.js";
 import { boundGridRelations } from "./grid-query-evidence.js";
 import { gridColumnsWithVisibility, mcpGridComponents } from "./grid-visibility.js";
@@ -334,6 +335,8 @@ export class OutlinerRelationService {
         if (!await this.canAccess(uid, projectId)) throw new McpReadError("forbidden", "Project is inaccessible");
         const connection = await this.hocuspocus.openDirectConnection(`projects/${projectId}`, { context: { uid } });
         try {
+            const agent = agentProjectAuthority.getStore();
+            if (agent) await agent.authorize(projectId);
             return await fn(connection.document as unknown as Y.Doc);
         } finally {
             await connection.disconnect();
@@ -1220,6 +1223,8 @@ export class OutlinerRelationService {
                 const priorSqlName = String(entry.get("sqlName") ?? "");
                 const source = await this.openTable(uid, projectId, tableId);
                 try {
+                    const agent = agentProjectAuthority.getStore();
+                    if (agent) await agent.authorize(projectId);
                     const finalCatalog = readSqlCatalog(projectId, doc as never);
                     if (
                         finalCatalog.status !== "ready"
@@ -2342,9 +2347,14 @@ export class OutlinerRelationService {
                 precondition.dryRun ? undefined : precondition.operationId,
             );
             const { result, replayed } = await this.idempotency.run(cacheKey, async () => {
+                const agent = agentProjectAuthority.getStore();
+                if (agent) await agent.authorize(projectId);
                 const table = this.tables(doc).find(value => value.relation === relation);
                 if (!table && relation !== "outline_items") throw new McpReadError("not_found", "Relation not found");
-                if (!table) return this.writeOutline(Project.fromDoc(doc), write, precondition);
+                if (!table) {
+                    return this.writeOutline(Project.fromDoc(doc), write, precondition,
+                        agent?.grant.uid ?? "mcp-relation-write");
+                }
                 return this.writeTableRelation(uid, projectId, doc, table, write, precondition);
             });
             return { ...result, replayed };
@@ -2370,6 +2380,8 @@ export class OutlinerRelationService {
                 write,
                 rowId,
             );
+            const agent = agentProjectAuthority.getStore();
+            if (agent) await agent.authorize(projectId);
             const existing = source.data.get(rowId);
             const priorRevision = this.rowRevision(existing);
             if (write.op !== "INSERT") {
@@ -2639,6 +2651,8 @@ export class OutlinerRelationService {
                         };
                     }
                     await this.options.beforeRecordBatchPublication?.();
+                    const agent = agentProjectAuthority.getStore();
+                    if (agent) await agent.authorize(projectId);
                     const currentCatalog = readSqlCatalog(projectId, doc as never);
                     if (
                         currentCatalog.status !== "ready"
@@ -2721,7 +2735,9 @@ export class OutlinerRelationService {
                 `${kind}:${viewId}`,
                 precondition.dryRun ? undefined : precondition.operationId,
             );
-            return this.idempotency.run(cacheKey, () => {
+            return this.idempotency.run(cacheKey, async () => {
+                const agent = agentProjectAuthority.getStore();
+                if (agent) await agent.authorize(projectId);
                 const registry = doc.getMap<Y.Map<unknown>>(kind === "grid" ? "yjsGrids" : "calendars");
                 const view = registry.get(viewId);
                 if (!view) throw new McpReadError("not_found", `${kind === "grid" ? "Grid" : "Calendar"} not found`);
@@ -2988,7 +3004,7 @@ export class OutlinerRelationService {
     private outlineItemRows(project: Project): unknown[][] {
         return outlineItemRows(project);
     }
-    private writeOutline(project: Project, write: RelationWrite, precondition: MutationPrecondition) {
+    private writeOutline(project: Project, write: RelationWrite, precondition: MutationPrecondition, author: string) {
         this.assertWriteSize(write);
         if (write.op === "INSERT" && !write.destination) {
             throw new McpReadError("invalid_argument", "INSERT into outline_items requires an explicit destination");
@@ -3010,7 +3026,7 @@ export class OutlinerRelationService {
                     revision: revisionOf(null),
                 };
             }
-            const created = parent.items.addNode("mcp-relation-write");
+            const created = parent.items.addNode(author);
             this.setItemValues(created, write.values);
             return {
                 relation: "outline_items",

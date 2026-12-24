@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { Transaction } from "firebase-admin/firestore";
 import jwt from "jsonwebtoken";
 import { grantSchema, validateAgentGrant } from "./agent-grants.js";
 import { getOAuthAccessTokenTtlSeconds, getOAuthIssuer, getOAuthSigningSecret } from "./config.js";
@@ -90,8 +91,8 @@ export async function verifyAgentAccessToken(token: string) {
         agentGrant: Object.freeze(binding),
     };
     const expiresAtMs = decoded.exp * 1000;
-    const assertCurrent = async () => {
-        if (expiresAtMs <= Date.now() || !await validateAgentGrant(grant) || expiresAtMs <= Date.now()) {
+    const assertCurrent = async (tx?: Transaction) => {
+        if (expiresAtMs <= Date.now() || !await validateAgentGrant(grant, tx) || expiresAtMs <= Date.now()) {
             throw new AgentAuthorizationError();
         }
     };

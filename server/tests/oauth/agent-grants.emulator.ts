@@ -19,13 +19,13 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
     const redirect_uri = "https://example.org/callback";
     const code_verifier = randomBytes(32).toString("base64url");
     const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
-    const query = () => ({
+    const query = (scope = "outliner.read unsupported") => ({
         client_id,
         redirect_uri,
         code_challenge,
         code_challenge_method: "S256",
         response_type: "code",
-        scope: "outliner.read unsupported",
+        scope,
     });
     async function enroll() {
         const sub = randomUUID();
@@ -78,8 +78,8 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
     after(async () => {
         if (firebase) await deleteApp(firebase);
     });
-    async function callback(app: express.Express, selection: object, status = 200, token = idToken) {
-        const page = await request(app).get("/oauth/authorize").query(query()).expect(200);
+    async function callback(app: express.Express, selection: object, status = 200, token = idToken, scope?: string) {
+        const page = await request(app).get("/oauth/authorize").query(query(scope)).expect(200);
         const requestId = page.text.match(/requestId: "([^"]+)"/)![1];
         const response = await request(app).post("/oauth/authorize/callback").send({
             requestId,
@@ -183,6 +183,204 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         const result = await verifyAgentAccessToken(token).catch(error => error);
         expect(result).to.have.property("message", "Agent authorization is unavailable");
     };
+
+    it("guards agent MCP membership, stored authors, effects, error context and replay disclosure", async () => {
+        const { checkContainerAccess } = await import("../../src/access-control.js");
+        const { loadConfig } = await import("../../src/config.js");
+        const { startServer } = await import("../../src/server.js");
+        const { Project } = await import("../../src/schema/app-schema.js");
+        const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+            "../server-create-table-fixture.js"
+        );
+        const { rpcClient, deferred } = await import("../mcp-create-table-fixture.js");
+        const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+        const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+        const { IdempotencyCache } = await import("../../src/mcp/mutation-contract.js");
+        const { readFile, rm } = await import("node:fs/promises");
+        const audit = await acquireMcpLogDestination();
+        const dir = tempDir();
+        const server = await startFixture(() =>
+            startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                checkContainerAccess,
+                isolatedAgentMcp: true,
+            })
+        );
+        const projectId = "agent-" + randomUUID();
+        const ownerProject = "owner-" + randomUUID();
+        const createGrant = async (uid = agentId, ownerToken = idToken) => {
+            const code = await callback(isolated, { agentId: uid }, 200, ownerToken, "outliner.read outliner.write");
+            return (await exchange(isolated, code).expect(200)).body;
+        };
+        const acl = (id: string) => getFirestore().collection("projectUsers").doc(id);
+        try {
+            for (const [id, uid] of [[projectId, agentId], [ownerProject, ownerUid]]) {
+                await acl(id).set({ accessibleUserIds: [uid], title: "Project " + id });
+                await seedProject(server.hocuspocus, id);
+            }
+            const admitted = await createGrant();
+            const replacement = await createGrant();
+            const another = await createGrant(foreign, foreignToken);
+            const mcp = rpcClient(server.server);
+            const call = async (name: string, args: object, bearer = admitted.access_token, requestId?: string) =>
+                (await mcp.call(name, args, { bearer, requestId })).payload;
+            expect(await call("list_pages", { projectId: ownerProject })).to.include({ code: "forbidden" });
+            expect(await call("list_pages", { projectId }, another.access_token)).to.include({ code: "forbidden" });
+            expect(await call("resolve_url", { url: "https://outliner.online/Project%20" + projectId }))
+                .to.include({ projectId, kind: "project" });
+            const args = { projectId, title: "Agent page", operationId: randomUUID() };
+            expect(await call("create_page", args, (await issue()).access_token)).to.include({ code: "forbidden" });
+            const room = "projects/" + projectId;
+            const opened = deferred();
+            const release = deferred();
+            let context: unknown;
+            const openDirect = server.hocuspocus.openDirectConnection.bind(server.hocuspocus);
+            const roomHook = sinon.stub(server.hocuspocus, "openDirectConnection").callsFake(async (name, ...rest) => {
+                const connection = await openDirect(name, ...rest);
+                if (name === room) {
+                    context = rest[0];
+                    opened.resolve();
+                    await release.promise;
+                }
+                return connection;
+            });
+            const pending = call("create_page", args);
+            try {
+                await opened.promise;
+                expect(context).to.deep.include({ context: { uid: agentId } });
+                await manage("delete", grantId(admitted)).expect(204);
+            } finally {
+                roomHook.restore();
+                release.resolve();
+            }
+            expect(await pending).to.include({ code: "forbidden" }).not.to.have.property("pageId");
+            const getPages = () => call("list_pages", { projectId }, replacement.access_token);
+            expect((await getPages()).items.map((item: { text: string; }) => item.text)).to.deep.equal(["Plans"]);
+            const created = await call("create_page", args, replacement.access_token);
+            expect(created).to.include({ applied: true, replayed: false });
+            expect(await call("create_page", args, replacement.access_token))
+                .to.include({ pageId: created.pageId, replayed: true });
+            expect(
+                await withRoom(server.hocuspocus, room, doc => Project.fromDoc(doc).findPage(created.pageId)?.author),
+            )
+                .to.equal(agentId);
+            expect(await call("list_notification_targets", { projectId, limit: 10 }, replacement.access_token))
+                .to.include({ projectId });
+            expect(
+                await call("list_notification_targets", { projectId: ownerProject, limit: 10 },
+                    replacement.access_token),
+            )
+                .to.include({ code: "forbidden" });
+            const parentKey = await withRoom(server.hocuspocus, room,
+                doc => Project.fromDoc(doc).findPage(created.pageId)!.key);
+            const inserted = await call("write_relation", {
+                projectId,
+                relation: "outline_items",
+                operationId: randomUUID(),
+                write: { op: "INSERT", destination: { parentKey }, values: { text: "Agent SQL row" } },
+            }, replacement.access_token);
+            expect(inserted).to.include({ applied: true, replayed: false });
+            const child = await withRoom(server.hocuspocus, room,
+                doc => Project.fromDoc(doc).findPage(created.pageId)!.items.at(0)!);
+            expect(child).to.include({ author: agentId, key: inserted.rowId, text: "Agent SQL row" });
+            const pauseCleanup = async (
+                operation: () => Promise<Record<string, unknown>>,
+                removeAccess: () => Promise<unknown>,
+            ) => {
+                const reached = deferred();
+                const resume = deferred();
+                const unload = server.hocuspocus.unloadDocument.bind(server.hocuspocus);
+                const hook = sinon.stub(server.hocuspocus, "unloadDocument").callsFake(async document => {
+                    if (document.name === room) {
+                        reached.resolve();
+                        await resume.promise;
+                    }
+                    return unload(document);
+                });
+                try {
+                    const response = operation();
+                    await Promise.race([reached.promise, response.then(() => {
+                        throw Error("Cleanup gate missed");
+                    })]);
+                    await removeAccess();
+                    resume.resolve();
+                    return await response;
+                } finally {
+                    resume.resolve();
+                    hook.restore();
+                }
+            };
+            const commitGrant = await createGrant();
+            const commitId = "commit-" + randomUUID();
+            const commitArgs = { projectId, title: "Committed before revocation", operationId: randomUUID() };
+            const withheld = await pauseCleanup(
+                () => call("create_page", commitArgs, commitGrant.access_token, commitId),
+                () => manage("delete", grantId(commitGrant)).expect(204),
+            );
+            expect(withheld).to.deep.equal({
+                code: "forbidden",
+                error: "Project is inaccessible",
+                requestId: commitId,
+            });
+            const errorId = "error-" + randomUUID();
+            const error = await pauseCleanup(
+                () =>
+                    call("create_page", { ...commitArgs, operationId: randomUUID() }, replacement.access_token,
+                        errorId),
+                () => acl(projectId).update({ accessibleUserIds: [ownerUid] }),
+            );
+            expect(error).to.deep.equal({ code: "forbidden", error: "Project is inaccessible", requestId: errorId });
+            await acl(projectId).update({ accessibleUserIds: [agentId] });
+
+            const replayId = "replay-" + randomUUID();
+            const replayGrant = await createGrant();
+            const reachedReplay = deferred();
+            const resumeReplay = deferred();
+            const runChecked = IdempotencyCache.prototype.runChecked;
+            const cacheHook = sinon.stub(IdempotencyCache.prototype, "runChecked").callsFake(async function(
+                this: IdempotencyCache,
+                ...args: Parameters<typeof runChecked>
+            ) {
+                const receipt = await runChecked.apply(this, args);
+                if (receipt.replayed) {
+                    reachedReplay.resolve();
+                    await resumeReplay.promise;
+                }
+                return receipt;
+            });
+            try {
+                const replay = call("create_page", commitArgs, replayGrant.access_token, replayId);
+                await Promise.race([reachedReplay.promise, replay.then(() => {
+                    throw Error("Replay gate missed");
+                })]);
+                await manage("delete", grantId(replayGrant)).expect(204);
+                resumeReplay.resolve();
+                expect(await replay).to.deep.equal({
+                    code: "forbidden",
+                    error: "Project is inaccessible",
+                    requestId: replayId,
+                });
+            } finally {
+                resumeReplay.resolve();
+                cacheHook.restore();
+            }
+            expect(await call("create_page", commitArgs, replacement.access_token))
+                .to.include({ applied: true, replayed: true, title: commitArgs.title });
+            expect((await getPages()).items.map((item: { text: string; }) => item.text))
+                .to.deep.equal(["Plans", "Agent page", commitArgs.title]);
+            await audit.wait();
+            const records = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            const fingerprint = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
+            expect(records.find(record => record.event === "mcp_audit" && record.requestId === commitId))
+                .to.include({ outcome: "forbidden", uidFingerprint: fingerprint, applied: true, replayed: false });
+            expect(records.find(record => record.event === "mcp_audit" && record.requestId === replayId))
+                .to.include({ outcome: "forbidden", uidFingerprint: fingerprint, applied: true, replayed: true });
+        } finally {
+            await stopTestServer(server);
+            audit.release();
+            await rm(dir, { recursive: true, force: true });
+            await Promise.all([acl(projectId).delete(), acl(ownerProject).delete()]);
+        }
+    });
 
     it("lists redacted owner grants and revokes only the selected grant even while suspended", async () => {
         const a = await issue();

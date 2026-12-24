@@ -11,6 +11,7 @@ import {
     validateScheduleRuleTimezone,
 } from "../../../shared/src/services/scheduleRuleValidation.js";
 import { computeNextRunAt, computeOccurrencesAfter } from "../scheduler/schedule-indexer.js";
+import { agentProjectAuthority } from "./agent-project-authority.js";
 import { McpReadError } from "./mcp-error.js";
 import { assertRevision, IdempotencyCache, revisionOf } from "./mutation-contract.js";
 
@@ -195,6 +196,8 @@ export class OutlinerScheduleService {
         if (!await this.canAccess(uid, projectId)) throw new McpReadError("forbidden", "Project is inaccessible");
         const connection = await this.hocuspocus.openDirectConnection(`projects/${projectId}`, { context: { uid } });
         try {
+            const agent = agentProjectAuthority.getStore();
+            if (agent) await agent.authorize(projectId);
             return await fn(connection.document as unknown as Y.Doc);
         } finally {
             await connection.disconnect();
@@ -640,8 +643,13 @@ export class OutlinerScheduleService {
                         throw new McpReadError("validation_failed", "Schedule validation failed", { validation });
                     }
                     if (!dryRun) {
+                        const agent = agentProjectAuthority.getStore();
+                        if (agent) await agent.authorize(projectId);
                         // Recheck immediately before the transaction. Yjs observers can
                         // synchronously change the rule while validation is computed.
+                        if (agent && doc.getMap<Y.Map<Stored>>("schedules").get(ruleId) !== rule) {
+                            throw new McpReadError("stale_revision", "Schedule changed during validation", { ruleId });
+                        }
                         assertRevision(expectedRevision, this.revision(ruleId, rule), { ruleId });
                         doc.transact(() => {
                             Object.entries(changes).forEach(([field, value]) => rule.set(field, value as Stored));
