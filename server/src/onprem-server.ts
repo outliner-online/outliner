@@ -7,6 +7,7 @@ import http from "node:http";
 import path from "node:path";
 import { WebSocketServer } from "ws";
 import * as Y from "yjs";
+import { browserSubmissions } from "./browser-submissions.js";
 import type { Config } from "./config.js";
 import { createLocalAuthFromEnv, LOCAL_USER_ID, parseLocalSessionId } from "./local-auth.js";
 import { logger as defaultLogger } from "./logger.js";
@@ -65,6 +66,15 @@ export async function startOnPremServer(config: Config, logger = defaultLogger) 
             }
         },
     };
+    const acceptBrowserSubmission = browserSubmissions<LocalContext>(persistence, async (context, project) => {
+        if (!await directory.checkAccess(LOCAL_USER_ID, project)) {
+            throw Object.assign(new Error("Access denied"), { code: 4003 });
+        }
+        if (!auth.resolveSessionUser(context.sessionId)) {
+            throw Object.assign(new Error("Session revoked"), { code: 4001 });
+        }
+        return context.user.uid;
+    });
     const hocuspocus = new Hocuspocus({
         name: "outliner-onprem",
         extensions: [storageReadinessExtension, new Logger({}), persistence],
@@ -85,6 +95,7 @@ export async function startOnPremServer(config: Config, logger = defaultLogger) 
                 data.connection.close({ code: 4001, reason: "Session revoked" });
                 throw new Error("Session revoked");
             }
+            await acceptBrowserSubmission(data);
         },
     } as Partial<import("@hocuspocus/server").Configuration<LocalContext>>);
     // Hocuspocus dispatches extension configuration asynchronously even
