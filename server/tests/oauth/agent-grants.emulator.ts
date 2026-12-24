@@ -319,23 +319,49 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
                     reached.resolve();
                     await release.promise;
                 };
-                // Pause real preparation without replacing SQL evaluation or the room.
-                const open = server.hocuspocus.openDirectConnection.bind(server.hocuspocus);
-                const preview = OutlinerRelationService.prototype.previewScheduleRule;
-                const gate = tool === "update_schedule_rule"
-                    ? sinon.stub(OutlinerRelationService.prototype, "previewScheduleRule").callsFake(async function(
-                        this: OutlinerRelationService,
-                        ...params: Parameters<typeof preview>
-                    ) {
-                        const result = await preview.apply(this, params);
-                        if (params[1] === projectId && params[2].sql === sql) await pause();
-                        return result;
-                    })
-                    : sinon.stub(server.hocuspocus, "openDirectConnection").callsFake(async (room, ...params) => {
-                        const connection = await open(room, ...params);
-                        if (room === tableRoom) await pause();
-                        return connection;
-                    });
+                // Hold the real validation results at their last awaited boundary.
+                // An authorization check during room opening would be too early.
+                const relation = OutlinerRelationService.prototype as unknown as {
+                    validateTableWrite: OutlinerRelationService["validateTableWrite"];
+                    materializeRecordErrors: OutlinerRelationService["materializeRecordErrors"];
+                    previewScheduleRule: OutlinerRelationService["previewScheduleRule"];
+                };
+                const { validateTableWrite, materializeRecordErrors, previewScheduleRule } = relation;
+                let gate: { restore(): void; };
+                switch (tool) {
+                    case "write_relation":
+                        gate = sinon.stub(relation, "validateTableWrite").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof validateTableWrite>
+                        ) {
+                            const result = await validateTableWrite.apply(this, params);
+                            if (params[0] === projectId) await pause();
+                            return result;
+                        });
+                        break;
+                    case "update_table_records":
+                        gate = sinon.stub(relation, "materializeRecordErrors").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof materializeRecordErrors>
+                        ) {
+                            const result = await materializeRecordErrors.apply(this, params);
+                            if (params[1] === "existing_table" && params[3].get("second")?.label === "after") {
+                                await pause();
+                            }
+                            return result;
+                        });
+                        break;
+                    case "update_schedule_rule":
+                        gate = sinon.stub(relation, "previewScheduleRule").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof previewScheduleRule>
+                        ) {
+                            const result = await previewScheduleRule.apply(this, params);
+                            if (params[1] === projectId && params[2].sql === sql) await pause();
+                            return result;
+                        });
+                        break;
+                }
                 const requestId = randomUUID();
                 const input = { ...args, operationId: randomUUID() };
                 const pending = call(tool, input, admitted.access_token, requestId);
