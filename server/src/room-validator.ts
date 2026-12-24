@@ -41,3 +41,10 @@ export function parseRoom(path: string): RoomInfo | undefined {
     }
     return undefined;
 }
+
+/** Retirement scope only. Authorization and storage still use the exact raw name. */
+export function retirementKey(name: string): string | undefined {
+    const room = parseRoom(name);
+    if (!room) return undefined;
+    return `projects/${room.project}${room.table ? `/tables/${room.table}` : ""}`;
+}

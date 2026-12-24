@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import type { KanbanObservationContextV1 } from "../../shared/src/notifications/kanbanProjection.js";
 import { createKanbanEntry, getKanbanRegistry } from "../../shared/src/services/kanbanDefinition.js";
 import { releaseWithoutStore } from "../src/mcp/live-room.js";
-import { ViewObservationService } from "../src/notifications/view-observation.js";
+import { type ViewObservationHandle, ViewObservationService } from "../src/notifications/view-observation.js";
 import { Project } from "../src/schema/app-schema.js";
 
 const UID = "owner";
@@ -235,27 +235,29 @@ describe("retained view observation production refresh", function() {
             titleField: "title",
         }, browserProject);
         const service = new ViewObservationService(server.hocuspocus, async () => true);
-        const handle = await service.openViewObservation({
-            uid: UID,
-            target: { projectId: browserProject, kind: "kanban", objectId: "board" },
-            context,
-        });
-        const ready = await handle.readSnapshot({ observedAtUtcMs: 1 });
-        expect(ready.status).to.equal("ready");
-        if (ready.status !== "ready") throw new Error("Kanban not ready");
-        expect(handle.isCurrent(ready.versionToken)).to.equal(true);
-
-        const invalidated = deferred();
-        handle.onInvalidate(() => invalidated.resolve());
-        const address = server.server.address() as { port: number; };
+        let handle: ViewObservationHandle | undefined;
+        let provider: HocuspocusProvider | undefined;
         const browserDoc = new Y.Doc();
-        const room = `projects/${browserProject}/tables/tasks`;
-        const provider = new HocuspocusProvider({
-            url: `ws://127.0.0.1:${address.port}/${room}`,
-            name: room,
-            document: browserDoc,
-        });
         try {
+            handle = await service.openViewObservation({
+                uid: UID,
+                target: { projectId: browserProject, kind: "kanban", objectId: "board" },
+                context,
+            });
+            const ready = await handle.readSnapshot({ observedAtUtcMs: 1 });
+            expect(ready.status).to.equal("ready");
+            if (ready.status !== "ready") throw new Error("Kanban not ready");
+            expect(handle.isCurrent(ready.versionToken)).to.equal(true);
+
+            const invalidated = deferred();
+            handle.onInvalidate(() => invalidated.resolve());
+            const address = server.server.address() as { port: number; };
+            const room = `projects/${browserProject}/tables/tasks`;
+            provider = new HocuspocusProvider({
+                url: `ws://127.0.0.1:${address.port}/${room}`,
+                name: room,
+                document: browserDoc,
+            });
             await providerSynced(provider);
             browserDoc.getMap("data").delete("a");
             await invalidated.promise;
@@ -269,12 +271,14 @@ describe("retained view observation production refresh", function() {
                 "B",
             ]);
         } finally {
-            provider.destroy();
+            provider?.destroy();
             browserDoc.destroy();
+            try {
+                await handle?.close();
+            } finally {
+                await Promise.all(held.map(connection => connection.disconnect()));
+            }
         }
-
-        await handle.close();
-        await Promise.all(held.map(connection => connection.disconnect()));
     });
 
     it("retains source incarnation evidence across an invalid query", async () => {

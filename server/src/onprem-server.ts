@@ -226,9 +226,9 @@ export async function startOnPremServer(config: Config, logger = defaultLogger) 
             hocuspocus.flushPendingStores();
             const store = createDocumentStore(persistence);
             await Promise.all([...hocuspocus.documents].map(([name, document]) => store(name, document)));
-            hocuspocus.closeConnections();
+            const disconnected = new Promise<void>(resolve => wss.close(() => resolve()));
             for (const client of wss.clients) client.close(1001, "Server shutting down");
-            await closed;
+            await Promise.all([closed, disconnected, hocuspocus.destroy()]);
             persistence.db?.close();
             directory.close();
             logger.info("On-premises server shut down cleanly");

@@ -469,7 +469,12 @@ export class OutlinerRelationService {
             doc,
             schema: doc.getText("schema").toString(),
             data: doc.getMap("data"),
-            disconnect: connection.disconnect,
+            // Hocuspocus disconnect reads this.document. Calling the detached
+            // method on TableDoc leaks the direct connection and blocks destroy().
+            disconnect: () =>
+                this.hocuspocus.documents
+                    ? closeLiveRoom(this.gridHost(), connection)
+                    : connection.disconnect(),
         };
     }
 

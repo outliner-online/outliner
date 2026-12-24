@@ -5,16 +5,19 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mark() { node "$ROOT/scripts/ci/compose-progress.cjs" "$1"; }
 mark suite-entry
 
+# Playwright performs the stopped copy as this host operator.
+export OUTLINER_STORAGE_UID="$(id -u)"
+export OUTLINER_STORAGE_GID="$(id -g)"
 export OUTLINER_LOCAL_PASSWORD=${OUTLINER_LOCAL_PASSWORD:-compose-smoke-password}
 export OUTLINER_DATA_DIR=${OUTLINER_DATA_DIR:-"$(mktemp -d)/data"}
 export OUTLINER_ONPREM_PORT=${OUTLINER_ONPREM_PORT:-17070}
 export OUTLINER_EGRESS_AUDIT_DIR=${OUTLINER_EGRESS_AUDIT_DIR:-"$(mktemp -d)/audit"}
 COMPOSE=(docker compose -f "$ROOT/compose.onprem.yml" -f "$ROOT/compose.onprem.test.yml")
-mkdir -p "$OUTLINER_DATA_DIR" "$OUTLINER_EGRESS_AUDIT_DIR"
-chmod 0777 "$OUTLINER_DATA_DIR"
-chmod 0777 "$OUTLINER_EGRESS_AUDIT_DIR"
-: > "$OUTLINER_EGRESS_AUDIT_DIR/attempts.jsonl"
-chmod 0666 "$OUTLINER_EGRESS_AUDIT_DIR/attempts.jsonl"
+(
+  umask 077
+  mkdir -p "$OUTLINER_DATA_DIR" "$OUTLINER_EGRESS_AUDIT_DIR"
+  : > "$OUTLINER_EGRESS_AUDIT_DIR/attempts.jsonl"
+)
 
 cleanup() {
   "${COMPOSE[@]}" down --remove-orphans >/dev/null 2>&1 || true

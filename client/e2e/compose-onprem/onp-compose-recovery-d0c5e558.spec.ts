@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { openInsert } from "../utils/pageCommands";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
+import { copyStoppedData } from "./copyStoppedData";
 import {
     assertRecovered,
     captureIdentities,
@@ -109,7 +110,7 @@ test("the Compose artifact refuses unauthorized access and preserves canonical s
     const restoreRoot = fs.mkdtempSync(path.join(os.tmpdir(), "outliner-compose-restore-"));
     const restoredDataDir = path.join(restoreRoot, "data");
     compose("down");
-    fs.cpSync(originalDataDir, restoredDataDir, { recursive: true });
+    copyStoppedData(originalDataDir, restoredDataDir);
     process.env.OUTLINER_DATA_DIR = restoredDataDir;
     compose("up", "-d", "--force-recreate", "--wait");
     const restoredContext = await browser.newContext();

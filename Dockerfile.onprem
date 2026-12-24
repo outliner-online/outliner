@@ -36,7 +36,14 @@ COPY --from=server-build /app/server/node_modules ./server/node_modules
 COPY --from=server-build /app/server/package.json ./server/package.json
 COPY --from=client-build /build/build ./public
 COPY scripts/onprem-egress-audit.cjs ./onprem-egress-audit.cjs
-RUN mkdir /data && chown -R node:node /app /data
+# Match the bind mount's operator without giving other users access to SQLite.
+# Keep the named non-root account and its writable application log paths.
+ARG OUTLINER_STORAGE_UID=1000
+ARG OUTLINER_STORAGE_GID=1000
+RUN test "$OUTLINER_STORAGE_UID" -gt 0 && test "$OUTLINER_STORAGE_GID" -gt 0 \
+    && groupmod -g "$OUTLINER_STORAGE_GID" node \
+    && usermod -u "$OUTLINER_STORAGE_UID" -g node node \
+    && mkdir -m 0700 /data && chown -R node:node /app /data
 USER node
 EXPOSE 7093
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
