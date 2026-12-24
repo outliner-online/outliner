@@ -1533,6 +1533,13 @@ function handleMouseDown(event: MouseEvent) {
     // selection the drag just created. Ordinary click/tap placement is handled by
     // handleClick -> startEditing -> placeLocalCaret.
     if (!hasCursorBasedOnState()) {
+        // The previous row can change height as its Diagram source closes, so
+        // mouseup/click may land elsewhere. Keep the native input focused now
+        // instead of letting mousedown's default focus move it to this row.
+        if (!isReadOnly && !isVisualNodeItem
+            && editorOverlayStore.getLocalCursorInstances().some(cursor => cursor.isOnDiagramOccurrence())) {
+            event.preventDefault();
+        }
         startEditing(event);
     }
 
