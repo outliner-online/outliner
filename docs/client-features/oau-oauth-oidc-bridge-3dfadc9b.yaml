@@ -5,10 +5,14 @@ description: 'The on-premises Outliner server exposes a standards-compliant OAut
 
   The /oauth/authorize page only offers "Sign in with Google" (via Firebase Auth''s GoogleAuthProvider); it never offers email/password sign-in. The authorization response uses Cross-Origin-Opener-Policy: same-origin-allow-popups so Firebase can complete the cross-origin Google popup while all other routes retain Helmet''s stricter default. The server independently verifies the resulting Firebase ID token (verifyIdTokenCached) and rejects any identity whose firebase.sign_in_provider is not "google.com", so email/password can never be used to obtain MCP credentials even if a token were forged client-side.
 
-  Issued access tokens are short-lived Outliner-minted JWTs (HS256, subject = Firebase uid, scope = outliner.read) and are never raw Firebase ID tokens or Firebase service-account credentials. Refresh tokens are opaque, single-use-then-rotated, stored hashed in Firestore (oauthRefreshTokens) and revocable via /oauth/revoke. Authorization codes are single-use and expire within seconds. Dynamically registered OAuth clients (RFC 7591) are stored in Firestore (oauthClients); redirect URIs must be HTTPS or loopback HTTP and are validated against the exact set registered for that client_id.'
+  Issued access tokens are short-lived Outliner-minted JWTs (HS256, subject = Firebase uid, scope = outliner.read) and are never raw Firebase ID tokens or Firebase service-account credentials. Refresh tokens are opaque, single-use-then-rotated, stored hashed in Firestore (oauthRefreshTokens) and revocable via /oauth/revoke. Authorization codes are single-use and expire within seconds. Dynamically registered OAuth clients (RFC 7591) are stored in Firestore (oauthClients); redirect URIs must be HTTPS or loopback HTTP and are validated against the exact set registered for that client_id.
+
+  Isolated agent approvals persist an independent oauthAgentGrants record with the original agent generation and Firebase owner incarnation. The enrolled, active human owner can list (GET /api/agents/grants), read (GET /api/agents/grants/{grantId}), or individually revoke (DELETE /api/agents/grants/{grantId}) grants. Metadata contains only grantId, the clientLabel when present, and status (active, invalidated or revoked). Agent suspension or deletion invalidates prior approval generations and Firebase owner deletion invalidates the original incarnation; suspension does not prevent the active owner from managing grants. Agent refresh rotation checks the exact grant and replaces the old token within one Firestore transaction. The agent-only asynchronous authorization API validates immediately before effects and protected disclosures, including errors, and preserves completed effects. Legacy MCP issuance and access continue to use human subjects.'
 category: auth
 status: implemented
 components:
+- server/src/oauth/agent-grants.ts
+- server/src/agent-authority.ts
 - server/src/oauth/authorize-page.ts
 - server/src/oauth/clients.ts
 - server/src/oauth/config.ts
@@ -21,6 +25,7 @@ services:
 - server/src/websocket-auth.ts
 - server/src/access-control.ts
 tests:
+- server/tests/oauth/agent-grants.emulator.ts
 - server/tests/oauth/authorize-page.test.ts
 - server/tests/oauth/oauth-clients.test.ts
 - server/tests/oauth/oauth-flow.test.ts

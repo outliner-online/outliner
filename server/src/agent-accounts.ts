@@ -1,35 +1,22 @@
 import { Router } from "express";
-import { getAuth, type UserRecord } from "firebase-admin/auth";
+import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
-
-// Firebase UIDs can contain arbitrary prefixes but are limited to 128 characters.
-export const agentId = z.string().regex(/^agent:[0-9a-f]{128}$/);
-const name = z.string().trim().min(1);
-const accountSchema = z.object({
-    id: agentId,
-    ownerUid: z.string().min(1),
-    incarnation: z.uuid(),
+import {
+    type Account,
+    accounts,
+    accountSchema,
+    belongsTo,
+    isAgentId,
+    marker,
+    metadata,
     name,
-    state: z.enum(["active", "suspended", "deleted"]),
-    generation: z.number().int().nonnegative(),
-});
-type Account = z.infer<typeof accountSchema>;
-type Owner = Pick<Account, "ownerUid" | "incarnation">;
-const accounts = () => getFirestore().collection("agentAccounts");
+    type Owner,
+} from "./agent-authority.js";
+import { createGrantManagementRouter } from "./oauth/agent-grants.js";
 
-function metadata({ incarnation: _, ...account }: Account) {
-    return account;
-}
-
-function belongsTo(account: Account, owner: Owner) {
-    return account.ownerUid === owner.ownerUid && account.incarnation === owner.incarnation;
-}
-
-function marker(user: UserRecord) {
-    return z.uuid().safeParse(user.customClaims?.agentOwnerIncarnation).data;
-}
+export { agentId, isAgentId, lookupActiveAgent } from "./agent-authority.js";
 
 // Enrollment is idempotent. Serialize initial claim assignment across server
 // instances. Firebase drops the claim on deletion, even for immediate UID reuse.
@@ -44,25 +31,6 @@ async function enroll(uid: string) {
         await getAuth().setCustomUserClaims(uid, { ...user.customClaims, agentOwnerIncarnation: randomUUID() });
         tx.set(lock, { enrolled: true });
     });
-}
-
-export function isAgentId(id: string) {
-    return agentId.safeParse(id).success;
-}
-
-// An unavailable identity or storage backend must never yield authority.
-export async function lookupActiveAgent(id: string, owner?: Owner) {
-    if (!isAgentId(id)) return undefined;
-    try {
-        const account = accountSchema.parse((await accounts().doc(id).get()).data());
-        if (account.id !== id || account.state !== "active") return undefined;
-        if (owner && !belongsTo(account, owner)) return undefined;
-        const user = await getAuth().getUser(account.ownerUid);
-        if (user.disabled || marker(user) !== account.incarnation) return undefined;
-        return metadata(account);
-    } catch {
-        return undefined;
-    }
 }
 
 type Change = { name: string; } | { state: Account["state"]; };
@@ -92,7 +60,10 @@ export function createAgentRouter() {
         if (!token) return res.sendStatus(401);
         try {
             const claims = await getAuth().verifyIdToken(token, true);
-            if (claims.firebase.sign_in_provider === "anonymous" || claims.agentId || claims.firebase.tenant) {
+            if (
+                claims.firebase.sign_in_provider === "anonymous" || "agentId" in claims || "agentGrant" in claims
+                || claims.firebase.tenant
+            ) {
                 return res.sendStatus(403);
             }
             const user = await getAuth().getUser(claims.uid);
@@ -111,6 +82,8 @@ export function createAgentRouter() {
         }
         return next();
     });
+
+    router.use("/grants", createGrantManagementRouter());
 
     router.post("/", async (req, res) => {
         const parsed = name.safeParse(req.body?.name);

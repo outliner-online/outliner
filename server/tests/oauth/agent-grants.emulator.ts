@@ -2,9 +2,12 @@ import { expect } from "chai";
 import express from "express";
 import { type App, deleteApp, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
+import { Firestore, getFirestore, type Transaction } from "firebase-admin/firestore";
 import jwt from "jsonwebtoken";
+import { type ChildProcess, fork } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import sinon from "sinon";
 import request from "supertest";
 import { createAgentRouter } from "../../src/agent-accounts.js";
 
@@ -12,7 +15,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
     this.timeout(60000);
     let firebase: App;
     let isolated: express.Express, legacy: express.Express;
-    let client_id: string, idToken: string, ownerUid: string, agentId: string, foreign: string;
+    let client_id: string, idToken: string, ownerUid: string, agentId: string, foreign: string, foreignToken: string;
     const redirect_uri = "https://example.org/callback";
     const code_verifier = randomBytes(32).toString("base64url");
     const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
@@ -48,7 +51,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         const result = await request(legacy).post("/api/agents").auth(token, { type: "bearer" }).send({
             name: "Assistant",
         }).expect(201);
-        return { token, id: result.body.id, uid: result.body.ownerUid };
+        return { token, id: result.body.id, uid: result.body.ownerUid, login };
     }
     before(async () => {
         for (const host of [process.env.FIREBASE_AUTH_EMULATOR_HOST, process.env.FIRESTORE_EMULATOR_HOST]) {
@@ -62,12 +65,15 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             createOAuthRouter({ verifyIdTokenCached: token => getAuth().verifyIdToken(token) }),
         );
         isolated = express().use(express.json()).use(createOAuthRouter({ isolatedAgentValidation: true }));
-        const registered = await request(legacy).post("/oauth/register").send({ redirect_uris: [redirect_uri] }).expect(
+        const registered = await request(legacy).post("/oauth/register").send({
+            redirect_uris: [redirect_uri],
+            client_name: "Example client",
+        }).expect(
             201,
         );
         client_id = registered.body.client_id;
         ({ token: idToken, uid: ownerUid, id: agentId } = await enroll());
-        foreign = (await enroll()).id;
+        ({ id: foreign, token: foreignToken } = await enroll());
     });
     after(async () => {
         if (firebase) await deleteApp(firebase);
@@ -114,7 +120,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             await transition("suspended");
             return (await transition("active")).body.generation;
         };
-        const approvedGeneration = await change();
+        await change();
         const spoof = {
             agentId: foreign,
             ownerUid: "other",
@@ -122,8 +128,10 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             approvedGeneration: 99,
             scope: "outliner.write",
         };
+        const stale = await callback(isolated, { agentId });
+        const approvedGeneration = await change();
+        await exchange(isolated, stale).expect(400);
         const codes = await Promise.all([callback(isolated, { ...spoof, agentId }), callback(isolated, { agentId })]);
-        await change();
         const grants: { id: string; refreshToken: string; }[] = [];
         const verify = async (body: { access_token: string; refresh_token: string; scope: string; }) => {
             const claims = jwt.verify(body.access_token, getOAuthSigningSecret(), {
@@ -162,6 +170,376 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             await refresh(isolated, refreshToken).expect(400);
         }
     });
+
+    const path = "/api/agents/grants";
+    const grantId = (body: { access_token: string; }) =>
+        (jwt.decode(body.access_token) as jwt.JwtPayload).agentGrant.grantId as string;
+    const issue = async (token = idToken, id = agentId) =>
+        (await exchange(isolated, await callback(isolated, { agentId: id }, 200, token)).expect(200)).body;
+    const manage = (method: "get" | "delete", id = "", token = idToken, app = legacy) =>
+        request(app)[method](path + (id ? "/" + id : "")).auth(token, { type: "bearer" });
+    const assertDenied = async (token: string) => {
+        const { verifyAgentAccessToken } = await import("../../src/oauth/tokens.js");
+        const result = await verifyAgentAccessToken(token).catch(error => error);
+        expect(result).to.have.property("message", "Agent authorization is unavailable");
+    };
+
+    it("lists redacted owner grants and revokes only the selected grant even while suspended", async () => {
+        const a = await issue();
+        const b = await issue();
+        const id = grantId(a);
+        const other = grantId(b);
+        const expected = { grantId: id, clientLabel: "Example client", status: "active" };
+        expect((await manage("get", id).expect(200)).body).to.deep.equal(expected);
+        expect((await manage("get").expect(200)).body).to.deep.include(expected);
+        expect((await manage("get", "", foreignToken).expect(200)).body.map((g: { grantId: string; }) => g.grantId))
+            .not.to.include(id);
+        await manage("get", id, foreignToken).expect(404);
+        await manage("delete", id, foreignToken).expect(404);
+        await manage("get", "", a.access_token).expect(401);
+        await manage("delete", id, a.access_token).expect(401);
+        await getAuth().updateUser(ownerUid, { disabled: true });
+        try {
+            await manage("get").expect(401);
+            await manage("get", id).expect(401);
+            await manage("delete", id).expect(401);
+            await assertDenied(a.access_token);
+        } finally {
+            await getAuth().updateUser(ownerUid, { disabled: false });
+        }
+        expect((await manage("get", id).expect(200)).body).to.deep.equal(expected);
+        // Revoke the exact grant at the live token boundary before suspension.
+        const { verifyAgentAccessToken } = await import("../../src/oauth/tokens.js");
+        expect((await verifyAgentAccessToken(b.access_token)).agentGrant.grantId).to.equal(other);
+        await manage("delete", id).expect(204);
+        await assertDenied(a.access_token);
+        const records = () =>
+            getFirestore().collection("oauthRefreshTokens").where("agentGrant.grantId", "==", id).get();
+        const original = (await records()).docs.map(doc => doc.data());
+        await refresh(isolated, a.refresh_token).expect(400);
+        expect((await records()).docs.map(doc => doc.data())).to.deep.equal(original);
+        await refresh(isolated, b.refresh_token).expect(200);
+        await transition("suspended");
+        expect((await manage("get", other).expect(200)).body.status).to.equal("invalidated");
+        await manage("delete", other).expect(204);
+        expect((await manage("get", other).expect(200)).body.status).to.equal("revoked");
+        await transition("active");
+        await assertDenied(b.access_token);
+    });
+
+    it("invalidates approvals and issued access and refresh tokens on lifecycle transitions", async () => {
+        const staleCode = await callback(isolated, { agentId });
+        const old = await issue();
+        await transition("suspended");
+        await assertDenied(old.access_token);
+        await refresh(isolated, old.refresh_token).expect(400);
+        await transition("active");
+        await exchange(isolated, staleCode).expect(400);
+        await assertDenied(old.access_token);
+        await refresh(isolated, old.refresh_token).expect(400);
+        const fresh = await issue();
+        await refresh(isolated, fresh.refresh_token).expect(200);
+
+        const victim = await enroll();
+        const issued = await issue(victim.token, victim.id);
+        const code = await callback(isolated, { agentId: victim.id }, 200, victim.token);
+        await request(legacy).delete("/api/agents/" + victim.id).auth(victim.token, { type: "bearer" }).expect(200);
+        await assertDenied(issued.access_token);
+        await refresh(isolated, issued.refresh_token).expect(400);
+        await exchange(isolated, code).expect(400);
+    });
+
+    it("prevents missing and replacement owner authority from managing or using predecessor grants", async () => {
+        const victim = await enroll();
+        const issued = await issue(victim.token, victim.id);
+        const code = await callback(isolated, { agentId: victim.id }, 200, victim.token);
+        const id = grantId(issued);
+        await getAuth().deleteUser(victim.uid);
+        await manage("get", "", victim.token).expect(401);
+        await manage("delete", id, victim.token).expect(401);
+        await assertDenied(issued.access_token);
+        await refresh(isolated, issued.refresh_token).expect(400);
+        await exchange(isolated, code).expect(400);
+
+        const email = randomUUID() + "@example.org";
+        const password = randomUUID();
+        await getAuth().createUser({ uid: victim.uid, email, password });
+        const login = async () => {
+            const response = await fetch("http://" + process.env.FIREBASE_AUTH_EMULATOR_HOST
+                + "/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email, password, returnSecureToken: true }),
+            });
+            expect(response.status).to.equal(200);
+            return (await response.json()).idToken;
+        };
+        await request(legacy).post("/api/agents/enroll").auth(await login(), { type: "bearer" }).expect(204);
+        const replacement = await login();
+        expect((await manage("get", "", replacement).expect(200)).body).to.deep.equal([]);
+        await manage("get", id, replacement).expect(404);
+        await manage("delete", id, replacement).expect(404);
+        await assertDenied(issued.access_token);
+        await refresh(isolated, issued.refresh_token).expect(400);
+        expect((await getFirestore().collection("oauthAgentGrants").doc(id).get()).data()?.revoked).to.equal(false);
+    });
+
+    it("rejects tokens when the exact durable grant is missing or mismatched", async () => {
+        const a = await issue();
+        const b = await issue();
+        const ref = getFirestore().collection("oauthAgentGrants").doc(grantId(a));
+        await ref.update({ scope: "outliner.write" });
+        await assertDenied(a.access_token);
+        await refresh(isolated, a.refresh_token).expect(400);
+        await ref.delete();
+        await assertDenied(a.access_token);
+        await refresh(isolated, a.refresh_token).expect(400);
+        await refresh(isolated, b.refresh_token).expect(200);
+    });
+
+    it("does not disclose or revoke grants without their retained agent ownership evidence", async () => {
+        const victim = await enroll();
+        const issued = await issue(victim.token, victim.id);
+        const id = grantId(issued);
+        await getFirestore().collection("agentAccounts").doc(victim.id).delete();
+        expect((await manage("get", "", victim.token).expect(200)).body).to.deep.equal([]);
+        await manage("get", id, victim.token).expect(404);
+        await manage("delete", id, victim.token).expect(404);
+        expect((await getFirestore().collection("oauthAgentGrants").doc(id).get()).data()?.revoked).to.equal(false);
+        await assertDenied(issued.access_token);
+        await refresh(isolated, issued.refresh_token).expect(400);
+    });
+
+    it("fails closed when owner authority is unavailable without revoking the grant", async () => {
+        const issued = await issue();
+        const id = grantId(issued);
+        const worker = fork(new URL("../agent-worker.ts", import.meta.url), {
+            env: { ...process.env, FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:1" },
+        });
+        try {
+            const [port] = await once(worker, "message");
+            const unavailable = request("http://127.0.0.1:" + port);
+            await unavailable.get(path).auth(idToken, { type: "bearer" }).expect(401);
+            await unavailable.get(path + "/" + id).auth(idToken, { type: "bearer" }).expect(401);
+            await unavailable.delete(path + "/" + id).auth(idToken, { type: "bearer" }).expect(401);
+            await unavailable.post("/oauth/token").type("form")
+                .send({ grant_type: "refresh_token", refresh_token: issued.refresh_token, client_id }).expect(400);
+        } finally {
+            const exited = once(worker, "exit");
+            worker.kill();
+            await exited;
+        }
+        expect((await manage("get", id).expect(200)).body.status).to.equal("active");
+        await refresh(isolated, issued.refresh_token).expect(200);
+    });
+
+    for (const first of ["revocation", "rotation"] as const) {
+        it("serializes refresh and revocation when " + first + " commits first", async () => {
+            const { createOAuthRouter } = await import("../../src/oauth/oauth-api.js");
+            const { createFirestoreRefreshTokenStore, hashToken } = await import("../../src/oauth/store.js");
+            const issued = await issue();
+            const id = grantId(issued);
+            const grant = getFirestore().collection("oauthAgentGrants").doc(id);
+            const records = () =>
+                getFirestore().collection("oauthRefreshTokens").where("agentGrant.grantId", "==", id).get();
+            const original = (await records()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            expect(original).to.have.lengthOf(1);
+            expect(original[0]).to.include({ tokenHash: hashToken(issued.refresh_token), revoked: false });
+
+            let reached!: () => void;
+            let release!: () => void;
+            const atBoundary = new Promise<void>(resolve => reached = resolve);
+            const released = new Promise<void>(resolve => release = resolve);
+            const pause = async () => {
+                reached();
+                await released;
+            };
+            let checkedGrantInTransaction = false;
+            class RotationFirestore extends Firestore {
+                override async runTransaction<T>(
+                    update: (transaction: Transaction) => Promise<T>,
+                    options?: Parameters<Firestore["runTransaction"]>[1],
+                ): Promise<T> {
+                    // Firestore locks documents read by a write transaction. Let revocation finish
+                    // before those reads, or wait until rotation commits and releases its locks.
+                    if (first === "revocation") await pause();
+                    const result = await super.runTransaction(async tx => {
+                        const reads = sinon.spy(tx, "get");
+                        try {
+                            return await update(tx);
+                        } finally {
+                            checkedGrantInTransaction = reads.calledWith(grant);
+                            reads.restore();
+                        }
+                    }, options);
+                    if (first === "rotation") await pause();
+                    return result;
+                }
+            }
+            const db = new RotationFirestore({ projectId: getFirestore().projectId });
+            const app = express().use(createOAuthRouter({
+                isolatedAgentValidation: true,
+                refreshTokenStore: createFirestoreRefreshTokenStore(db),
+            }));
+            const pending = refresh(app, issued.refresh_token).then(response => response);
+            try {
+                try {
+                    await Promise.race([
+                        atBoundary,
+                        pending.then(() => {
+                            throw new Error("Refresh finished before the transaction boundary");
+                        }),
+                    ]);
+                    await manage("delete", id).expect(204);
+                } finally {
+                    release();
+                }
+                const response = await pending;
+                expect(response.status).to.equal(400);
+                expect(response.body.error).to.equal("invalid_grant");
+                const persisted = (await records()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                if (first === "revocation") {
+                    expect(persisted).to.deep.equal(original);
+                } else {
+                    expect(persisted).to.have.lengthOf(2);
+                    expect(persisted.find(record => record.id === original[0].id)).to.deep.equal({
+                        ...original[0],
+                        revoked: true,
+                    });
+                    expect(persisted.find(record => record.id !== original[0].id)).to.include({ revoked: false });
+                }
+                expect(checkedGrantInTransaction).to.equal(true);
+            } finally {
+                await pending.catch(() => undefined);
+                await db.terminate();
+            }
+        });
+    }
+
+    it("preserves grant revocation across a service restart", async () => {
+        const a = await issue();
+        const b = await issue();
+        const id = grantId(a);
+        const rotated = await refresh(isolated, a.refresh_token).expect(200);
+        await manage("delete", id).expect(204);
+        await refresh(isolated, a.refresh_token).expect(400);
+        await refresh(isolated, rotated.body.refresh_token).expect(400);
+        let worker: ChildProcess | undefined;
+        try {
+            worker = fork(new URL("../agent-worker.ts", import.meta.url));
+            const [port] = await once(worker, "message");
+            const url = "http://127.0.0.1:" + port;
+            const restarted = request(url);
+            const redacted = await restarted.get(path + "/" + id).auth(idToken, { type: "bearer" }).expect(200);
+            expect(redacted.body.status).to.equal("revoked");
+            const rotate = (refresh_token: string) =>
+                restarted.post("/oauth/token").type("form")
+                    .send({ grant_type: "refresh_token", refresh_token, client_id });
+            await rotate(a.refresh_token).expect(400);
+            await rotate(rotated.body.refresh_token).expect(400);
+            await rotate(b.refresh_token).expect(200);
+        } finally {
+            if (worker) {
+                const exited = once(worker, "exit");
+                worker.kill();
+                await exited;
+            }
+        }
+    });
+
+    for (const phase of ["before persistence", "after persistence"] as const) {
+        it("withholds OAuth token disclosure when the grant is revoked " + phase, async () => {
+            const { createOAuthRouter } = await import("../../src/oauth/oauth-api.js");
+            const { createFirestoreRefreshTokenStore } = await import("../../src/oauth/store.js");
+            const store = createFirestoreRefreshTokenStore();
+            let release!: () => void;
+            let started!: (id: string) => void;
+            const paused = new Promise<void>(resolve => release = resolve);
+            const reached = new Promise<string>(resolve => started = resolve);
+            const delayed = express().use(express.json()).use(createOAuthRouter({
+                isolatedAgentValidation: true,
+                refreshTokenStore: {
+                    ...store,
+                    async issue(grant) {
+                        if (phase === "before persistence") {
+                            started(grant.agentGrant!.grantId);
+                            await paused;
+                        }
+                        const token = await store.issue(grant);
+                        if (phase === "after persistence") {
+                            started(grant.agentGrant!.grantId);
+                            await paused;
+                        }
+                        return token;
+                    },
+                },
+            }));
+            const code = await callback(delayed, { agentId });
+            const pending = exchange(delayed, code).then(response => response);
+            const id = await reached;
+            await manage("delete", id).expect(204);
+            release();
+            const response = await pending;
+            expect(response.status).to.equal(400);
+            expect(response.body).to.deep.equal({ error: "invalid_grant" });
+            const records = await getFirestore().collection("oauthRefreshTokens").where("agentGrant.grantId", "==", id)
+                .get();
+            expect(records.size).to.equal(phase === "before persistence" ? 0 : 1);
+        });
+    }
+
+    for (const phase of ["effect", "result", "error"] as const) {
+        it("denies revoked authority at the delayed " + phase + " boundary without falsifying committed effects",
+            async () => {
+                const { runAgentOperation, AgentAuthorizationError } = await import("../../src/oauth/tokens.js");
+                const a = await issue();
+                const b = await issue();
+                let release!: () => void;
+                let started!: () => void;
+                const paused = new Promise<void>(resolve => release = resolve);
+                const reached = new Promise<void>(resolve => started = resolve);
+                const audit: string[] = [];
+                const effects: string[] = [];
+                const protectedApp = express().get("/protected", async (req, res) => {
+                    try {
+                        await runAgentOperation(req.headers.authorization!.slice(7), async authorization => {
+                            if (phase === "effect") {
+                                started();
+                                await paused;
+                            }
+                            await authorization.effect(() => {
+                                effects.push(authorization.agentGrant.grantId);
+                                audit.push("committed");
+                            });
+                            if (phase !== "effect") {
+                                started();
+                                await paused;
+                            }
+                            if (phase === "error") throw new Error("secret operation context");
+                            return "protected result";
+                        }, result => res.json({ result }), error => res.status(409).json({ error: String(error) }));
+                    } catch (err) {
+                        if (err instanceof AgentAuthorizationError) res.sendStatus(401);
+                        else throw err;
+                    }
+                });
+                const pending = request(protectedApp).get("/protected").auth(a.access_token, { type: "bearer" }).then(
+                    r => r,
+                );
+                await reached;
+                await manage("delete", grantId(a)).expect(204);
+                release();
+                const response = await pending;
+                expect(response.status).to.equal(401);
+                expect(response.text).not.to.include("secret operation context").and.not.to.include("protected result");
+                expect(effects).to.deep.equal(phase === "effect" ? [] : [grantId(a)]);
+                expect(audit).to.deep.equal(phase === "effect" ? [] : ["committed"]);
+                await request(protectedApp).get("/protected").auth(a.access_token, { type: "bearer" }).expect(401);
+                const survivor = await request(protectedApp).get("/protected").auth(b.access_token, { type: "bearer" });
+                expect(survivor.status).to.equal(phase === "error" ? 409 : 200);
+                expect(effects.at(-1)).to.equal(grantId(b));
+            });
+    }
 
     it("keeps legacy approval, exchange, refresh, project tools, settings and Events human-only", async () => {
         const { preparedFixture } = await import("../mcp-events-prepared-fixture.js");
