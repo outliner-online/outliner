@@ -848,8 +848,8 @@ export async function projectIdentities(
         const data: { users?: string[]; identities: (ProjectIdentity & { commentId?: string; })[]; } = await response
             .json();
         if (userManager.auth.currentUser !== user) return;
-        const labels = new Map<string, string>();
-        const matches = new Map<string, { author: string; label: string; }>();
+        const labels = new SvelteMap<string, string>();
+        const matches = new SvelteMap<string, { author: string; label: string; }>();
         for (const identity of data.identities) {
             const suffix = identity.kind === "agent"
                 ? (identity.owner === "you" ? " (agent, owned by you)" : " (agent)")
