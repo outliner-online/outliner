@@ -16,14 +16,15 @@ RUN --mount=type=secret,id=environment-ca \
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 # Match the hosted runner's nonroot -> passwordless sudo acquisition boundary.
 # This account exists only inside the disposable regression container.
+# The browser dependency parser loads the JavaScript API from typescript.
 RUN --mount=type=bind,source=client/package-lock.json,target=/lock.json \
     useradd --create-home --shell /bin/bash runner \
     && printf 'runner ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/fixture-runner \
     && chmod 440 /etc/sudoers.d/fixture-runner \
     && install -D /lock.json /fixture/client/package-lock.json \
     && version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/@playwright/test'].version") \
-    && typescript_version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/@typescript/native'].version") \
-    && npm install --prefix /runtime --no-save "@playwright/test@$version" "@typescript/native@npm:typescript@$typescript_version" \
+    && parser=$(node -p "(({ name, version }) => name ? 'typescript@npm:' + name + '@' + version : 'typescript@' + version)(require('/fixture/client/package-lock.json').packages['node_modules/typescript'])") \
+    && npm install --prefix /runtime --no-save "@playwright/test@$version" "$parser" \
     && ln -s /runtime/node_modules /fixture/client/node_modules
 
 # Timed warm-cache controls consume authenticated bytes prepared under the
