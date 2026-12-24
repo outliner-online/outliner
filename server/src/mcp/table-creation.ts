@@ -3,6 +3,7 @@ import crypto from "crypto";
 import * as Y from "yjs";
 import { readSqlCatalog } from "../../../shared/src/services/sqlCatalog.js";
 import type { DocumentStore } from "../persistence.js";
+import { agentProjectAuthority } from "./agent-project-authority.js";
 import { closeLiveRoom, type DirectConnection, isLiveRoom, openLiveRoom, releaseWithoutStore } from "./live-room.js";
 import { McpReadError } from "./mcp-error.js";
 import { tableContentRevision, validateProjectTableCandidate } from "./relation-service.js";
@@ -197,6 +198,8 @@ export class OutlinerTableCreationService {
             let table: Y.Doc;
             try {
                 tableConnection = await this.openLiveRoom(tableRoom, uid);
+                const agent = agentProjectAuthority.getStore();
+                if (agent) await agent.authorize(projectId);
                 table = tableConnection.document as unknown as Y.Doc;
                 if (Y.encodeStateVector(table).length > 1) {
                     throw new Error("Candidate Table room is not empty");
@@ -204,6 +207,7 @@ export class OutlinerTableCreationService {
                 table.transact(() => table.getText("schema").insert(0, schemaSql), PUBLICATION_ORIGIN);
                 await this.storeDocument?.(tableRoom, table);
             } catch (error) {
+                if (error instanceof McpReadError && error.code === "forbidden") throw error;
                 throw new McpReadError("internal_failure", "Table preparation failed; no Table was published", {
                     outcome: "not_published",
                     cause: error instanceof Error ? error.message : String(error),

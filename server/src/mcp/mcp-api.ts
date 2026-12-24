@@ -10,9 +10,10 @@ import {
 } from "../notifications/settings-service.js";
 import { NotificationSettingsStoreError } from "../notifications/settings-store.js";
 import { getOAuthIssuer } from "../oauth/config.js";
-import { verifyAccessToken } from "../oauth/tokens.js";
+import { type AgentAuthorization, verifyAccessToken, verifyAgentAccessToken } from "../oauth/tokens.js";
 import type { VerifiedOAuthAccessToken } from "../oauth/types.js";
 import { mcpLogger as logger } from "../utils/log-manager.js";
+import { type AgentProjectAccess, AgentProjectAuthority, agentProjectAuthority } from "./agent-project-authority.js";
 import { recordMcpAudit } from "./audit-log.js";
 import type { CreatePageTool } from "./create-page-tool.js";
 import type { CreateTableTool } from "./create-table-tool.js";
@@ -121,6 +122,7 @@ export function createMcpRouter(
     notificationSettings?: NotificationSettingsService,
     notificationEvents?: NotificationEventsService,
     pages?: CreatePageTool,
+    agentProjectAccess?: AgentProjectAccess,
 ) {
     const router = express.Router();
     const issuer = () => configuredIssuer ?? getOAuthIssuer();
@@ -147,7 +149,7 @@ export function createMcpRouter(
         });
     });
 
-    router.all("/mcp", (req, res, next) => {
+    router.all("/mcp", async (req, res, next) => {
         const suppliedRequestId = req.header("x-request-id");
         const requestId = suppliedRequestId && /^[A-Za-z0-9_-]{1,100}$/.test(suppliedRequestId)
             ? suppliedRequestId
@@ -160,13 +162,15 @@ export function createMcpRouter(
             return void res.set("WWW-Authenticate", challenge()).status(401).json({ error: "unauthenticated" });
         }
         try {
-            const verified = verifyToken(token);
+            const agent = agentProjectAccess ? await verifyAgentAccessToken(token) : undefined;
+            const verified = agent ?? verifyToken(token);
             if (!verified.scope.split(/\s+/).includes("outliner.read")) {
                 logger.info({ event: "mcp_authentication_failed", requestId, reason: "insufficient_scope" });
                 return void res.status(403).json({ error: "insufficient_scope" });
             }
             res.locals.mcpUid = verified.uid;
             res.locals.mcpActor = verified;
+            res.locals.mcpAgent = agent;
         } catch {
             logger.info({ event: "mcp_authentication_failed", requestId, reason: "invalid_token" });
             return void res.set("WWW-Authenticate", `${challenge()}, error="invalid_token"`).status(401).json({
@@ -178,6 +182,10 @@ export function createMcpRouter(
 
     router.post("/mcp", async (req, res) => {
         const uid = res.locals.mcpUid as string;
+        const agent = res.locals.mcpAgent as AgentAuthorization | undefined;
+        const authority = agent && agentProjectAccess
+            ? new AgentProjectAuthority(agent, agentProjectAccess)
+            : undefined;
         const requestId = res.locals.mcpRequestId as string;
         const grantedScopes = (res.locals.mcpActor as VerifiedOAuthAccessToken).scope.split(/\s+/);
         const requireWrite = () => {
@@ -192,9 +200,9 @@ export function createMcpRouter(
         };
 
         const mcp = new McpServer({ name: "outliner", version: "1.0.0" }, {
-            capabilities: notificationEvents?.ready() ? { events: {} } as never : {},
+            capabilities: !agent && notificationEvents?.ready() ? { events: {} } as never : {},
         });
-        if (notificationEvents?.ready()) notificationEvents.register(mcp, res.locals.mcpActor);
+        if (!agent && notificationEvents?.ready()) notificationEvents.register(mcp, res.locals.mcpActor);
         const uidFingerprint = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 12);
         /**
          * Every tool registered below, keyed by name, filled in as each
@@ -264,9 +272,18 @@ export function createMcpRouter(
             const callback = (async (args: unknown) => {
                 const typedArgs = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
                 const auditBase = buildAuditBase(name, typedArgs);
+                const projectId = typeof typedArgs.projectId === "string" ? typedArgs.projectId : undefined;
+                const protectedCall = authority && (projectId !== undefined || name === "resolve_url");
+                const authorizeDisclosure = protectedCall
+                    ? (resolvedProjectId?: string) => authority.authorize(projectId ?? resolvedProjectId)
+                    : options.authorizeDisclosure
+                    ? () => options.authorizeDisclosure!(args as z.infer<z.ZodObject<T>>)
+                    : undefined;
+                let resolvedProjectId: string | undefined;
                 let lifecycle: KanbanResponseLifecycle | undefined;
                 let establishedEffect: McpEffectError["effect"] | undefined;
                 try {
+                    if (protectedCall) await authority.authorize(projectId);
                     const result = await handler(args as z.infer<z.ZodObject<T>>);
                     lifecycle = result && typeof result === "object"
                         ? (result as { [KANBAN_RESPONSE_LIFECYCLE]?: KanbanResponseLifecycle; })[
@@ -282,16 +299,26 @@ export function createMcpRouter(
                         establishedEffect = {
                             applied: typeof fields.applied === "boolean" ? fields.applied : null,
                             replayed: fields.replayed === true,
+                            ...(protectedCall && typeof fields.revision === "string"
+                                ? { newRevision: fields.revision }
+                                : {}),
                             ...(name === "create_item" && typeof fields.itemId === "string"
                                 ? { entity: `item:${fields.itemId}` }
                                 : name === "create_page" && typeof fields.pageId === "string"
                                 ? { entity: `page:${fields.pageId}` }
                                 : typeof fields.kanbanId === "string"
                                 ? { entity: `kanban:${fields.kanbanId}` }
+                                : protectedCall && name === "create_table" && typeof fields.tableId === "string"
+                                ? { entity: `table:${fields.tableId}`, creationOutcome: "created" as const }
+                                : protectedCall && name === "create_grid" && typeof fields.gridId === "string"
+                                ? { entity: `grid:${fields.gridId}` }
                                 : {}),
                         };
                     }
-                    await options.authorizeDisclosure?.(args as z.infer<z.ZodObject<T>>);
+                    if (name === "resolve_url" && result && typeof result === "object" && "projectId" in result) {
+                        if (typeof result.projectId === "string") resolvedProjectId = result.projectId;
+                    }
+                    await authorizeDisclosure?.(resolvedProjectId);
                     const validated = toolOutputSchemas[name].parse(result) as z.infer<typeof z.json>;
                     lifecycle?.disclosureSucceeded();
                     if (options.mutating) {
@@ -338,9 +365,12 @@ export function createMcpRouter(
                     // source-specific error cannot disclose existence after
                     // access was revoked during that cleanup.
                     let error = caught;
-                    if (options.authorizeDisclosure) {
+                    if (authorizeDisclosure) {
                         try {
-                            await options.authorizeDisclosure(args as z.infer<z.ZodObject<T>>);
+                            await authorizeDisclosure(resolvedProjectId);
+                            if (protectedCall && name === "resolve_url") {
+                                error = new McpReadError("not_found", "Accessible project or item not found");
+                            }
                         } catch {
                             error = effect
                                 ? new McpEffectError("forbidden", "Project is inaccessible", {}, effect)
@@ -424,7 +454,7 @@ export function createMcpRouter(
                 callback as never,
             );
         };
-        if (notificationEvents) {
+        if (!agent && notificationEvents) {
             tool("get_notification_delivery_status",
                 "Read your account callback lease and latest process-local attempt category.", {},
                 async () => notificationEvents.status(uid), { strict: true });
@@ -444,19 +474,22 @@ export function createMcpRouter(
                     throw new McpReadError("internal_failure", "Notification settings operation failed");
                 }
             };
-            tool("get_notification_settings", "Read the authenticated owner's notification settings.", {},
-                () => settingsCall(() => notificationSettings.get(uid)), { strict: true });
-            tool("get_notification_status",
-                "Read the authenticated owner's transient view-observation status; this is not delivery evidence.", {},
-                () => settingsCall(() => notificationSettings.getObservationStatus(uid)), { strict: true });
-            tool("update_notification_settings", "Atomically change the authenticated owner's notification settings.", {
-                expectedRevision: z.number().int().nonnegative(),
-                upsert: z.array(z.unknown()),
-                removeRuleIds: z.array(z.string()),
-            }, args => settingsCall(() => notificationSettings.update(uid, args as never)), {
-                strict: true,
-                mutating: true,
-            });
+            if (!agent) {
+                tool("get_notification_settings", "Read the authenticated owner's notification settings.", {},
+                    () => settingsCall(() => notificationSettings.get(uid)), { strict: true });
+                tool("get_notification_status",
+                    "Read the authenticated owner's transient view-observation status; this is not delivery evidence.",
+                    {}, () => settingsCall(() => notificationSettings.getObservationStatus(uid)), { strict: true });
+                tool("update_notification_settings",
+                    "Atomically change the authenticated owner's notification settings.", {
+                    expectedRevision: z.number().int().nonnegative(),
+                    upsert: z.array(z.unknown()),
+                    removeRuleIds: z.array(z.string()),
+                }, args => settingsCall(() => notificationSettings.update(uid, args as never)), {
+                    strict: true,
+                    mutating: true,
+                });
+            }
             tool("list_notification_targets", "List supported notification targets in one authorized project.", {
                 projectId: z.string(),
                 limit: z.number().int().min(1).max(100),
@@ -1306,7 +1339,9 @@ export function createMcpRouter(
                         isError: true,
                     };
                 }
-                return entry.callback(parsed.data);
+                return authority
+                    ? agentProjectAuthority.run(authority, () => entry.callback(parsed.data))
+                    : entry.callback(parsed.data);
             }) as never,
         );
 
