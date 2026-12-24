@@ -2,11 +2,12 @@ import { expect } from "chai";
 import express from "express";
 import { type App, deleteApp, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
+import { Firestore, getFirestore, type Transaction } from "firebase-admin/firestore";
 import jwt from "jsonwebtoken";
 import { type ChildProcess, fork } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import sinon from "sinon";
 import request from "supertest";
 import { createAgentRouter } from "../../src/agent-accounts.js";
 
@@ -332,17 +333,97 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         await refresh(isolated, issued.refresh_token).expect(200);
     });
 
-    it("serializes revocation with refresh and preserves the revocation across a service restart", async () => {
+    for (const first of ["revocation", "rotation"] as const) {
+        it("serializes refresh and revocation when " + first + " commits first", async () => {
+            const { createOAuthRouter } = await import("../../src/oauth/oauth-api.js");
+            const { createFirestoreRefreshTokenStore, hashToken } = await import("../../src/oauth/store.js");
+            const issued = await issue();
+            const id = grantId(issued);
+            const grant = getFirestore().collection("oauthAgentGrants").doc(id);
+            const records = () =>
+                getFirestore().collection("oauthRefreshTokens").where("agentGrant.grantId", "==", id).get();
+            const original = (await records()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            expect(original).to.have.lengthOf(1);
+            expect(original[0]).to.include({ tokenHash: hashToken(issued.refresh_token), revoked: false });
+
+            let reached!: () => void;
+            let release!: () => void;
+            const atBoundary = new Promise<void>(resolve => reached = resolve);
+            const released = new Promise<void>(resolve => release = resolve);
+            const pause = async () => {
+                reached();
+                await released;
+            };
+            let checkedGrantInTransaction = false;
+            class RotationFirestore extends Firestore {
+                override async runTransaction<T>(
+                    update: (transaction: Transaction) => Promise<T>,
+                    options?: Parameters<Firestore["runTransaction"]>[1],
+                ): Promise<T> {
+                    // Firestore locks documents read by a write transaction. Let revocation finish
+                    // before those reads, or wait until rotation commits and releases its locks.
+                    if (first === "revocation") await pause();
+                    const result = await super.runTransaction(async tx => {
+                        const reads = sinon.spy(tx, "get");
+                        try {
+                            return await update(tx);
+                        } finally {
+                            checkedGrantInTransaction = reads.calledWith(grant);
+                            reads.restore();
+                        }
+                    }, options);
+                    if (first === "rotation") await pause();
+                    return result;
+                }
+            }
+            const db = new RotationFirestore({ projectId: getFirestore().projectId });
+            const app = express().use(createOAuthRouter({
+                isolatedAgentValidation: true,
+                refreshTokenStore: createFirestoreRefreshTokenStore(db),
+            }));
+            const pending = refresh(app, issued.refresh_token).then(response => response);
+            try {
+                try {
+                    await Promise.race([
+                        atBoundary,
+                        pending.then(() => {
+                            throw new Error("Refresh finished before the transaction boundary");
+                        }),
+                    ]);
+                    await manage("delete", id).expect(204);
+                } finally {
+                    release();
+                }
+                const response = await pending;
+                expect(response.status).to.equal(400);
+                expect(response.body.error).to.equal("invalid_grant");
+                const persisted = (await records()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                if (first === "revocation") {
+                    expect(persisted).to.deep.equal(original);
+                } else {
+                    expect(persisted).to.have.lengthOf(2);
+                    expect(persisted.find(record => record.id === original[0].id)).to.deep.equal({
+                        ...original[0],
+                        revoked: true,
+                    });
+                    expect(persisted.find(record => record.id !== original[0].id)).to.include({ revoked: false });
+                }
+                expect(checkedGrantInTransaction).to.equal(true);
+            } finally {
+                await pending.catch(() => undefined);
+                await db.terminate();
+            }
+        });
+    }
+
+    it("preserves grant revocation across a service restart", async () => {
         const a = await issue();
         const b = await issue();
         const id = grantId(a);
-        const [rotated] = await Promise.all([
-            refresh(isolated, a.refresh_token),
-            manage("delete", id).expect(204),
-        ]);
-        expect(rotated.status).to.be.oneOf([200, 400]);
+        const rotated = await refresh(isolated, a.refresh_token).expect(200);
+        await manage("delete", id).expect(204);
         await refresh(isolated, a.refresh_token).expect(400);
-        if (rotated.status === 200) await refresh(isolated, rotated.body.refresh_token).expect(400);
+        await refresh(isolated, rotated.body.refresh_token).expect(400);
         let worker: ChildProcess | undefined;
         try {
             worker = fork(new URL("../agent-worker.ts", import.meta.url));
@@ -355,7 +436,7 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
                 restarted.post("/oauth/token").type("form")
                     .send({ grant_type: "refresh_token", refresh_token, client_id });
             await rotate(a.refresh_token).expect(400);
-            if (rotated.status === 200) await rotate(rotated.body.refresh_token).expect(400);
+            await rotate(rotated.body.refresh_token).expect(400);
             await rotate(b.refresh_token).expect(200);
         } finally {
             if (worker) {
