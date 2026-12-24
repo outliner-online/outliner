@@ -102,15 +102,19 @@ const logger = getLogger("OutlinerBase");
                 <CalendarMembershipScope ydoc={effectivePageItem.ydoc} />
             {/key}
         {/if}
-        {#key `${effectivePageItem?.ydoc ? (effectivePageItem.ydoc as { guid?: string }).guid ?? "" : ""}:${effectivePageItem?.id ?? `${projectName}:${pageName}`}`}
-            <OutlinerTree
-                {pageActions}
-                pageItem={effectivePageItem}
-                {projectName}
-                {pageName}
-                isReadOnly={isReadOnly || isServerResetting}
-                {onEdit}
-            />
+        <!-- A reconnect can replace the Y.Doc while preserving its GUID and all item IDs.
+             The tree owns document observers and caches the original items for its lifetime. -->
+        {#key effectivePageItem.ydoc}
+            {#key effectivePageItem.id ?? `${projectName}:${pageName}`}
+                <OutlinerTree
+                    {pageActions}
+                    pageItem={effectivePageItem}
+                    {projectName}
+                    {pageName}
+                    isReadOnly={isReadOnly || isServerResetting}
+                    {onEdit}
+                />
+            {/key}
         {/key}
     {:else}
         <div class="outliner-item">Loading...</div>

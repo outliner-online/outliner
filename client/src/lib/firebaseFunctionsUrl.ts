@@ -14,14 +14,15 @@ import { getEnv } from "./env";
  * @returns The appropriate URL
  */
 export function getFirebaseFunctionUrl(functionName: string): string {
-    const schedulePaths: Record<string, string> = {
+    const hostingPaths: Record<string, string> = {
+        getProjectUsers: "get-project-users",
         createSchedule: "create-schedule",
         listSchedules: "list-schedules",
         updateSchedule: "update-schedule",
         cancelSchedule: "cancel-schedule",
         exportSchedulesIcal: "export-schedules-ical",
     };
-    const hostingPath = Object.hasOwn(schedulePaths, functionName) ? schedulePaths[functionName] : functionName;
+    const hostingPath = Object.hasOwn(hostingPaths, functionName) ? hostingPaths[functionName] : functionName;
     const apiBaseUrl = getEnv("VITE_FIREBASE_FUNCTIONS_URL", import.meta.env.DEV ? "http://localhost:57070" : "");
     const isTest = import.meta.env.MODE === "test";
 

@@ -1,3 +1,4 @@
+import { createCommentIdentityRouter } from "./comment-identities.js";
 import { serverLogger as logger } from "./utils/log-manager.js";
 
 import { Logger } from "@hocuspocus/extension-logger";
@@ -454,6 +455,7 @@ export async function startServer(
     });
 
     app.use("/api/agents", createAgentRouter());
+    app.use("/api/comment-identities", createCommentIdentityRouter(hocuspocus, checkContainerAccess));
 
     // Seed API - use Hocuspocus's openDirectConnection for proper document lifecycle
     app.use("/api", createSeedRouter(hocuspocus, { directory }));

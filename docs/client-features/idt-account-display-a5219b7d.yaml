@@ -1,0 +1,18 @@
+id: IDT-a5219b7d
+title: Project member names and unverified author matches
+title-ja: プロジェクトメンバー名と未確認の作成者候補
+category: comments
+description: |
+  Project settings show administrators member IDs with available account names.
+  Comments keep the original author string. An exact account ID can show an
+  unverified match when the viewer may read the live comment and independently
+  see the account name. A match does not authenticate the author.
+  Public demos and local snapshots show only the original labels.
+components:
+- client/src/components/management/ProjectSettingsView.svelte
+- client/src/components/CommentThread.svelte
+- client/src/components/SnapshotDiffModal.svelte
+tests:
+- client/e2e/new/idt-account-display-a5219b7d.spec.ts
+- functions/test/project-identities.test.js
+- server/tests/comment-identities.test.ts

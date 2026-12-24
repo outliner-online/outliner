@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { projectIdentities } from "$lib/yjsService.svelte";
+    import { authStore } from "../../stores/authStore.svelte";
     import Loader from "../Loader.svelte";
     import { getLogger } from "../../lib/logger";
     const logger = getLogger("Route");
@@ -16,6 +18,16 @@
     }
 
     let { projectName: currentTitle }: Props = $props();
+
+    function memberRows(users: string[]) {
+        // The roster preserves repeated IDs. Count occurrences per ID so other rows can move independently.
+        const counts: Record<string, number> = Object.create(null);
+        return users.map(id => {
+            const occurrence = counts[id] ?? 0;
+            counts[id] = occurrence + 1;
+            return { id, key: `${occurrence}:${id}` };
+        });
+    }
 
     let project = $derived(
         projectStore.projects.find((p) => p.name === currentTitle),
@@ -172,6 +184,18 @@
             </section>
 
             {#if !isOnPrem}
+            {#await projectIdentities(project.id, authStore.user?.id) then roster}
+                {#if roster?.users}
+                    <section class="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
+                        <h2 class="text-xl font-semibold mb-4">Project members</h2>
+                        <ul class="break-all" aria-label="Project members">
+                            {#each memberRows(roster.users) as { id, key } (key)}
+                                <li>{id}{#if roster.labels.has(id)} — {roster.labels.get(id)}{/if}</li>
+                            {/each}
+                        </ul>
+                    </section>
+                {/if}
+            {/await}
             <!-- Sharing Section -->
             <section class="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
                 <h2 class="text-xl font-semibold mb-4">Sharing</h2>

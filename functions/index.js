@@ -1262,7 +1262,9 @@ exports.fluidToken404 = onRequest(
   }),
 );
 
-// Endpoint to get the list of users accessible to the project (for admin)
+const { sendProjectIdentities } = require("./project-identities");
+
+// Admin roster. Comment records belong to the Yjs server.
 exports.getProjectUsers = onRequest(
   { cors: true },
   wrapWithSentry(async (req, res) => {
@@ -1307,59 +1309,14 @@ exports.getProjectUsers = onRequest(
         return res.status(401).json({ error: "Authentication failed" });
       }
 
-      let decodedToken;
-      try {
-        // Check readiness of Firebase Auth emulator
-        if (process.env.FIREBASE_AUTH_EMULATOR_HOST) {
-          try {
-            // Test if emulator is available
-            await require("firebase-admin/auth").getAuth().listUsers(1);
-          } catch (emulatorError) {
-            logger.error(
-              `Firebase Auth emulator not ready: ${emulatorError.message}`,
-            );
-            return res.status(503).json({
-              error: "Service temporarily unavailable",
-            });
-          }
-        }
-
-        // Verify Firebase token
-        decodedToken = await require("firebase-admin/auth").getAuth()
-          .verifyIdToken(idToken);
-
-        // Check if decoded token is valid
-        if (!decodedToken || !decodedToken.uid) {
-          logger.error("Decoded token is invalid or missing uid");
-          return res.status(401).json({ error: "Authentication failed" });
-        }
-      } catch (authError) {
-        logger.error(
-          `Firebase token verification failed: ${authError.message}`,
-          {
-            authError,
-          },
-        );
-        // Return 401 on Firebase authentication error
-        return res.status(401).json({ error: "Authentication failed" });
-      }
-
-      // Check admin role before returning project info
-      if (!isAdmin(decodedToken)) {
-        return res.status(403).json({ error: "Admin privileges required" });
-      }
-
-      const projectDoc = await projectUsersCollection.doc(projectId).get();
-
-      if (!projectDoc.exists) {
-        return res.status(404).json({ error: "Project not found" });
-      }
-
-      const projectData = projectDoc.data();
-
-      return res.status(200).json({
-        users: projectData.accessibleUserIds || [],
-      });
+      return await sendProjectIdentities(
+        db,
+        require("firebase-admin/auth").getAuth(),
+        idToken,
+        projectId,
+        res,
+        false,
+      );
     } catch (error) {
       Sentry.captureException(error);
       logger.error(`Error getting project users: ${error.message}`, { error });
@@ -2466,39 +2423,14 @@ exports.adminCheckForProjectUserListing = onRequest(
         return res.status(400).json({ error: "Project ID is required" });
       }
 
-      // Verify ID token with Firebase Admin SDK
-      const decodedToken = await require("firebase-admin/auth").getAuth()
-        .verifyIdToken(idToken);
-      const uid = decodedToken.uid;
-
-      // Check admin privileges
-      const userRecord = await require("firebase-admin/auth").getAuth().getUser(
-        uid,
+      return await sendProjectIdentities(
+        db,
+        require("firebase-admin/auth").getAuth(),
+        idToken,
+        projectId,
+        res,
+        true,
       );
-      const customClaims = userRecord.customClaims || {};
-
-      if (!customClaims.admin && customClaims.role !== "admin") {
-        return res.status(403).json({ error: "Admin access required" });
-      }
-
-      // Get project user list (fetched from Firestore in actual implementation)
-      const db = require("firebase-admin/firestore").getFirestore();
-      const projectDoc = await db.collection("projects").doc(projectId)
-        .get();
-
-      if (!projectDoc.exists) {
-        return res.status(404).json({ error: "Project not found" });
-      }
-
-      const projectData = projectDoc.data();
-      const users = projectData.users || [];
-
-      return res.status(200).json({
-        success: true,
-        projectId: projectId,
-        users: users,
-        userCount: users.length,
-      });
     } catch (error) {
       Sentry.captureException(error);
       logger.error("Admin check error:", error);

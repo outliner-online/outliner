@@ -12,9 +12,7 @@ import { isProvisionalProject, store as globalStore } from "./store.svelte";
 const logger = getLogger("yjsStore");
 
 class YjsStore {
-    private _client: YjsClient | undefined;
-    // Record the Y.Doc GUID of the most recently set Project to prevent resetting with the same document
-    private _lastProjectGuid: string | null = null;
+    private _client = $state.raw<YjsClient>();
     private _unsubSyncState: (() => void) | undefined;
     private _unsubWsProvider: (() => void) | undefined;
     private _unsubPersistenceError: (() => void) | undefined;
@@ -23,12 +21,9 @@ class YjsStore {
         return this._client;
     }
     set yjsClient(v: YjsClient | undefined) {
-        // Idempotency: avoid re-running assignments when the client hasn't changed
+        // A new authorized client can own a different document and provider for the same room.
+        // The registry owns client disposal. This store only moves its subscriptions.
         if (v === this._client) return;
-        // If only a new wrapper instance is given for the same underlying container, skip
-        if (v && this._client && (v.containerId === this._client.containerId || v.clientId === this._client.clientId)) {
-            return;
-        }
         // Disable comment thread selection when switching documents and leave it to the default behavior
         try {
             Object.assign(globalStore, { openCommentItemId: null });
@@ -90,27 +85,6 @@ class YjsStore {
 
         if (v) {
             const connectedProject = v.getProject();
-            const newGuid: string | undefined = (connectedProject as unknown as { ydoc?: { guid?: string; }; })?.ydoc
-                ?.guid;
-            const existingGuid: string | undefined = (globalStore.project as unknown as { ydoc?: { guid?: string; }; })
-                ?.ydoc?.guid;
-
-            // If the currently connected project refers to the same Y.Doc (GUID), skip
-            // However, if store.project is a provisional/empty project, we want to update
-            // to ensure we have the real connected project with seeded data
-            if (
-                (existingGuid && newGuid && existingGuid === newGuid)
-                && globalStore.project === (connectedProject as unknown as import("../schema/app-schema").Project)
-            ) {
-                // Still update to ensure reactivity is triggered
-                globalStore.project = connectedProject as unknown as import("../schema/app-schema").Project;
-                return;
-            }
-            // Furthermore, compare with the GUID set immediately before by self to improve idempotency
-            if (this._lastProjectGuid && newGuid && this._lastProjectGuid === newGuid) {
-                return;
-            }
-
             // The provisional project created at startup (store.svelte.ts) is about to be replaced
             // by the real synced one. Anything typed into it lives in a different Y.Doc and is
             // discarded here, so at minimum make that loss visible instead of silent.
@@ -123,13 +97,12 @@ class YjsStore {
                 const discardedPageCount = previousProject.items?.length ?? 0;
                 if (discardedPageCount > 0) {
                     logger.warn(
-                        `[yjsStore] Replacing provisional project with ${discardedPageCount} page(s) with the connected project (guid=${newGuid}). Edits made before the server connection was established are not preserved.`,
+                        `[yjsStore] Replacing provisional project with ${discardedPageCount} page(s) with the connected project (guid=${connectedProject.ydoc?.guid}). Edits made before the server connection was established are not preserved.`,
                     );
                 }
             }
 
             globalStore.project = connectedProjectAsAppSchema;
-            this._lastProjectGuid = newGuid ?? null;
 
             // Attach listeners to update isConnected state reactively
             if (v.wsProvider) {
@@ -148,14 +121,20 @@ class YjsStore {
         }
     }
 
-    // Connection state is a plain data property for Svelte 5 reactivity
-    isConnected: boolean = false;
+    isConnected = $state(false);
     // True until the current room's initial sync completes, so the UI can indicate that
     // edits may still be applied to a stale/local-only copy of the document.
-    notYetSynced: boolean = false;
+    notYetSynced = $state(false);
     persistenceError: boolean = false;
     // Set when the server rejects sync with a fatal error
-    syncError: "too-large" | "rate-limited" | "denied" | "timed-out" | null = null;
+    syncError = $state<"too-large" | "rate-limited" | "denied" | "timed-out" | null>(null);
+
+    syncedProjectIdFor(doc: YjsClient["project"]["ydoc"] | undefined): string | undefined {
+        const client = this._client;
+        if (!doc || !client || client.isDestroyed || client.project?.ydoc !== doc) return;
+        return this.isConnected && !this.notYetSynced && !this.syncError ? client.containerId : undefined;
+    }
+
     get connectionState() {
         return this._client?.getConnectionStateString() ?? "Disconnected";
     }
@@ -165,7 +144,6 @@ class YjsStore {
 
     reset() {
         this._client = undefined;
-        this._lastProjectGuid = null;
         this.isConnected = false;
         this.notYetSynced = false;
         this.syncError = null;
