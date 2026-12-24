@@ -184,6 +184,192 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         expect(result).to.have.property("message", "Agent authorization is unavailable");
     };
 
+    for (const tool of ["write_relation", "update_table_records", "update_schedule_rule"] as const) {
+        it(`denies ${tool} effects when agent authority is lost during preparation`, async () => {
+            const { rm } = await import("node:fs/promises");
+            const Y = await import("yjs");
+            const { loadConfig } = await import("../../src/config.js");
+            const { startServer } = await import("../../src/server.js");
+            const { OutlinerRelationService } = await import("../../src/mcp/relation-service.js");
+            const { deferred, rpcClient } = await import("../mcp-create-table-fixture.js");
+            const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+                "../server-create-table-fixture.js"
+            );
+
+            const projectId = "agent-" + randomUUID();
+            const projectRoom = `projects/${projectId}`;
+            const tableId = "table-existing";
+            const tableRoom = `${projectRoom}/tables/${tableId}`;
+            const acl = getFirestore().collection("projectUsers").doc(projectId);
+            const dir = tempDir();
+            const server = await startFixture(() =>
+                startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                    isolatedAgentMcp: true,
+                })
+            );
+            try {
+                const grant = async () => {
+                    const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+                    return (await exchange(isolated, code).expect(200)).body;
+                };
+                const admitted = await grant();
+                const replacement = await grant();
+                const call = (name: string, args: object, bearer = replacement.access_token, requestId?: string) =>
+                    rpcClient(server.server).call(name, { projectId, ...args }, { bearer, requestId });
+                const membership = { accessibleUserIds: [agentId], title: "Project " + projectId };
+                await acl.set(membership);
+                await seedProject(server.hocuspocus, projectId);
+
+                const getTable = async () => (await call("get_table", { tableId })).payload;
+                const getRows = () => withRoom(server.hocuspocus, tableRoom, doc => doc.getMap("data").toJSON());
+                const ruleId = "daily";
+                const originalSql = "INSERT INTO existing_table (id) VALUES ('original') RETURNING *";
+                const sql = "INSERT INTO existing_table (id) VALUES ('changed') RETURNING *";
+                const getRule = async () => (await call("get_schedule", { ruleId })).payload;
+                const insert = (id: string, values: Record<string, string> = {}) => ({
+                    relation: "existing_table",
+                    write: { op: "INSERT", values: { id, ...values } },
+                });
+
+                let args: object;
+                let assertUnchanged: () => Promise<void>;
+                let assertChanged: () => Promise<void>;
+                switch (tool) {
+                    case "write_relation": {
+                        args = insert("new");
+                        const before = await getTable();
+                        expect(before).to.include({ recordCount: 0 });
+                        assertUnchanged = async () => {
+                            expect(await getRows()).to.deep.equal({});
+                            expect(await getTable()).to.include({ revision: before.revision, recordCount: 0 });
+                        };
+                        assertChanged = async () => {
+                            expect(await getRows()).to.deep.equal({ new: { id: "new" } });
+                        };
+                        break;
+                    }
+                    case "update_table_records": {
+                        await withRoom(server.hocuspocus, tableRoom, doc => {
+                            const schema = doc.getText("schema");
+                            schema.insert(schema.length - 1, ", label TEXT");
+                        });
+                        for (const id of ["first", "second"]) {
+                            expect((await call("write_relation", insert(id, { label: "before" }))).payload)
+                                .to.include({ applied: true });
+                        }
+                        const before = await getTable();
+                        expect(before).to.include({ recordCount: 2 });
+                        args = {
+                            tableId,
+                            expectedRevision: before.revision,
+                            changes: ["first", "second"].map(recordId => ({ recordId, values: { label: "after" } })),
+                        };
+                        assertUnchanged = async () => {
+                            expect(await getRows()).to.deep.equal({
+                                first: { id: "first", label: "before" },
+                                second: { id: "second", label: "before" },
+                            });
+                            expect(await getTable()).to.include({ revision: before.revision, recordCount: 2 });
+                        };
+                        assertChanged = async () => {
+                            expect(await getRows()).to.deep.equal({
+                                first: { id: "first", label: "after" },
+                                second: { id: "second", label: "after" },
+                            });
+                        };
+                        break;
+                    }
+                    case "update_schedule_rule": {
+                        await withRoom(server.hocuspocus, projectRoom, doc => {
+                            const rule = new Y.Map<unknown>();
+                            for (const [key, value] of Object.entries({
+                                name: "Daily",
+                                targetTableId: tableId,
+                                sql: originalSql,
+                                rrule: "FREQ=DAILY",
+                                dtstart: "2099-01-01T09:00:00",
+                                timezone: "UTC",
+                                enabled: false,
+                                catchUp: false,
+                            })) rule.set(key, value);
+                            doc.getMap("schedules").set(ruleId, rule);
+                        });
+                        const before = await getRule();
+                        expect(before.stored).to.include({ sql: originalSql });
+                        args = { ruleId, expectedRevision: before.revision, changes: { sql } };
+                        assertUnchanged = async () => {
+                            const rule = await getRule();
+                            expect(rule.revision).to.equal(before.revision);
+                            expect(rule.stored).to.deep.equal(before.stored);
+                        };
+                        assertChanged = async () => {
+                            const rule = await getRule();
+                            expect(rule.stored).to.include({ sql });
+                            expect(rule.revision).not.to.equal(before.revision);
+                        };
+                        break;
+                    }
+                }
+
+                const reached = deferred();
+                const release = deferred();
+                const pause = async () => {
+                    reached.resolve();
+                    await release.promise;
+                };
+                // Pause real preparation without replacing SQL evaluation or the room.
+                const open = server.hocuspocus.openDirectConnection.bind(server.hocuspocus);
+                const preview = OutlinerRelationService.prototype.previewScheduleRule;
+                const gate = tool === "update_schedule_rule"
+                    ? sinon.stub(OutlinerRelationService.prototype, "previewScheduleRule").callsFake(async function(
+                        this: OutlinerRelationService,
+                        ...params: Parameters<typeof preview>
+                    ) {
+                        const result = await preview.apply(this, params);
+                        if (params[1] === projectId && params[2].sql === sql) await pause();
+                        return result;
+                    })
+                    : sinon.stub(server.hocuspocus, "openDirectConnection").callsFake(async (room, ...params) => {
+                        const connection = await open(room, ...params);
+                        if (room === tableRoom) await pause();
+                        return connection;
+                    });
+                const requestId = randomUUID();
+                const input = { ...args, operationId: randomUUID() };
+                const pending = call(tool, input, admitted.access_token, requestId);
+                try {
+                    await Promise.race([
+                        reached.promise,
+                        pending.then(() => {
+                            throw new Error(`${tool} did not reach the preparation gate`);
+                        }),
+                    ]);
+                    if (tool === "update_table_records") {
+                        await acl.update({ accessibleUserIds: [ownerUid] });
+                    } else {
+                        await manage("delete", grantId(admitted)).expect(204);
+                    }
+                } finally {
+                    gate.restore();
+                    release.resolve();
+                }
+                expect((await pending).payload).to.deep.equal({
+                    code: "forbidden",
+                    error: "Project is inaccessible",
+                    requestId,
+                });
+                if (tool === "update_table_records") await acl.set(membership);
+                await assertUnchanged();
+                expect((await call(tool, input)).payload).to.include({ applied: true, replayed: false });
+                await assertChanged();
+            } finally {
+                await stopTestServer(server);
+                await acl.delete();
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
     it("guards agent MCP membership, stored authors, effects, error context and replay disclosure", async () => {
         const { checkContainerAccess } = await import("../../src/access-control.js");
         const { loadConfig } = await import("../../src/config.js");
