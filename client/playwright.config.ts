@@ -320,6 +320,8 @@ export default defineConfig({
         },
         {
             name: "new-3b",
+            // Grid browser sessions can exhaust the CI runner's memory at four workers.
+            workers: 2,
             testDir: "./e2e/new",
             testMatch: ["**/[ghi]*.spec.ts"],
         },
