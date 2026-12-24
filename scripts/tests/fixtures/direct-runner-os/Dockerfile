@@ -22,8 +22,8 @@ RUN --mount=type=bind,source=client/package-lock.json,target=/lock.json \
     && chmod 440 /etc/sudoers.d/fixture-runner \
     && install -D /lock.json /fixture/client/package-lock.json \
     && version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/@playwright/test'].version") \
-    && typescript_version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/typescript'].version") \
-    && npm install --prefix /runtime --no-save "@playwright/test@$version" "typescript@$typescript_version" \
+    && typescript_version=$(node -p "require('/fixture/client/package-lock.json').packages['node_modules/@typescript/native'].version") \
+    && npm install --prefix /runtime --no-save "@playwright/test@$version" "@typescript/native@npm:typescript@$typescript_version" \
     && ln -s /runtime/node_modules /fixture/client/node_modules
 
 # Timed warm-cache controls consume authenticated bytes prepared under the

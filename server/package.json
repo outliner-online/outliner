@@ -82,6 +82,7 @@
         "@types/uuid": "^11.0.0",
         "@types/web-push": "3.6.4",
         "@types/ws": "^8.18.2",
+        "@typescript/native": "npm:typescript@^7.1.2",
         "chai": "^6.3.0",
         "chalk": "^6.0.1",
         "dotenv": "^18.0.10",
@@ -96,7 +97,7 @@
         "ts-jest": "^29.4.15",
         "ts-node": "^10.9.2",
         "tsx": "^4.23.16",
-        "typescript": "^7.1.2",
+        "typescript": "npm:@typescript/typescript6@^6.0.2",
         "y-websocket": "^3.1.0"
     }
 }
