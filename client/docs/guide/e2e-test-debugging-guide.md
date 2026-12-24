@@ -18,6 +18,68 @@ ids. Wait for the editor or display button to be focused before sending keys;
 after navigation, assert both the active cell and DOM focus. Use these state
 assertions instead of fixed sleeps or forced clicks.
 
+## Diagram to Text focus handoff and history (#6273)
+
+The Chromium chronology case uses a real mouse click and keyboard input for all
+three edits. Closing a Diagram source on a Text row's mousedown can change the
+previous row's height before mouseup. On source revision
+`9469c7be2e217f088139e0268a1c785c806e0fea`, a temporary browser event trace
+observed the last Text row receive mousedown with the global textarea focused,
+then native focus move to the row. Mouseup landed on the expanded Mermaid error
+preview and click on the tree wrapper. The textarea recovered focus before End
+and the original case passed locally. This exposes a timing window where input
+can arrive before focus recovery. Cancel the default mousedown focus change when
+starting Text editing from a Diagram cursor, while allowing the existing
+logical caret placement to proceed synchronously.
+
+The existing `Text → Diagram → Text undo in reverse order and redo forward` case
+now reads both Text rows by stable item identity and the Diagram through its
+canonical source reader at each edit, undo and redo. Its normal `new-3a` Chromium
+project and named reporter entry remain in the CI path.
+
+Verification used the source revision above, with the final product change
+(`OutlinerItem.svelte` Git blob `7ed47aecb5c4d4d9624df8d6085418ebf34db594`)
+and regression (`dia-history-chronology-37d0b0bf.spec.ts` Git blob
+`3ee859c65af59d3459b35702e907051dc344eead`), headless Chromium
+151.0.7922.173 and real local test services. The focused command was:
+
+```bash
+PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium CDP_PORT=9333 SKIP_AUTO_SETUP=1 \
+  scripts/test.sh client/e2e/new/dia-history-chronology-37d0b0bf.spec.ts \
+  -- --project=new-3a --retries=0 --workers=1
+```
+
+The original source case passed (12.9 seconds), and its temporary focus-trace
+run passed (9.2 seconds). The intermediate focus fixes passed (9.5 and 9.3
+seconds) before the final regression's explicit assertion timeouts were added.
+Each was one selected case with exit 0 and no retries.
+
+With the final test unchanged, two temporary production fault controls gave the
+following Playwright outcomes:
+
+- **Missing last-row edit** (discard `inputEvent.data === "2"` in
+  `KeyEventHandler.handleInput`): exit 1, 1 failed. The final edit assertion
+  expected `last2` and received `last`.
+- **Incorrect chronological history** (swap the two newest `undoStack` entries
+  in `UndoRouter.undo` immediately before replay): exit 1, 1 failed. The first
+  undo expected Diagram source `Xab` and received `ab`.
+- **Both faults removed**: exit 0, 1 passed (11.6 seconds total). The ordinary
+  case checked all three edited values, the three-step undo depth and all six
+  intermediate history states.
+
+The related mixed-cursor case also passed (exit 0, 1 passed, 13.2 seconds) with
+both fault controls removed, using the same environment and this selection:
+
+```bash
+scripts/test.sh client/e2e/new/dia-multi-cursor-cardinality-8dd8846b.spec.ts \
+  -- --project=new-3a --retries=0 --workers=1 \
+  --grep 'one command edits independent Text and Diagram cursors once each'
+```
+
+Both `tsc --noEmit --project client/e2e/tsconfig.json` and
+`tsc --noEmit --project client/tsconfig.json` exited 0, as did
+`npm run --prefix client build`.
+
 ## Common Issues and Solutions
 
 ### Real socket terminal callbacks
