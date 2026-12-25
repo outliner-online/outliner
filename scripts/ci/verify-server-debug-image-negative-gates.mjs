@@ -439,7 +439,10 @@ function observationPollLimit(intervalMilliseconds) {
 async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt, wait, now, scenario }) {
     const { intervalMilliseconds } = observationBudget.runDiscovery;
     const maxPolls = observationPollLimit(intervalMilliseconds);
-    const detail = `dispatched run ${match.verificationToken} was not discovered`;
+    let lastIncomplete;
+    const detail = () =>
+        `dispatched run ${match.verificationToken} was not discovered`
+        + (lastIncomplete ? `; last discovery observation inconclusive: incomplete listing (${lastIncomplete})` : "");
     const query = new URLSearchParams({
         event: "workflow_dispatch",
         branch: diagnosticRef,
@@ -450,6 +453,7 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
         const runs = [];
         const ids = new Set();
         let total;
+        let incomplete;
         for (let page = 1; page <= 3; page++) {
             let response;
             try {
@@ -457,19 +461,26 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
                     `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?${query}&page=${page}`,
                 );
             } catch (error) {
-                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
                 throw new Error(`${scenario}: discovery unavailable: ${error.message}`);
             }
-            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
             // The filtered listing's total_count is authoritative. Require
             // consistent counts and complete, nonoverlapping pages.
             if (
                 !Number.isSafeInteger(response?.total_count) || response.total_count < 0
-                || (total !== undefined && total !== response.total_count)
                 || !Array.isArray(response.workflow_runs)
-                || response.workflow_runs.length !== Math.min(100, response.total_count - runs.length)
             ) {
-                throw new Error(`${scenario}: discovery inconclusive: incomplete or malformed listing`);
+                throw new Error(`${scenario}: discovery inconclusive: malformed listing`);
+            }
+            if (total !== undefined && total !== response.total_count) {
+                incomplete = `total_count changed from ${total} to ${response.total_count} on page ${page}`;
+                break;
+            }
+            const expected = Math.min(100, response.total_count - runs.length);
+            if (response.workflow_runs.length !== expected) {
+                incomplete = `page ${page} returned ${response.workflow_runs.length} rows, expected ${expected}`;
+                break;
             }
             total = response.total_count;
             for (const run of response.workflow_runs) {
@@ -489,22 +500,26 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
             }
             if (runs.length === total) break;
         }
-        if (runs.length !== total) {
-            throw new Error(`${scenario}: discovery inconclusive: listing exceeds three pages`);
+        lastIncomplete = incomplete;
+        // Discard the whole snapshot and restart at page one on the next poll.
+        if (!incomplete) {
+            if (runs.length !== total) {
+                throw new Error(`${scenario}: discovery inconclusive: listing exceeds three pages`);
+            }
+            const run = findMatchingRun(runs, match);
+            if (run) return run;
         }
-        const run = findMatchingRun(runs, match);
-        if (run) return run;
         await waitWithinDeadline(
             wait,
             Math.min(intervalMilliseconds, deadlineAt - now()),
             deadlineAt,
             now,
             scenario,
-            detail,
+            detail(),
         );
     }
-    if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
-    throw new Error(`${scenario}: discovery request bound exhausted after ${maxPolls} polls: ${detail}`);
+    if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail());
+    throw new Error(`${scenario}: discovery request bound exhausted after ${maxPolls} polls: ${detail()}`);
 }
 
 function observedCompletionStage(scenario, run, response, previous) {

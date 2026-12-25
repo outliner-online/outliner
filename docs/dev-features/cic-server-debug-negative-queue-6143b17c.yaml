@@ -8,6 +8,7 @@ description: >-
   and produce exact terminal evidence inside the existing twelve-minute shared
   observation deadline, with the fifteen-minute parent job bound unchanged.
 changes:
+  - Discovery retries inconsistent counts and incomplete pages from page one within the same deadline and request ceiling. Only a complete listing can establish a unique match.
   - Completion polling uses the original absolute deadline and a request ceiling derived from its full interval.
   - Exact-attempt native job observations use a bounded cadence and distinguish queueing, proven execution, and unavailable evidence.
   - Queued jobs with non-null start timestamps do not establish runner execution.
@@ -15,3 +16,4 @@ changes:
   - Final native job responses must arrive and verify before the same deadline; expired responses retain the last proven stage and valid earlier sibling records without recording or deleting the late child.
 tests:
   - scripts/tests/env-server-debug-negative-queue-6143b17c.spec.ts
+  - scripts/tests/env-server-debug-discovery-40dd70cb.spec.ts
