@@ -63,6 +63,7 @@ export interface McpEffect {
     applied: boolean | null;
     replayed: boolean;
     creationOutcome?: "created" | "unknown" | "not_created";
+    tablePreparation?: "stored" | "unknown";
     entity?: string;
     newRevision?: string;
 }

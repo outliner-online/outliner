@@ -2372,6 +2372,12 @@ export class OutlinerRelationService {
         const source = await this.openTable(uid, projectId, table.tableId);
         try {
             const rowId = "rowId" in write ? write.rowId : String(write.values.id ?? crypto.randomUUID());
+            const agent = agentProjectAuthority.getStore();
+            if (agent && source.schema !== source.doc.getText("schema").toString()) {
+                throw new McpReadError("stale_revision", "Table schema changed before record validation");
+            }
+            // Include Yjs delete sets, which a state vector alone cannot detect.
+            const validatedState = agent ? Buffer.from(Y.encodeStateAsUpdate(source.doc)) : undefined;
             const catalogRevision = await this.validateTableWrite(
                 projectId,
                 project,
@@ -2380,7 +2386,6 @@ export class OutlinerRelationService {
                 write,
                 rowId,
             );
-            const agent = agentProjectAuthority.getStore();
             if (agent) await agent.authorize(projectId);
             const existing = source.data.get(rowId);
             const priorRevision = this.rowRevision(existing);
@@ -2408,6 +2413,17 @@ export class OutlinerRelationService {
                         ? currentCatalog.snapshot.revision
                         : undefined,
                 });
+            }
+            if (
+                validatedState && (
+                    (this.hocuspocus.documents && (
+                        !isLiveRoom(this.gridHost(), `projects/${projectId}`, project)
+                        || !isLiveRoom(this.gridHost(), `projects/${projectId}/tables/${table.tableId}`, source.doc)
+                    ))
+                    || !validatedState.equals(Y.encodeStateAsUpdate(source.doc))
+                )
+            ) {
+                throw new McpReadError("stale_revision", "Table changed after record validation");
             }
             source.data.doc?.transact(() => {
                 if (write.op === "INSERT") {

@@ -184,6 +184,179 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         expect(result).to.have.property("message", "Agent authorization is unavailable");
     };
 
+    for (const change of ["competing record", "schema change"] as const) {
+        it(`rejects an agent Table INSERT validated before a ${change}`, async () => {
+            const { rm } = await import("node:fs/promises");
+            const { loadConfig } = await import("../../src/config.js");
+            const { startServer } = await import("../../src/server.js");
+            const { OutlinerRelationService } = await import("../../src/mcp/relation-service.js");
+            const { deferred, rpcClient } = await import("../mcp-create-table-fixture.js");
+            const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+                "../server-create-table-fixture.js"
+            );
+            const projectId = "agent-" + randomUUID();
+            const room = `projects/${projectId}/tables/table-existing`;
+            const acl = getFirestore().collection("projectUsers").doc(projectId);
+            const dir = tempDir();
+            const server = await startFixture(() =>
+                startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                    isolatedAgentMcp: true,
+                })
+            );
+            try {
+                await acl.set({ accessibleUserIds: [agentId], title: "Project " + projectId });
+                await seedProject(server.hocuspocus, projectId);
+                const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+                const bearer = (await exchange(isolated, code).expect(200)).body.access_token;
+                const mcp = rpcClient(server.server);
+                const insert = (id: string) =>
+                    mcp.call("write_relation", {
+                        projectId,
+                        relation: "existing_table",
+                        write: { op: "INSERT", values: { id, label: "unique" } },
+                    }, { bearer });
+                await withRoom(server.hocuspocus, room, doc => {
+                    const schema = doc.getText("schema");
+                    schema.insert(schema.length - 1, ", label TEXT UNIQUE");
+                });
+                const reached = deferred();
+                const release = deferred();
+                const prototype = OutlinerRelationService.prototype as unknown as {
+                    validateTableWrite: OutlinerRelationService["validateTableWrite"];
+                };
+                const validate = prototype.validateTableWrite;
+                const gate = sinon.stub(prototype, "validateTableWrite").callsFake(async function(
+                    this: OutlinerRelationService,
+                    ...args: Parameters<typeof validate>
+                ) {
+                    const result = await validate.apply(this, args);
+                    if (args[5] === "stale") {
+                        reached.resolve();
+                        await release.promise;
+                    }
+                    return result;
+                });
+                const pending = insert("stale");
+                try {
+                    await Promise.race([
+                        reached.promise,
+                        pending.then(() => {
+                            throw Error("INSERT did not reach the SQL validation gate");
+                        }),
+                    ]);
+                    if (change === "competing record") {
+                        expect((await insert("winner")).payload).to.include({ applied: true });
+                    } else {
+                        await withRoom(server.hocuspocus, room, doc => {
+                            const schema = doc.getText("schema");
+                            schema.insert(schema.length - 1, ", CHECK (label <> 'unique')");
+                        });
+                    }
+                } finally {
+                    gate.restore();
+                    release.resolve();
+                }
+                expect((await pending).payload).to.include({ code: "stale_revision" });
+                const { payload } = await mcp.call("query_sql", {
+                    projectId,
+                    sql: "SELECT id, label FROM existing_table ORDER BY id",
+                }, { bearer });
+                expect(payload.rows).to.deep.equal(change === "competing record"
+                    ? [{ id: "winner", label: "unique" }]
+                    : []);
+            } finally {
+                await stopTestServer(server);
+                await acl.delete();
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
+    it("audits durable Table preparation without publication when the admitting grant is revoked", async () => {
+        const { readFile, rm } = await import("node:fs/promises");
+        const { loadConfig } = await import("../../src/config.js");
+        const { createDocumentLoader } = await import("../../src/persistence.js");
+        const { startServer } = await import("../../src/server.js");
+        const { OutlinerTableCreationService } = await import("../../src/mcp/table-creation.js");
+        const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+        const { rpcClient } = await import("../mcp-create-table-fixture.js");
+        const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+        const { seedProject, startFixture, stopTestServer, tempDir } = await import(
+            "../server-create-table-fixture.js"
+        );
+        const projectId = "agent-" + randomUUID();
+        const projectRoom = `projects/${projectId}`;
+        const acl = getFirestore().collection("projectUsers").doc(projectId);
+        const dir = tempDir();
+        const server = await startFixture(() =>
+            startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                isolatedAgentMcp: true,
+            })
+        );
+        const audit = await acquireMcpLogDestination();
+        try {
+            await acl.set({ accessibleUserIds: [agentId], title: "Project " + projectId });
+            await seedProject(server.hocuspocus, projectId);
+            const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+            const admitted = (await exchange(isolated, code).expect(200)).body;
+            const readDocument = createDocumentLoader(server.persistence!);
+            const requestId = randomUUID();
+            const schemaSql = "CREATE TABLE candidate (id TEXT)";
+            const prototype = OutlinerTableCreationService.prototype as unknown as {
+                authorize: OutlinerTableCreationService["authorize"];
+            };
+            const authorize = prototype.authorize;
+            const rooms = sinon.spy(server.hocuspocus, "openDirectConnection");
+            let preparedRoom: string | undefined;
+            const gate = sinon.stub(prototype, "authorize").callsFake(async function(
+                this: OutlinerTableCreationService,
+                ...args: Parameters<typeof authorize>
+            ) {
+                const room = rooms.args.map(([name]) => name).find(name => name.startsWith(projectRoom + "/tables/"));
+                if (room && !preparedRoom) {
+                    const stored = await readDocument(room);
+                    if (stored?.getText("schema").toString() === schemaSql) {
+                        preparedRoom = room;
+                        await manage("delete", grantId(admitted)).expect(204);
+                    }
+                }
+                return authorize.apply(this, args);
+            });
+            try {
+                const { payload } = await rpcClient(server.server).call("create_table", {
+                    projectId,
+                    name: "Candidate",
+                    schemaSql,
+                    operationId: randomUUID(),
+                }, { bearer: admitted.access_token, requestId });
+                expect(payload).to.deep.equal({ code: "forbidden", error: "Project is inaccessible", requestId });
+            } finally {
+                gate.restore();
+                rooms.restore();
+            }
+            expect(preparedRoom).to.be.a("string");
+            const tableId = preparedRoom!.split("/").at(-1)!;
+            const storedProject = await readDocument(projectRoom);
+            expect(storedProject!.getMap("yjsTables").has(tableId)).to.equal(false);
+            expect((await readDocument(preparedRoom!))!.getText("schema").toString()).to.equal(schemaSql);
+            await audit.wait();
+            const records = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            expect(records.find(row => row.event === "mcp_audit" && row.requestId === requestId)).to.include({
+                outcome: "forbidden",
+                applied: false,
+                replayed: false,
+                creationOutcome: "not_created",
+                tablePreparation: "stored",
+                entity: `table:${tableId}`,
+            });
+        } finally {
+            audit.release();
+            await stopTestServer(server);
+            await acl.delete();
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
     const effectRaces = (["write_relation", "update_table_records", "update_schedule_rule"] as const)
         .flatMap(tool => (["membership removal", "grant revocation"] as const).map(loss => ({ tool, loss })));
     for (const { tool, loss } of effectRaces) {
