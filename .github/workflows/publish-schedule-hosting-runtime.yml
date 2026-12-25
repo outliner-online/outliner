@@ -1,0 +1,77 @@
+name: Publish Schedule Hosting runtime candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-candidate:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && github.repository == 'outliner-online/outliner'
+      && github.ref == 'refs/heads/main'
+      && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+    env:
+      IMAGE_REPOSITORY: ghcr.io/outliner-online/outliner
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and test the protected main revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          context="$(mktemp -d "$RUNNER_TEMP/schedule-hosting-image.XXXXXXXX")"
+          install -D .github/container/Dockerfile.schedule-hosting "$context/Dockerfile"
+          install -D scripts/ci/verify-schedule-hosting-java.sh "$context/scripts/ci/verify-schedule-hosting-java.sh"
+          sha256sum "$context/Dockerfile" "$context/scripts/ci/verify-schedule-hosting-java.sh"
+          docker build --platform linux/amd64 --pull \
+            --label "org.opencontainers.image.source=https://github.com/outliner-online/outliner" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "io.outliner.runtime.workflow=$GITHUB_WORKFLOW_REF" \
+            --label "io.outliner.runtime.run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --iidfile "$RUNNER_TEMP/schedule-hosting-image-id" "$context"
+          export SCHEDULE_HOSTING_TEST_IMAGE="$(cat "$RUNNER_TEMP/schedule-hosting-image-id")"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_java_image -v
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested run-scoped candidate
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE_REPOSITORY:schedule-hosting-candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "$(cat "$RUNNER_TEMP/schedule-hosting-image-id")" "$image"
+          docker push "$image" | tee "$RUNNER_TEMP/schedule-hosting-push.log"
+          digest="$(sed -nE 's/^.* digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/schedule-hosting-push.log")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify the registry digest matches the tested image
+        id: verify
+        shell: bash
+        env:
+          CANDIDATE_DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="$IMAGE_REPOSITORY@$CANDIDATE_DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$(cat "$RUNNER_TEMP/schedule-hosting-image-id")"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+          docker run --rm --pull=never --network=none --entrypoint bash "$image" /usr/local/bin/verify-schedule-hosting-java
+          echo "digest=$CANDIDATE_DIGEST" >> "$GITHUB_OUTPUT"
+          printf 'Verified Schedule Hosting candidate `%s` from `%s`.\n' "$image" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

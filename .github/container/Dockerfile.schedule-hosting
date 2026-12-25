@@ -1,0 +1,9 @@
+# Docker Official Image, Jammy JRE. Copy only the digest-verified Java tree.
+FROM eclipse-temurin:21.0.13.1_2-jre-jammy@sha256:c49679030e6d840bd2ec87f6f0fe4bef44f788db4b80128c2b09f71563aa1a7f AS java
+FROM mcr.microsoft.com/playwright/python:v1.65.2-jammy@sha256:46f326bfdc573a03f8502f45190077ab6b96ebd44b2b74550a570c22c5b045a0
+
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+COPY --from=java /opt/java/openjdk /opt/java/openjdk
+COPY scripts/ci/verify-schedule-hosting-java.sh /usr/local/bin/verify-schedule-hosting-java
+RUN --network=none bash /usr/local/bin/verify-schedule-hosting-java
