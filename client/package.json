@@ -6,7 +6,7 @@
     "scripts": {
         "build": "npm run paraglide:compile && vite build",
         "build:production": "npm run paraglide:compile && dotenvx run --overload --env-file=.env.production -- vite build",
-        "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.worker.json --noEmit",
+        "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node node_modules/typescript-native/bin/tsc -p tsconfig.worker.json --noEmit",
         "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
         "ci:test:e2e": "env PATH=\"./node_modules/.bin:$PATH\" bash -lc 'npx playwright test' --",
         "ci:test:e2e:ui": "env PATH=\"./node_modules/.bin:$PATH\" bash -lc 'playwright test --ui' --",
@@ -139,8 +139,9 @@
         "svelte-check": "^4.8.2",
         "tailwindcss": "^4.3.3",
         "ts-prune": "^0.10.3",
-        "typescript": "^7.1.2",
+        "typescript": "6.0.3",
         "typescript-eslint": "^8.77.0",
+        "typescript-native": "npm:typescript@^7.1.2",
         "vite": "^8.4.5",
         "vitest": "5.1.2",
         "ws": "^8.23.4"
