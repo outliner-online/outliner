@@ -1,0 +1,138 @@
+name: Disposable 6285 Schedule Hosting image verification
+
+on:
+  push:
+    branches: ['dot/6285-ci-verify']
+
+permissions:
+  contents: read
+
+jobs:
+  verify-6285-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build the exact candidate from pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Contract source commit: %s\n' "$GITHUB_SHA"
+          context="$(mktemp -d "$RUNNER_TEMP/6285-context.XXXXXXXX")"
+          install -D .github/container/Dockerfile.schedule-hosting "$context/Dockerfile"
+          install -D scripts/ci/verify-schedule-hosting-java.sh "$context/scripts/ci/verify-schedule-hosting-java.sh"
+          cat "$context/Dockerfile"
+          sha256sum "$context/Dockerfile" "$context/scripts/ci/verify-schedule-hosting-java.sh"
+          docker build --platform linux/amd64 --pull --no-cache \
+            --iidfile "$RUNNER_TEMP/6285-image-id" "$context"
+          docker image inspect --format 'Candidate image {{.Id}} ({{.Os}}/{{.Architecture}})' \
+            "$(cat "$RUNNER_TEMP/6285-image-id")"
+      - name: Run the cold contract and failure controls inside that image
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$(mktemp -d "$RUNNER_TEMP/6285-source.XXXXXXXX")"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$source"
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          vendor_hosts=(api.adoptium.net adoptium.net github.com release-assets.githubusercontent.com
+                        objects.githubusercontent.com registry-1.docker.io auth.docker.io)
+          host_overrides=()
+          for host in "${vendor_hosts[@]}"; do
+            host_overrides+=(--add-host "$host:127.0.0.1")
+          done
+
+          docker run --rm -i --pull never "${host_overrides[@]}" \
+            --mount "type=bind,source=$source,target=/checkout" \
+            --mount "type=bind,source=$node_home,target=/ci-node,readonly" \
+            --workdir /checkout --env "BLOCKED_JAVA_SOURCE_HOSTS=${vendor_hosts[*]}" \
+            --entrypoint bash "$(cat "$RUNNER_TEMP/6285-image-id")" -se <<'CONTAINER'
+          set -euo pipefail
+          export PATH="/ci-node/bin:$PATH"
+          export PLAYWRIGHT_BROWSERS_PATH=/ms-playwright PYTHONDONTWRITEBYTECODE=1 CI=true
+          export RUNNER_TOOL_CACHE="$(mktemp -d)"
+          export FIREBASE_EMULATORS_PATH="$(mktemp -d)"
+          unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy
+
+          # Check normal consumer name resolution and TCP without sending traffic to these hosts.
+          python3 - <<'PY'
+          import os
+          import socket
+
+          for host in os.environ["BLOCKED_JAVA_SOURCE_HOSTS"].split():
+              addresses = {result[4][0] for result in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+              assert addresses == {"127.0.0.1"}, (host, addresses)
+              try:
+                  with socket.create_connection((host, 443), timeout=3):
+                      raise RuntimeError(f"{host}:443 was reachable")
+              except ConnectionRefusedError:
+                  print(f"Unavailable inside candidate: {host}:443")
+          PY
+
+          node --version
+          bash /usr/local/bin/verify-schedule-hosting-java
+          java -version
+
+          mismatch="$(mktemp -d)"
+          mkdir "$mismatch/bin"
+          cat > "$mismatch/bin/java" <<'JAVA'
+          #!/bin/sh
+          printf '%s\n' '    java.runtime.version = 17.0.1+1' '    java.vendor = Eclipse Adoptium'
+          JAVA
+          chmod +x "$mismatch/bin/java"
+          if JAVA_HOME="$mismatch" PATH="$mismatch/bin:$PATH" \
+            bash /usr/local/bin/verify-schedule-hosting-java > "$mismatch/probe.log" 2>&1; then
+            echo 'The Java verifier accepted the wrong runtime version.' >&2
+            exit 1
+          fi
+          cat "$mismatch/probe.log"
+          grep -F 'java.runtime.version = 17.0.1+1' "$mismatch/probe.log"
+
+          npm ci --no-audit --no-fund
+          npm ci --prefix client --no-audit --no-fund
+          npm ci --prefix functions --no-audit --no-fund
+          tools="$(mktemp -d)"
+          npm install --prefix "$tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
+          export PATH="$tools/node_modules/.bin:$PATH"
+          bash scripts/ci/install-schedule-hosting-browser.sh
+          python3 -m unittest scripts.tests.test_schedule_hosting_browser_runtime -v
+
+          run_contract() {
+            PATH="$PWD/scripts/tests/fixtures/schedule-browser-unavailable-bin:$PATH" \
+              SCHEDULE_HOSTING_DEPENDENCY_PROBE_MARKER="$1" SCHEDULE_HOSTING_REAL_CONTRACT=1 \
+              bash scripts/run-schedule-page-hosting-job.sh \
+                client/node_modules/.bin/playwright install-deps chromium -- \
+                python3 -m unittest \
+                  scripts.tests.test_schedule_hosting_browser_runtime.ScheduleHostingBrowserRuntime.test_verified_executable_reaches_clean_contract -v
+          }
+          evidence="$(mktemp -d)"
+          test -z "$(ls -A "$RUNNER_TOOL_CACHE")"
+          test -z "$(ls -A "$FIREBASE_EMULATORS_PATH")"
+          bash /usr/local/bin/verify-schedule-hosting-java
+          run_contract "$evidence/positive-apt"
+          test -s "$evidence/positive-apt"
+
+          # Keep the tests intact and introduce a real Hosting rewrite regression
+          # in the container's disposable source tree. The health function rejects POST with 405.
+          node <<'NODE'
+          const fs = require("node:fs");
+          const config = JSON.parse(fs.readFileSync("firebase.json", "utf8"));
+          const rewrite = config.hosting.rewrites.find(rule => rule.source === "/api/list-schedules");
+          if (rewrite?.function !== "listSchedules") throw new Error("Unexpected schedule rewrite");
+          rewrite.function = "health";
+          fs.writeFileSync("firebase.json", JSON.stringify(config));
+          NODE
+          status=0
+          run_contract "$evidence/negative-apt" 2>&1 | tee "$evidence/negative.log" || status=$?
+          test "$status" -eq 1
+          test -s "$evidence/negative-apt"
+          grep -F 'Received: 405' "$evidence/negative.log"
+          grep -F 'Script exited unsuccessfully (code 1)' "$evidence/negative.log"
+          echo 'The real Hosting rewrite regression failed the Playwright contract and propagated through Firebase.'
+          CONTAINER
