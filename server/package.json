@@ -6,7 +6,7 @@
     "main": "dist/server/src/index.js",
     "scripts": {
         "prebuild": "rm -rf dist",
-        "build": "tsc",
+        "build": "node node_modules/typescript-native/bin/tsc",
         "create-test-user": "node utils/create-test-user.js",
         "dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/log-service.ts",
         "start": "node dist/server/src/index.js",
@@ -96,7 +96,8 @@
         "ts-jest": "^29.4.15",
         "ts-node": "^10.9.2",
         "tsx": "^4.23.16",
-        "typescript": "^6.0.3",
+        "typescript": "6.0.3",
+        "typescript-native": "npm:typescript@^7.1.2",
         "y-websocket": "^3.1.0"
     }
 }

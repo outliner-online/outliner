@@ -39,7 +39,7 @@ async function exercise(t, mode, seconds, ready) {
     const output = join(dir, "windows-localhost-readiness.json");
     const fifthRequests = [];
     const hits = [0, 0, 0, 0, 0];
-    const holdNextSweep = mode === "truncated" || mode === "reset";
+    const holdNextSweep = mode === "empty" || mode === "truncated" || mode === "reset";
     const probeTargets = new Set();
     const firstSweep = new Set();
     let heldFirst = false;
@@ -158,7 +158,6 @@ for (const mode of ["healthy", "retry", "redirect"]) {
 
 for (const [mode, expected, seconds = 2] of [
     ["error", { result: "non-200", statusCode: 503 }],
-    ["empty", { result: "non-200", statusCode: 204 }],
     ["hang", { result: "timeout" }, 5],
     ["stall", { result: "timeout" }, 5],
     ["late", { result: "timeout" }, 1],
@@ -193,14 +192,18 @@ test("held sweep rejects stale successes from the first four services", () => {
     assert.throws(() => assertIncompleteSweep(stale), /unexpected sample in held sweep/);
 });
 
-for (const mode of ["reset", "truncated"]) {
+for (const [mode, expected] of [
+    ["empty", { result: "non-200", statusCode: 204 }],
+    ["reset", { result: "transport" }],
+    ["truncated", { result: "transport" }],
+]) {
     test("four of five must fail: " + mode, async t => {
         // Allow a full 3s probe plus retry progress. Only the independent
         // probes can establish fixture health and classify the original fault.
         const { probes } = await exercise(t, mode, 5, false);
         assert.deepEqual(probes, [
             ...Array(4).fill({ result: "ok", statusCode: 200 }),
-            { result: "transport" },
+            expected,
         ]);
     });
 }
