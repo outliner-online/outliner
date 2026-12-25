@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-expected_version='21.0.13.1+2'
+expected_version='21.0.13.1+2-LTS'
 if [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" || "$(command -v java)" != "$JAVA_HOME/bin/java" ]]; then
   echo "Schedule Hosting requires the image-owned Java on PATH." >&2
   exit 1
