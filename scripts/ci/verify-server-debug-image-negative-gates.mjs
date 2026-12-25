@@ -447,52 +447,13 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
         per_page: "100",
     });
     for (let poll = 0; poll < maxPolls && now() < deadlineAt; poll++) {
-        const runs = [];
-        const ids = new Set();
-        let total;
-        for (let page = 1; page <= 3; page++) {
-            let response;
-            try {
-                response = await github(
-                    `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?${query}&page=${page}`,
-                );
-            } catch (error) {
-                if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
-                throw new Error(`${scenario}: discovery unavailable: ${error.message}`);
-            }
-            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
-            // The filtered listing's total_count is authoritative. Require
-            // consistent counts and complete, nonoverlapping pages.
-            if (
-                !Number.isSafeInteger(response?.total_count) || response.total_count < 0
-                || (total !== undefined && total !== response.total_count)
-                || !Array.isArray(response.workflow_runs)
-                || response.workflow_runs.length !== Math.min(100, response.total_count - runs.length)
-            ) {
-                throw new Error(`${scenario}: discovery inconclusive: incomplete or malformed listing`);
-            }
-            total = response.total_count;
-            for (const run of response.workflow_runs) {
-                if (
-                    !run || !Number.isSafeInteger(run.id) || run.id <= 0 || ids.has(run.id)
-                    || typeof run.display_title !== "string" || typeof run.head_branch !== "string"
-                    || typeof run.event !== "string" || typeof run.path !== "string"
-                    || !Number.isFinite(Date.parse(run.created_at))
-                ) {
-                    throw new Error(`${scenario}: discovery inconclusive: malformed or duplicate listing record`);
-                }
-                if (Date.parse(run.created_at) < match.dispatchedAfter) {
-                    throw new Error(`${scenario}: discovery inconclusive: stale listing record`);
-                }
-                ids.add(run.id);
-                runs.push(run);
-            }
-            if (runs.length === total) break;
-        }
-        if (runs.length !== total) {
-            throw new Error(`${scenario}: discovery inconclusive: listing exceeds three pages`);
-        }
-        const run = findMatchingRun(runs, match);
+        const runs = await observeDiscoveryListing(github, repository, query, match, {
+            deadlineAt,
+            now,
+            scenario,
+            detail,
+        });
+        const run = runs && findMatchingRun(runs, match);
         if (run) return run;
         await waitWithinDeadline(
             wait,
@@ -505,6 +466,49 @@ async function waitForRun(github, repository, diagnosticRef, match, { deadlineAt
     }
     if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
     throw new Error(`${scenario}: discovery request bound exhausted after ${maxPolls} polls: ${detail}`);
+}
+
+async function observeDiscoveryListing(github, repository, query, match, { deadlineAt, now, scenario, detail }) {
+    // A partial listing belongs only to this observation. The next poll
+    // starts again at page one with a fresh count and set of run IDs.
+    const runs = [];
+    const ids = new Set();
+    let total;
+    for (let page = 1; page <= 3; page++) {
+        let response;
+        try {
+            response = await github(
+                `/repos/${repository}/actions/workflows/${diagnosticWorkflow}/runs?${query}&page=${page}`,
+            );
+        } catch (error) {
+            if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+            if (error instanceof SyntaxError) return undefined; // Malformed JSON body.
+            throw new Error(`${scenario}: discovery unavailable: ${error.message}`);
+        }
+        if (now() >= deadlineAt) throw observationDeadlineError(scenario, detail);
+        if (
+            !Number.isSafeInteger(response?.total_count) || response.total_count < 0 || response.total_count > 300
+            || (total !== undefined && total !== response.total_count)
+            || !Array.isArray(response.workflow_runs)
+            || response.workflow_runs.length !== Math.min(100, response.total_count - runs.length)
+        ) return undefined;
+
+        total = response.total_count;
+        for (const run of response.workflow_runs) {
+            if (
+                !run || !Number.isSafeInteger(run.id) || run.id <= 0 || ids.has(run.id)
+                || !Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0
+                || typeof run.head_sha !== "string" || !run.head_sha
+                || typeof run.display_title !== "string" || typeof run.head_branch !== "string"
+                || typeof run.event !== "string" || typeof run.path !== "string"
+                || !Number.isFinite(Date.parse(run.created_at)) || Date.parse(run.created_at) < match.dispatchedAfter
+            ) return undefined;
+            ids.add(run.id);
+            runs.push(run);
+        }
+        if (runs.length === total) return runs;
+    }
+    return undefined;
 }
 
 function observedCompletionStage(scenario, run, response, previous) {
