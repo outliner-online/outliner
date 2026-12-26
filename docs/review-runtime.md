@@ -1,0 +1,30 @@
+# External review test runtime
+
+An authorized runner can prepare a private Outliner runtime on Linux with
+`node scripts/review-runtime.mjs prepare` from the product checkout. Use Node.js
+22 or newer, Java 21 or newer, the Firebase CLI version in
+`.firebase-tools-version` on PATH, and locked dependencies in
+`client/`, `server/`, and `functions/` (`npm ci` in each). Build the server
+with `npm run --prefix server build`. Install Playwright Chromium with
+`client/node_modules/.bin/playwright install chromium` or set
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to an absolute executable path.
+Provide its normal system libraries. Prewarm the Firebase emulator cache
+with `firebase setup:emulators:firestore` and `firebase setup:emulators:storage`.
+An existing cache can be selected with `FIREBASE_EMULATORS_PATH`.
+
+Successful preparation exits zero and writes one JSON object to stdout with
+`version: 1`, `status: "ready"`, the Firebase `project`, and runtime
+`endpoints`. The `server` and `undo` objects each contain `command`, `args`,
+`cwd`, and an `env` overlay. Execute the command with that argv and working
+directory and apply the overlay after the runner's environment. Each writes
+its native JSON test report to the path in `report`. Treat the exit codes and reports as the
+test outcomes. The `release` object uses the same invocation format with no
+environment overlay. Invoke it in a finally block after the tests complete.
+Preparation failure exits nonzero and reports diagnostics on stderr.
+
+Each invocation prepares its own checkout-local temporary workspace and
+loopback services. Keep the checkout and built prerequisites available until
+release. The release command waits for that runtime's cleanup. A runtime's
+directory and endpoints should be treated as worker-local test resources.
+Run the concurrent isolation and failure regression with
+`node --test scripts/tests/review-runtime.test.mjs`.

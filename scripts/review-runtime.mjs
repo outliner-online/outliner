@@ -1,0 +1,427 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+    accessSync,
+    closeSync,
+    constants,
+    cpSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    openSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const entry = fileURLToPath(import.meta.url);
+const root = fileURLToPath(new URL("..", import.meta.url));
+const host = "127.0.0.1";
+const services = ["auth", "firestore", "hosting", "functions", "storage", "hub", "logging", "eventarc", "tasks",
+    "firestoreWebsocket", "client", "server"];
+const serverCase = "preserves attribution and revokes authority across processes, transitions and UID reuse";
+const undoCase = "undo reverses the last edit, and both buttons track the history";
+const socketName = "release.sock";
+const [action, runtimeArg] = process.argv.slice(2);
+
+function check(command, args) {
+    const result = spawnSync(command, args, { encoding: "utf8", cwd: root, timeout: 15000 });
+    if (result.status !== 0) {
+        throw new Error(`Prerequisite failed: ${command} ${args.join(" ")}: ${result.stderr ?? result.error}`);
+    }
+    return result.stdout;
+}
+
+function prerequisites() {
+    if (process.platform !== "linux" || Number(process.versions.node.split(".")[0]) < 22) {
+        throw new Error("Review runtime requires Linux and Node.js 22 or newer");
+    }
+    for (const file of [
+        "client/node_modules/@playwright/test/index.mjs",
+        "client/node_modules/vite/dist/node/index.js",
+        "server/dist/server/src/index.js",
+        "server/node_modules/.bin/mocha",
+        "functions/node_modules/firebase-functions/package.json",
+    ]) accessSync(join(root, file), constants.R_OK);
+    check("bash", ["scripts/require-java-21.sh"]);
+    check("bash", ["scripts/firebase-cli.sh", "--version"]);
+}
+
+function copyWorkspace(dir) {
+    const ignored = new Set([
+        "node_modules",
+        "logs",
+        "coverage",
+        "ydb",
+        "test-results",
+        "playwright-report",
+        ".svelte-kit",
+        ".vite",
+        "e2e-snapshots",
+        ".env.local",
+        ".env",
+        ".env.production",
+    ]);
+    for (const name of ["client", "shared", "functions"]) {
+        const source = join(root, name);
+        cpSync(source, join(dir, name), {
+            recursive: true,
+            filter: path => !ignored.has(path.slice(source.length + 1).split("/")[0]),
+        });
+        if (existsSync(join(source, "node_modules"))) {
+            symlinkSync(join(source, "node_modules"), join(dir, name, "node_modules"));
+        }
+    }
+    mkdirSync(join(dir, "server"));
+    for (const name of ["dist", "package.json", "tests", "src", "tsconfig.json"]) {
+        cpSync(join(root, "server", name), join(dir, "server", name), { recursive: true });
+    }
+    symlinkSync(join(root, "server/node_modules"), join(dir, "server/node_modules"));
+    mkdirSync(join(dir, "scripts/ci"), { recursive: true });
+    for (const name of ["run-server-test-command.sh", "ci/firefox-browser-home.cjs"]) {
+        cpSync(join(root, "scripts", name), join(dir, "scripts", name));
+    }
+    for (const name of ["firestore.rules", "firestore.indexes.json", "storage.rules"]) {
+        cpSync(join(root, name), join(dir, name));
+    }
+    mkdirSync(join(dir, "build"));
+}
+
+async function reservePorts() {
+    const sockets = [];
+    try {
+        const ports = {};
+        for (const name of services) {
+            const socket = createServer();
+            sockets.push(socket);
+            socket.listen(0, host);
+            await once(socket, "listening");
+            ports[name] = socket.address().port;
+        }
+        return {
+            ports,
+            release: () => Promise.all(sockets.map(socket => new Promise(resolve => socket.close(resolve)))),
+        };
+    } catch (error) {
+        for (const socket of sockets) socket.close();
+        throw error;
+    }
+}
+
+function settings(dir, ports, project) {
+    const endpoint = Object.fromEntries(services.map(name => [name, `${host}:${ports[name]}`]));
+    const env = {
+        OUTLINER_REVIEW_RUNTIME: dir,
+        NODE_ENV: "test",
+        TMPDIR: join(dir, "tmp"),
+        USE_FIREBASE_EMULATOR: "true",
+        GCLOUD_PROJECT: project,
+        GOOGLE_CLOUD_PROJECT: project,
+        FIREBASE_PROJECT_ID: project,
+        FIREBASE_AUTH_EMULATOR_HOST: endpoint.auth,
+        FIRESTORE_EMULATOR_HOST: endpoint.firestore,
+        FIREBASE_STORAGE_EMULATOR_HOST: endpoint.storage,
+        VITE_FIREBASE_PROJECT_ID: project,
+        VITE_FIREBASE_AUTH_DOMAIN: `${project}.firebaseapp.com`,
+        VITE_FIREBASE_STORAGE_BUCKET: `${project}.appspot.com`,
+        VITE_FIREBASE_EMULATOR_HOST: host,
+        VITE_FIREBASE_AUTH_EMULATOR_HOST: endpoint.auth,
+        VITE_AUTH_EMULATOR_PORT: String(ports.auth),
+        VITE_FIRESTORE_EMULATOR_PORT: String(ports.firestore),
+        VITE_STORAGE_EMULATOR_PORT: String(ports.storage),
+        VITE_FIREBASE_FUNCTIONS_URL: `http://${endpoint.hosting}`,
+        VITE_YJS_PORT: String(ports.server),
+        VITE_YJS_API_URL: `http://${endpoint.server}`,
+        VITE_YJS_WS_URL: `ws://${endpoint.server}`,
+        VITE_HOST: host,
+        TEST_PORT: String(ports.client),
+        PLAYWRIGHT_SINGLE_SPEC_RUN: "false",
+        PLAYWRIGHT_JSON_OUTPUT_NAME: join(dir, "undo-report.json"),
+        E2E_DISABLE_AUTO_SNAPSHOT: "1",
+        E2E_DISABLE_COVERAGE: "1",
+        SERVER_TEST_FILES_ONLY: "1",
+    };
+    const chromium = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+    if (chromium) env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = resolve(root, chromium);
+    return { endpoint, env };
+}
+
+// Inherit tool and locale settings without accepting ambient application or
+// Firebase configuration from the worker.
+function toolEnv() {
+    return Object.fromEntries(
+        Object.entries(process.env).filter(([name]) =>
+            /^(PATH|HOME|LANG|LC_.*|JAVA_HOME|FIREBASE_EMULATORS_PATH|PLAYWRIGHT_BROWSERS_PATH|CI)$/.test(name)
+        ),
+    );
+}
+
+async function supervise(dir) {
+    let releaseServer;
+    const children = [];
+    let stopping = false;
+    function start(name, command, args, cwd, env) {
+        const log = join(dir, `${name}.log`);
+        const fd = openSync(log, "w");
+        try {
+            const child = spawn(command, args, {
+                cwd,
+                env,
+                detached: true,
+                stdio: ["ignore", fd, fd],
+            });
+            const service = { child, name, log };
+            child.on("error", error => service.error = error);
+            children.push(service);
+            return child;
+        } finally {
+            closeSync(fd);
+        }
+    }
+    function signal(sig) {
+        for (const { child } of children) {
+            if (!child.pid) continue;
+            try {
+                process.kill(-child.pid, sig);
+            } catch (error) {
+                if (error.code !== "ESRCH") throw error;
+            }
+        }
+    }
+    async function cleanup() {
+        releaseServer?.close();
+        signal("SIGTERM");
+        await Promise.race([
+            delay(5000, undefined, { ref: false }),
+            Promise.all(children.map(({ child }) =>
+                child.exitCode !== null || child.signalCode || !child.pid
+                    ? Promise.resolve()
+                    : once(child, "exit")
+            )),
+        ]);
+        signal("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+    }
+    async function stop(exitCode, socket) {
+        if (stopping) return;
+        stopping = true;
+        try {
+            await cleanup();
+            socket?.end("released\n");
+            process.exitCode = exitCode;
+        } catch (error) {
+            socket?.end(`${error.message}\n`);
+            process.exitCode = 1;
+        }
+    }
+    process.on("SIGTERM", () => void stop(1));
+    process.on("SIGINT", () => void stop(1));
+    process.on("disconnect", () => {
+        if (!published) void stop(1);
+    });
+    let published = false;
+    const verifyChildren = () => {
+        for (const { child, error, log, name } of children) {
+            if (error || child.exitCode !== null || child.signalCode) {
+                throw new Error(
+                    `${name} exited during setup: ${error ?? child.exitCode ?? child.signalCode}\n${
+                        readFileSync(log, "utf8").slice(-6000)
+                    }`,
+                );
+            }
+        }
+    };
+    async function ready(label, probe) {
+        const until = Date.now() + 120000;
+        while (!stopping && Date.now() < until) {
+            verifyChildren();
+            if (await probe().catch(() => false)) return;
+            await delay(250);
+        }
+        verifyChildren();
+        const logs = children.map(({ name, log }) => `${name}:\n${readFileSync(log, "utf8").slice(-4000)}`);
+        throw new Error(`Timed out waiting for ${label}\n${logs.join("\n")}`);
+    }
+    const get = (url, options = {}) => fetch(url, { ...options, signal: AbortSignal.timeout(3000) });
+
+    try {
+        copyWorkspace(dir);
+        mkdirSync(join(dir, "tmp"));
+        const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
+        const reservation = await reservePorts();
+        const { ports } = reservation;
+        const { endpoint, env } = settings(dir, ports, project);
+        const config = JSON.parse(readFileSync(join(root, "firebase.emulator.json"), "utf8"));
+        for (const name of services.slice(0, -3)) config.emulators[name] = { host, port: ports[name] };
+        config.emulators.firestore.websocketPort = ports.firestoreWebsocket;
+        config.emulators.singleProjectMode = true;
+        writeFileSync(join(dir, "firebase.json"), JSON.stringify(config));
+        const worker = { ...toolEnv(), TMPDIR: env.TMPDIR };
+        const testEnv = { ...worker, ...env };
+        await reservation.release();
+
+        start("firebase", "bash", [
+            join(root, "scripts/firebase-cli.sh"),
+            "emulators:start",
+            "--only",
+            "auth,firestore,hosting,functions,storage",
+            "--project",
+            project,
+            "--config",
+            "firebase.json",
+        ], dir, worker);
+
+        await ready("Firebase services", async () => {
+            const hub = await (await get(`http://${endpoint.hub}/emulators`)).json();
+            if (!services.slice(0, 5).every(name => hub[name]?.port === ports[name])) return false;
+            const [auth, firestore, hosting] = await Promise.all([
+                get(`http://${endpoint.auth}/identitytoolkit.googleapis.com/v1/projects/${project}/accounts:batchGet`, {
+                    headers: { Authorization: "Bearer owner" },
+                }),
+                get(`http://${endpoint.firestore}/v1/projects/${project}/databases/(default)/documents/reviewReadiness`,
+                    {
+                        headers: { Authorization: "Bearer owner" },
+                    }),
+                get(`http://${endpoint.hosting}/api/health`),
+            ]);
+            return auth.ok && firestore.ok && hosting.ok && (await hosting.json()).status === "OK";
+        });
+
+        const server = join(dir, "server");
+        start("server", process.execPath, ["dist/server/src/index.js"], server, {
+            ...testEnv,
+            LISTEN_HOST: host,
+            PORT: String(ports.server),
+            DATABASE_PATH: join(dir, "database"),
+            ORIGIN_ALLOWLIST: `http://${endpoint.client}`,
+            ALLOW_TEST_ACCESS: "true",
+            DISABLE_JOB_SCHEDULER: "true",
+        });
+        const client = join(dir, "client");
+        start("client", "bash", [
+            "-c",
+            'npm run paraglide:compile && exec "$@"',
+            "review-client",
+            process.execPath,
+            join(root, "scripts/review-runtime-vite.mjs"),
+            join(client, "node_modules/vite/dist/node/index.js"),
+        ], client, testEnv);
+
+        await ready("Outliner server and browser application", async () => {
+            const [backend, app] = await Promise.all([
+                get(`http://${endpoint.server}/health`),
+                get(`http://${endpoint.client}/`),
+            ]);
+            return backend.ok && (await backend.json()).firebase === "ready"
+                && app.ok && (await app.text()).includes('data-testid="sveltekit-shell"');
+        });
+
+        // Launch once to catch missing browser executables and system libraries
+        // before publishing a runnable contract.
+        const browserCheck = start("browser-check", process.execPath, [
+            "--input-type=module",
+            "-e",
+            `import { chromium } from "@playwright/test";
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, timeout: 15000 });
+await browser.close();`,
+        ], client, testEnv);
+        const [browserStatus] = await once(browserCheck, "exit");
+        if (browserStatus !== 0) verifyChildren();
+        children.pop();
+
+        process.chdir(dir);
+        releaseServer = createServer(socket => void stop(0, socket));
+        releaseServer.listen(socketName);
+        await once(releaseServer, "listening");
+
+        const serverReport = join(dir, "server-report.json");
+        const invocation = (cwd, command, report, args) => ({ cwd, command, args, env, report });
+        const contract = {
+            version: 1,
+            status: "ready",
+            project,
+            endpoints: endpoint,
+            server: invocation(dir, "bash", serverReport, [
+                "scripts/run-server-test-command.sh",
+                "tests/agent-accounts.emulator.ts",
+                "--grep",
+                `^agent accounts with Auth and Firestore emulators ${serverCase}$`,
+                "--reporter",
+                "json",
+                "--reporter-option",
+                `output=${serverReport}`,
+            ]),
+            undo: invocation(client, process.execPath, env.PLAYWRIGHT_JSON_OUTPUT_NAME, [
+                "node_modules/@playwright/test/cli.js",
+                "test",
+                "e2e/new/und-toolbar-undo-redo-6f0ad251.spec.ts",
+                "--project=new-5",
+                "--grep",
+                undoCase,
+                "--workers=1",
+                "--retries=0",
+            ]),
+            release: { cwd: root, command: process.execPath, args: [entry, "release", dir] },
+        };
+        verifyChildren();
+        published = true;
+        process.send({ contract }, error => {
+            if (error) void stop(1);
+            else process.disconnect();
+        });
+    } catch (error) {
+        await stop(1);
+        if (process.connected) process.send({ error: error.message }, () => process.disconnect());
+    }
+}
+
+async function prepare() {
+    prerequisites();
+    const dir = mkdtempSync(join(root, ".review-runtime-"));
+    let supervisor;
+    try {
+        supervisor = spawn(process.execPath, [entry, "supervise", dir], {
+            detached: true,
+            stdio: ["ignore", "ignore", "ignore", "ipc"],
+        });
+        const interrupt = () => supervisor.kill();
+        process.once("SIGTERM", interrupt);
+        process.once("SIGINT", interrupt);
+        const result = await Promise.race([
+            once(supervisor, "message").then(([message]) => message),
+            once(supervisor, "exit").then(([status]) => ({ error: `Supervisor exited (${status})` })),
+        ]);
+        process.removeListener("SIGTERM", interrupt);
+        process.removeListener("SIGINT", interrupt);
+        if (!result.contract) throw new Error(result.error);
+        supervisor.unref();
+        console.log(JSON.stringify(result.contract));
+    } catch (error) {
+        if (!supervisor?.pid) rmSync(dir, { recursive: true, force: true });
+        throw error;
+    }
+}
+
+async function release(dir) {
+    process.chdir(dir);
+    const socket = createConnection(socketName);
+    socket.setTimeout(15000, () => socket.destroy(new Error("Release timed out")));
+    let response = "";
+    for await (const data of socket) response += data;
+    if (response !== "released\n") throw new Error(response || "Runtime did not confirm release");
+}
+
+try {
+    if (action === "prepare" && !runtimeArg) await prepare();
+    else if (action === "release" && runtimeArg) await release(runtimeArg);
+    else if (action === "supervise" && runtimeArg && process.send) await supervise(runtimeArg);
+    else throw new Error("Usage: node scripts/review-runtime.mjs prepare | release <runtime-directory>");
+} catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+}
