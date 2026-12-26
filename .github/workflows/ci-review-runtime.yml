@@ -40,6 +40,7 @@ jobs:
           node --test --test-reporter=spec
           scripts/tests/review-runtime-ports.test.mjs
           scripts/tests/review-runtime-directory.test.mjs
+          scripts/tests/review-runtime-diagnostics.test.mjs
           scripts/tests/review-runtime-release.test.mjs
           scripts/tests/review-runtime.test.mjs
       - name: Verify the same contract with separate short scratch assignments

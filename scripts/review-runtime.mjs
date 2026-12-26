@@ -18,6 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
     assertRuntimeDirectory,
+    firebaseCrashSummary,
     pinDirectory,
     removeRuntimeDirectory,
     reviewScratch,
@@ -156,6 +157,7 @@ async function supervise(dir) {
     let firebaseTmpFd;
     let reservation;
     let allocation;
+    let ports;
     const allocationSignal = new AbortController();
     const children = [];
     let stopping = false;
@@ -245,10 +247,12 @@ async function supervise(dir) {
     const verifyChildren = () => {
         for (const { child, error, log, name } of children) {
             if (error || child.exitCode !== null || child.signalCode) {
+                const tail = readFileSync(log, "utf8").slice(-6000);
+                const unexpected = name === "firebase" && child.exitCode === 2
+                    && tail.includes("An unexpected error has occurred.");
+                const detail = unexpected ? `Firebase CLI cause: ${firebaseCrashSummary(workspaceFd, ports)}` : tail;
                 throw new Error(
-                    `${name} exited during setup: ${error ?? child.exitCode ?? child.signalCode}\n${
-                        readFileSync(log, "utf8").slice(-6000)
-                    }`,
+                    `${name} exited during setup: ${error ?? child.exitCode ?? child.signalCode}\n${detail}`,
                 );
             }
         }
@@ -278,7 +282,7 @@ async function supervise(dir) {
         const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
         reservation = portReservation({ scratch });
         allocation = reservation.allocate(services, host, allocationSignal.signal);
-        const ports = await allocation;
+        ports = await allocation;
         if (stopping) return;
         const { endpoint, env } = settings(dir, ports, project);
         const config = JSON.parse(readFileSync(join(root, "firebase.emulator.json"), "utf8"));
