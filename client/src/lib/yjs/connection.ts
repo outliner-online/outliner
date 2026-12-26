@@ -12,6 +12,7 @@ import { bindRoomScope, roomScope, watchRevocation } from "../../auth/accountSco
 import { userManager } from "../../auth/UserManager";
 import { isOnPrem } from "../deployment";
 import { createPersistence, TimeoutError, waitForSync } from "../yjsPersistence";
+import { JournalProvider } from "./journalProvider";
 import { projectRoomPath, tableRoomPath } from "./roomPath";
 import {
     deleteRoomPersistenceError,
@@ -394,7 +395,8 @@ export async function setupProviderForRoom(
     };
 
     const wsBase = getWsBase();
-    const provider = new HocuspocusProvider({
+    const Provider = room === `projects/${projectId}` ? JournalProvider : HocuspocusProvider;
+    const provider = new Provider({
         url: constructWsUrl(wsBase, room),
         name: room,
         document: doc,
