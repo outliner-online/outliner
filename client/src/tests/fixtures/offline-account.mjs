@@ -1,7 +1,5 @@
 // Vite-only Playwright entry. Use the same Auth instance and provider as the editor.
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import * as encoding from "lib0/encoding";
-import { writeSyncStep1 } from "y-protocols/sync";
 import * as Y from "yjs";
 import { userManager } from "../../auth/UserManager";
 import { connectProjectDoc } from "../../lib/yjs/connection";
@@ -59,12 +57,17 @@ window.offlineFixture = {
     attached: () => provider.isAttached,
     read: () => doc.getArray("offlineEdits").toArray().sort(),
     edit: value => doc.getArray("offlineEdits").push([value]),
-    retry() {
-        // A peer asking from an empty vector forces the provider to resend the same structs.
-        const encoder = encoding.createEncoder();
-        encoding.writeVarString(encoder, provider.configuration.name);
-        encoding.writeVarUint(encoder, 0);
-        writeSyncStep1(encoder, new Y.Doc());
-        provider.onMessage(new MessageEvent("message", { data: encoding.toUint8Array(encoder) }));
+    async retry(offlineEdit) {
+        const disconnected = new Promise(resolve => {
+            const onDisconnect = () => {
+                provider.off("disconnect", onDisconnect);
+                resolve();
+            };
+            provider.on("disconnect", onDisconnect);
+        });
+        provider.disconnect();
+        await disconnected;
+        doc.getArray("offlineEdits").push([offlineEdit]);
+        await provider.connect();
     },
 };

@@ -1,5 +1,7 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { expect } from "chai";
+import { mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
 import sinon from "sinon";
 import WebSocket from "ws";
 import * as Y from "yjs";
@@ -35,13 +37,19 @@ const waitForClose = (socket: WebSocket) =>
 
 describe("production WebSocket Origin policy", () => {
     let port: number;
+    let dataDir: string;
+    const settings = ["DISABLE_PERSISTENCE", "DISABLE_JOB_SCHEDULER", "ALLOW_TEST_ACCESS"] as const;
+    const saved = new Map<string, string | undefined>();
     let shutdown: () => Promise<void>;
     let checkAccessStub: sinon.SinonStub;
     let verifyTokenStub: sinon.SinonStub;
     const providers: HocuspocusProvider[] = [];
 
     beforeEach(async () => {
-        process.env.DISABLE_PERSISTENCE = "true";
+        for (const key of settings) saved.set(key, process.env[key]);
+        delete process.env.DISABLE_PERSISTENCE;
+        process.env.DISABLE_JOB_SCHEDULER = "true";
+        dataDir = await mkdtemp(path.join(process.cwd(), ".ws-origin-"));
         process.env.ALLOW_TEST_ACCESS = "false";
         checkAccessStub = sinon.stub().resolves(false);
         verifyTokenStub = sinon.stub().rejects(new Error("invalid token (test stub)"));
@@ -49,6 +57,7 @@ describe("production WebSocket Origin policy", () => {
         const config = loadConfig({
             PORT: "0",
             LOG_LEVEL: "silent",
+            DATABASE_PATH: dataDir,
             ORIGIN_ALLOWLIST: productionOrigin,
             TRUST_PROXY_HEADERS: "true",
             TRUSTED_PROXY_HOPS: "1",
@@ -67,10 +76,16 @@ describe("production WebSocket Origin policy", () => {
 
     afterEach(async () => {
         for (const provider of providers.splice(0)) provider.destroy();
-        await shutdown?.();
-        sinon.restore();
-        delete process.env.DISABLE_PERSISTENCE;
-        delete process.env.ALLOW_TEST_ACCESS;
+        try {
+            await shutdown?.();
+        } finally {
+            for (const [key, value] of saved) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+            sinon.restore();
+            if (dataDir) await rm(dataDir, { recursive: true, force: true });
+        }
     });
 
     it("synchronizes the demo room from the allowed production Origin and a non-loopback IP", async () => {
