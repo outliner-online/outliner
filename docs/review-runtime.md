@@ -28,6 +28,13 @@ under `/tmp` that is removed on release or failed preparation. Keep the
 checkout and built prerequisites available until
 release. The release command waits for that runtime's cleanup. A runtime's
 directory and endpoints should be treated as worker-local test resources.
+Cooperating reviews under the same worker user claim each candidate loopback
+port in a private per-user directory under `/tmp` before probing that port.
+The claim lasts through probe handoff and service cleanup. If a process outside the provider takes a port,
+service startup still fails normally. Abrupt termination of the supervisor
+can leave claims behind.
+Run the focused port handoff test with
+`node --test scripts/tests/review-runtime-ports.test.mjs`.
 Run the concurrent isolation and failure regression with
 `node --test scripts/tests/review-runtime.test.mjs`. It prepares both healthy
 runtimes and a failing preparation in a deeply nested checkout, then reruns

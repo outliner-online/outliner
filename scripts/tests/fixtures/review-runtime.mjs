@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { existsSync, watch } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 const dependencyDirectories = ["client", "server", "functions", "shared"];
 
@@ -29,6 +30,7 @@ export async function deepCheckout(root, t) {
     await mkdir(join(checkout, "scripts/ci"), { recursive: true });
     for (const name of [
         "scripts/review-runtime.mjs",
+        "scripts/review-runtime-ports.mjs",
         "scripts/review-runtime-vite.mjs",
         "scripts/require-java-21.sh",
         "scripts/firebase-cli.sh",
@@ -69,4 +71,53 @@ export async function firebaseIpc(runtime) {
     assert.equal(info.mode & 0o777, 0o700);
     assert.ok(Buffer.byteLength(join(tmp, "fire_emu_0123456789abcdef.sock")) <= 107);
     return tmp;
+}
+
+export async function waitForFile(path, signal) {
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const check = () => {
+        if (existsSync(path)) resolve();
+    };
+    const abort = () => reject(signal.reason);
+    const watcher = watch(dirname(path), check);
+    watcher.on("error", reject);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+        check();
+        await promise;
+    } finally {
+        signal.removeEventListener("abort", abort);
+        watcher.close();
+    }
+}
+
+export async function browserPreparationBarrier(t) {
+    const directory = await mkdtemp("/tmp/outliner-review-barrier-");
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const reached = join(directory, "reached");
+    const released = join(directory, "released");
+    const shellQuote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    const pause = `
+        import { writeFile } from "node:fs/promises";
+        import { waitForFile } from ${JSON.stringify(import.meta.url)};
+        await writeFile(${JSON.stringify(reached)}, "");
+        await waitForFile(${JSON.stringify(released)}, AbortSignal.timeout(120000));
+    `;
+    // Only the failing preparation sees this PATH. The real Firebase stack is
+    // ready when it calls this command. Pause before the browser launch timeout
+    // starts, then run normal client preparation and the missing-browser check.
+    await writeFile(join(directory, "npm"), `#!/bin/bash
+set -e
+if [ "$#" -eq 2 ] && [ "$1" = run ] && [ "$2" = paraglide:compile ]; then
+    ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(pause)}
+fi
+export PATH=${shellQuote(process.env.PATH)}
+exec npm "$@"
+`, { mode: 0o700 });
+    return {
+        path: `${directory}:${process.env.PATH}`,
+        reached: signal => waitForFile(reached, signal),
+        release: () => writeFile(released, ""),
+    };
 }

@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { deepCheckout, firebaseIpc } from "./fixtures/review-runtime.mjs";
+import { browserPreparationBarrier, deepCheckout, firebaseIpc } from "./fixtures/review-runtime.mjs";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -29,6 +29,12 @@ async function firestore(runtime, marker, write) {
         ...(write && { method: "PATCH", body: JSON.stringify({ fields: { marker: { stringValue: marker } } }) }),
         signal: AbortSignal.timeout(5000),
     });
+}
+
+async function assertMarker(runtime, marker) {
+    const response = await firestore(runtime, marker);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).fields.marker.stringValue, marker);
 }
 
 async function runTests(runtime) {
@@ -80,22 +86,24 @@ test(
             return contract;
         }
 
+        const barrier = await browserPreparationBarrier(t);
+        const waiting = new AbortController();
+        const healthy = [start(), start()];
+        const failed = assert.rejects(start({
+            PATH: barrier.path,
+            PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: join(checkout, "missing-chromium"),
+        }), error => {
+            assert.equal(error.code, 1);
+            assert.equal(error.stdout, "");
+            assert.match(error.stderr, /browser-check exited during setup/);
+            return true;
+        });
         try {
-            const results = await Promise.allSettled([
-                start(),
-                start(),
-                assert.rejects(start({ PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: join(checkout, "missing-chromium") }),
-                    error => {
-                        assert.equal(error.code, 1);
-                        assert.equal(error.stdout, "");
-                        assert.match(error.stderr, /browser-check exited during setup/);
-                        return true;
-                    }),
+            const [a, b] = await Promise.race([
+                Promise.all([...healthy, barrier.reached(AbortSignal.any([waiting.signal, t.signal]))]),
+                failed.then(() => assert.fail("Failing preparation completed before the barrier was released")),
             ]);
-            const failed = results.find(result => result.status === "rejected");
-            if (failed) throw failed.reason;
-            const [a, b] = results.map(result => result.value);
-            assert.deepEqual(await directories(), [basename(a.server.cwd), basename(b.server.cwd)].sort());
+            assert.equal((await directories()).length, originalDirectories.length + 3);
             assert.notEqual(a.project, b.project);
             const [ipcA, ipcB] = await Promise.all([firebaseIpc(a), firebaseIpc(b)]);
             assert.notEqual(ipcA, ipcB);
@@ -107,6 +115,12 @@ test(
             assert.equal((await firestore(b, markerB, true)).status, 200);
             assert.equal((await firestore(a, markerB)).status, 404);
             assert.equal((await firestore(b, markerA)).status, 404);
+            await assertMarker(b, markerB);
+
+            await barrier.release();
+            await failed;
+            assert.deepEqual(await directories(), [basename(a.server.cwd), basename(b.server.cwd)].sort());
+            await assertMarker(b, markerB);
 
             await runTests(a);
             await runTests(b);
@@ -117,9 +131,7 @@ test(
             await assert.rejects(fetch(`http://${a.endpoints.client}/`, { signal: AbortSignal.timeout(5000) }));
 
             assert.deepEqual(await directories(), [basename(b.server.cwd)]);
-            const surviving = await firestore(b, markerB);
-            assert.equal(surviving.status, 200);
-            assert.equal((await surviving.json()).fields.marker.stringValue, markerB);
+            await assertMarker(b, markerB);
             assert.equal((await fetch(`http://${b.endpoints.client}/`, { signal: AbortSignal.timeout(5000) })).status,
                 200);
             await runTests(b);
@@ -127,8 +139,14 @@ test(
             active.delete(b);
             await assert.rejects(stat(ipcB), { code: "ENOENT" });
         } finally {
-            await Promise.all([...active].map(contract => invoke(contract.release)));
-            assert.deepEqual(await directories(), originalDirectories);
+            waiting.abort();
+            try {
+                await barrier.release();
+            } finally {
+                await Promise.allSettled([...healthy, failed]);
+                await Promise.all([...active].map(contract => invoke(contract.release)));
+                assert.deepEqual(await directories(), originalDirectories);
+            }
         }
     },
 );

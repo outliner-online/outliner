@@ -18,6 +18,7 @@ import { createConnection, createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { portReservation } from "./review-runtime-ports.mjs";
 
 const entry = fileURLToPath(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -92,27 +93,6 @@ function copyWorkspace(dir) {
     mkdirSync(join(dir, "build"));
 }
 
-async function reservePorts() {
-    const sockets = [];
-    try {
-        const ports = {};
-        for (const name of services) {
-            const socket = createServer();
-            sockets.push(socket);
-            socket.listen(0, host);
-            await once(socket, "listening");
-            ports[name] = socket.address().port;
-        }
-        return {
-            ports,
-            release: () => Promise.all(sockets.map(socket => new Promise(resolve => socket.close(resolve)))),
-        };
-    } catch (error) {
-        for (const socket of sockets) socket.close();
-        throw error;
-    }
-}
-
 function settings(dir, ports, project) {
     const endpoint = Object.fromEntries(services.map(name => [name, `${host}:${ports[name]}`]));
     const env = {
@@ -164,9 +144,13 @@ function toolEnv() {
 async function supervise(dir) {
     let releaseServer;
     let firebaseTmp;
+    let reservation;
+    let allocation;
+    const allocationSignal = new AbortController();
     const children = [];
     let stopping = false;
     function start(name, command, args, cwd, env) {
+        if (stopping) throw new Error("Review runtime is stopping");
         const log = join(dir, `${name}.log`);
         const fd = openSync(log, "w");
         try {
@@ -196,21 +180,29 @@ async function supervise(dir) {
     }
     async function cleanup() {
         releaseServer?.close();
+        allocationSignal.abort();
+        await allocation?.catch(() => {});
+        await reservation?.closeProbes();
+        const exited = Promise.all(children.map(({ child }) =>
+            child.exitCode !== null || child.signalCode || !child.pid
+                ? Promise.resolve()
+                : once(child, "exit")
+        ));
         signal("SIGTERM");
-        await Promise.race([
-            delay(5000, undefined, { ref: false }),
-            Promise.all(children.map(({ child }) =>
-                child.exitCode !== null || child.signalCode || !child.pid
-                    ? Promise.resolve()
-                    : once(child, "exit")
-            )),
-        ]);
+        await Promise.race([delay(5000, undefined, { ref: false }), exited]);
         signal("SIGKILL");
+        await Promise.race([
+            exited,
+            delay(5000, undefined, { ref: false }).then(() => {
+                throw new Error("Review runtime services did not stop; port leases retained");
+            }),
+        ]);
         try {
             rmSync(dir, { recursive: true, force: true });
         } finally {
             if (firebaseTmp) rmSync(firebaseTmp, { recursive: true, force: true });
         }
+        reservation?.releaseLeases();
     }
     async function stop(exitCode, socket) {
         if (stopping) return;
@@ -261,8 +253,10 @@ async function supervise(dir) {
         // have a 107-byte pathname limit, even when the checkout path is valid.
         firebaseTmp = mkdtempSync("/tmp/outliner-review-ipc-");
         const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
-        const reservation = await reservePorts();
-        const { ports } = reservation;
+        reservation = portReservation();
+        allocation = reservation.allocate(services, host, allocationSignal.signal);
+        const ports = await allocation;
+        if (stopping) return;
         const { endpoint, env } = settings(dir, ports, project);
         const config = JSON.parse(readFileSync(join(root, "firebase.emulator.json"), "utf8"));
         for (const name of services.slice(0, -3)) config.emulators[name] = { host, port: ports[name] };
@@ -271,7 +265,7 @@ async function supervise(dir) {
         writeFileSync(join(dir, "firebase.json"), JSON.stringify(config));
         const worker = toolEnv();
         const testEnv = { ...worker, ...env };
-        await reservation.release();
+        await reservation.closeProbes();
 
         start("firebase", "bash", [
             join(root, "scripts/firebase-cli.sh"),
@@ -342,6 +336,7 @@ await browser.close();`,
         if (browserStatus !== 0) verifyChildren();
         children.pop();
 
+        if (stopping) return;
         process.chdir(dir);
         releaseServer = createServer(socket => void stop(0, socket));
         releaseServer.listen(socketName);
