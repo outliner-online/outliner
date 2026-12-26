@@ -81,7 +81,7 @@ it.each(["private-room", "demo"])("isolates offline sync for %s through account 
     server.on("update", update => Y.applyUpdate(peer, update));
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(server));
 
-    // Feed a real sync step 1 and inspect the provider's actual outbound step 2.
+    // Inspect the actual outbound handshake response and independently queued writes.
     function submit(client: typeof alice) {
         const socket = client.provider.configuration.websocketProvider.webSocket as unknown as OfflineSocket;
         socket.readyState = 1;
@@ -89,12 +89,15 @@ it.each(["private-room", "demo"])("isolates offline sync for %s through account 
         encoding.writeVarString(request, room);
         encoding.writeVarUint(request, 0);
         sync.writeSyncStep1(request, server);
+        const start = socket.frames.length;
         client.provider.onMessage(new MessageEvent("message", { data: encoding.toUint8Array(request) }));
-        const reply = decoding.createDecoder(socket.frames.at(-1)!);
-        expect(decoding.readVarString(reply)).toBe(room);
-        expect(decoding.readVarUint(reply)).toBe(0);
-        expect(decoding.readVarUint(reply)).toBe(sync.messageYjsSyncStep2);
-        return decoding.readVarUint8Array(reply);
+        return socket.frames.slice(start).map((frame, index) => {
+            const reply = decoding.createDecoder(frame);
+            expect(decoding.readVarString(reply)).toBe(room);
+            expect(decoding.readVarUint(reply)).toBe(0);
+            expect(decoding.readVarUint(reply)).toBe(index === 0 ? sync.messageYjsSyncStep2 : sync.messageYjsUpdate);
+            return decoding.readVarUint8Array(reply);
+        });
     }
 
     const bob = await open();
@@ -102,7 +105,9 @@ it.each(["private-room", "demo"])("isolates offline sync for %s through account 
     Y.applyUpdate(bob.doc, Y.encodeStateAsUpdate(server), bob.provider);
     bob.doc.getArray().push(["bob"]);
     expect(bob.doc.getArray().toArray()).toEqual(["server", "bob"]);
-    Y.applyUpdate(server, submit(bob));
+    const bobUpdates = submit(bob);
+    expect(bobUpdates).toHaveLength(2);
+    for (const update of bobUpdates) Y.applyUpdate(server, update);
     expect(server.getArray().toArray()).toEqual(["server", "bob"]);
     expect(peer.getArray().toArray()).toEqual(["server", "bob"]);
     account.change();
@@ -115,7 +120,8 @@ it.each(["private-room", "demo"])("isolates offline sync for %s through account 
     account.change("alice");
     const restored = await open();
     expect(restored.doc.getArray().toArray()).toEqual(["pending"]);
-    const update = submit(restored);
+    const [update, ...later] = submit(restored);
+    expect(later).toEqual([]);
     for (let i = 0; i < 2; i++) {
         Y.applyUpdate(server, update);
         expect(server.getArray().toArray().sort()).toEqual(["bob", "pending", "server"]);

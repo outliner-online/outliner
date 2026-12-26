@@ -1,5 +1,5 @@
 import { SQLite } from "@hocuspocus/extension-sqlite";
-import type { fetchPayload, onLoadDocumentPayload, storePayload } from "@hocuspocus/server";
+import { type fetchPayload, IncomingMessage, type onLoadDocumentPayload, type storePayload } from "@hocuspocus/server";
 import type Database from "better-sqlite3";
 import * as Y from "yjs";
 import { openDocumentDatabase } from "./document-database.js";
@@ -118,11 +118,16 @@ export class JournalPersistence extends SQLite {
             .run(name, Buffer.from(data));
     }
 
-    private combine(snapshot: Uint8Array, records: StoredEvidence[]): Uint8Array {
+    private combine(snapshot: Uint8Array, records: StoredEvidence[], incoming?: Uint8Array): Uint8Array {
         const doc = new Y.Doc();
         try {
             Y.applyUpdate(doc, snapshot);
             for (const record of records) Y.applyUpdate(doc, record.update);
+            if (incoming) {
+                const { decoder } = new IncomingMessage(incoming);
+                Y.readUpdate(decoder, doc);
+                if (decoder.pos !== incoming.length) throw new Error("Invalid trailing Yjs update data");
+            }
             // Yjs includes pending structs and delete sets in this encoding.
             return Y.encodeStateAsUpdate(doc);
         } finally {
@@ -195,9 +200,8 @@ export class JournalPersistence extends SQLite {
                     .get(documentName) as { last: number; }).last + 1;
             const receivedAt = submission.receivedAt ?? Date.now();
             const principalUnknown = Number(submission.principal === null);
-            const evidence = { ...submission, sequence, receivedAt, principalUnknown, update };
             // Validate the update against recoverable state before accepting it.
-            this.combine(baseline, [...this.records(db, documentName, this.boundary(db, documentName)), evidence]);
+            this.combine(baseline, this.records(db, documentName, this.boundary(db, documentName)), update);
             if (!current) this.writeSnapshot(db, documentName, baseline);
             db.prepare("INSERT INTO document_journal_boundaries (name) VALUES (?) ON CONFLICT(name) DO NOTHING")
                 .run(documentName);

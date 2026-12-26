@@ -1,5 +1,6 @@
 // Test-only IPC host. No catalog HTTP endpoint is added to the application.
 import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ function catalogService() {
     );
 }
 async function room<T>(name: string, action: (doc: Y.Doc) => T | Promise<T>): Promise<T> {
-    const connection = await server.hocuspocus.openDirectConnection(name, {});
+    const connection = await server.hocuspocus.openDirectConnection(name);
     try {
         return await action(connection.document as unknown as Y.Doc);
     } finally {
@@ -105,6 +106,21 @@ async function snapshot(projectId: string, tableId: string, persisted: boolean) 
 let releaseDemoTables: (() => void) | undefined;
 
 async function dispatch(command: string, input: Record<string, any>) {
+    if (command === "grantOfflineAccess") {
+        await getFirestore().collection("projectUsers").doc(input.projectId).set({
+            accessibleUserIds: input.uids,
+        });
+        return;
+    }
+    if (command === "offlineJournal") {
+        const name = `projects/${input.projectId}`;
+        const { records } = server.persistence!.readJournal(input.projectId, name);
+        return room(name, doc => ({
+            pending: doc.store.pendingStructs !== null,
+            text: Project.fromDoc(doc).findPage(input.pageId)?.items.at(0)?.text,
+            records: records.map(({ update, ...record }) => ({ ...record, bytes: Array.from(update) })),
+        }));
+    }
     if (command === "offlineEdits") {
         return room(`projects/${input.projectId}`, doc => doc.getArray<string>("offlineEdits").toArray().sort());
     }

@@ -30,6 +30,9 @@ const { MockHocuspocusProvider, getIdToken, refreshToken } = vi.hoisted(() => {
     class MockHocuspocusProvider {
         static instances: MockHocuspocusProvider[] = [];
         configuration: { url: string; name: string; document: unknown; token: unknown; };
+        get document() {
+            return this.configuration.document;
+        }
         awareness = new FakeAwareness();
         isSynced = false;
         disconnect = () => {};

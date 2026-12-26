@@ -9,6 +9,9 @@ import * as Y from "yjs";
 // Enhanced mock for HocuspocusProvider to simulate WebSocket connections in tests
 class MockHocuspocusProvider {
     public doc: Y.Doc;
+    get document() {
+        return this.doc;
+    }
     public awareness: Awareness;
     public isSynced: boolean = false;
     public name: string;
