@@ -2,7 +2,10 @@ import { expect, test } from "@playwright/test";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { login, stackFor } from "./helpers";
+
+registerCoverageHooks();
 
 test("an open outline follows an MCP reorder with its nested child", async ({ page }, info) => {
     const stack = stackFor(info);
