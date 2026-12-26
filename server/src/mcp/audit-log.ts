@@ -34,6 +34,8 @@ export interface McpAuditEntry {
      * caller whose access was revoked after an authorized creation).
      */
     creationOutcome?: "created" | "unknown" | "not_created";
+    /** Durable candidate-room preparation when the Table was never published. */
+    tablePreparation?: "stored" | "unknown";
     /**
      * True when this attempt was an operationId replay: the mutation
      * itself ran on an earlier request, and this one only observed the
@@ -62,6 +64,7 @@ export function recordMcpAudit(entry: McpAuditEntry): void {
         newRevision,
         applied,
         creationOutcome,
+        tablePreparation,
         replayed,
     } = entry;
     logger.info({
@@ -78,6 +81,7 @@ export function recordMcpAudit(entry: McpAuditEntry): void {
         newRevision,
         applied,
         creationOutcome,
+        tablePreparation,
         replayed,
         timestamp: new Date().toISOString(),
     }, "mcp_audit");
