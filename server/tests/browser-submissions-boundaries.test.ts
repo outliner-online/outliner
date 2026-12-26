@@ -40,6 +40,7 @@ describe("production WebSocket journal durability and payload boundaries", funct
         const writer = server.connect(room, cookie);
         const peer = server.connect(room, cookie);
         await Promise.all([waitFor(writer.provider, "synced"), waitFor(peer.provider, "synced")]);
+        if (writer.provider.hasUnsyncedChanges) await waitFor(writer.provider, "unsyncedChanges");
         const local = new Y.Doc();
         const text = new Y.Text();
         const parent = change(local, () => local.getMap("pages").set("one", text));

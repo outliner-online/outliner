@@ -2,6 +2,9 @@ import { expect, type Page, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { CatalogBrowserServer } from "../utils/catalogBrowserServer";
 import { configureCatalogPage } from "../utils/catalogBrowserUi";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
+
+registerCoverageHooks();
 
 const fixture = (page: Page, action: string, ...args: unknown[]) =>
     page.evaluate(([method, ...params]) => (globalThis as any).offlineFixture[method as string](...params), [action,
@@ -35,6 +38,8 @@ for (const demo of [false, true]) {
         const room = () => server.request("offlineEdits", { projectId });
         const sent: Buffer[] = [];
         let offline = true;
+        let dropAck = false;
+        let droppedAcks = 0;
         try {
             for (const client of [page, tab, peer]) await load(client, server.port);
             const a = await fixture(page, "create", alice);
@@ -65,6 +70,13 @@ for (const demo of [false, true]) {
                 await client.routeWebSocket(`ws://localhost:${server.port}/**`, socket => {
                     if (offline) return socket.close();
                     const remote = socket.connectToServer();
+                    remote.onMessage(data => {
+                        if (dropAck && Buffer.from(data).includes("outliner:submission-accepted:")) {
+                            droppedAcks++;
+                            return;
+                        }
+                        socket.send(data);
+                    });
                     socket.onMessage(data => {
                         sent.push(Buffer.from(data));
                         remote.send(data);
@@ -97,17 +109,18 @@ for (const demo of [false, true]) {
             await page.reload();
             await ready(page);
             await fixture(page, "login", alice);
+            dropAck = true;
             await fixture(page, "open", projectId);
             const expected = ["bob", pending, "server"];
             await expect.poll(room).toEqual(expected);
             await expect.poll(() => fixture(peer, "read")).toEqual(expected);
-            const deliveries = () => sent.filter(frame => frame.includes(pending)).length;
-            const before = deliveries();
-            expect(before).toBeGreaterThan(0);
-            await fixture(page, "retry");
-            await expect.poll(deliveries).toBeGreaterThan(before);
-            // A following mutation on the same socket forms a delivery barrier.
-            await fixture(page, "edit", "z");
+            const deliveries = () => sent.filter(frame => frame.includes(pending));
+            await expect.poll(() => droppedAcks).toBeGreaterThan(0);
+            const [original] = deliveries();
+            expect(deliveries()).toHaveLength(1);
+            dropAck = false;
+            await fixture(page, "retry", "z");
+            await expect.poll(deliveries).toEqual([original, original]);
             await expect.poll(room).toEqual([...expected, "z"]);
             await expect.poll(() => fixture(peer, "read")).toEqual([...expected, "z"]);
             expect(await fixture(page, "legacy", projectId, false)).toEqual(["legacy"]);
