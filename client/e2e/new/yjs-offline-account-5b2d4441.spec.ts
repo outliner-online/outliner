@@ -1,29 +1,16 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import { CatalogBrowserServer } from "../utils/catalogBrowserServer";
-import { configureCatalogPage } from "../utils/catalogBrowserUi";
+import {
+    captureOfflineSubmissions,
+    offlineFixture as fixture,
+    offlineReady as ready,
+    openOfflineRoom,
+} from "../utils/catalogBrowserUi";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 
 registerCoverageHooks();
-
-const fixture = (page: Page, action: string, ...args: unknown[]) =>
-    page.evaluate(([method, ...params]) => (globalThis as any).offlineFixture[method as string](...params), [action,
-        ...args]);
-
-async function load(page: Page, port: number) {
-    await configureCatalogPage(page, port);
-    await page.route("**/offline-account-fixture", route => route.fulfill({
-        contentType: "text/html",
-        body: '<script type="module" src="/src/tests/fixtures/offline-account.mjs"></script>',
-    }));
-    await page.goto("/offline-account-fixture");
-    await ready(page);
-}
-
-async function ready(page: Page) {
-    // Wait for UserManager's built-in test-mode sign-in before selecting isolated identities.
-    await page.waitForFunction(() => (globalThis as any).offlineFixture?.email() === "test@example.com");
-}
 
 for (const demo of [false, true]) {
     test(`offline account switch and retry in ${demo ? "demo" : "private room"}`, async ({ browser, page }, info) => {
@@ -32,57 +19,13 @@ for (const demo of [false, true]) {
         const peer = await browser.newPage();
         const tab = await page.context().newPage();
         const projectId = demo ? "demo" : randomUUID();
-        const alice = randomUUID() + "@example.test";
-        const bob = randomUUID() + "@example.test";
         const pending = "pending-" + randomUUID();
         const room = () => server.request("offlineEdits", { projectId });
-        const sent: Buffer[] = [];
-        let offline = true;
-        let dropAck = false;
-        let droppedAcks = 0;
         try {
-            for (const client of [page, tab, peer]) await load(client, server.port);
-            const a = await fixture(page, "create", alice);
-            const b = await fixture(peer, "create", bob);
-            expect(a).not.toEqual(b);
-            if (!demo) {
-                const response = await page.request.patch(
-                    `http://127.0.0.1:58080/v1/projects/outliner-d57b0/databases/(default)/documents/projectUsers/${projectId}`,
-                    {
-                        headers: { Authorization: "Bearer owner" },
-                        data: {
-                            fields: {
-                                accessibleUserIds: {
-                                    arrayValue: { values: [a, b].map(stringValue => ({ stringValue })) },
-                                },
-                            },
-                        },
-                    },
-                );
-                expect(response.ok()).toBe(true);
-            }
-            await fixture(peer, "open", projectId);
-            await expect.poll(() => fixture(peer, "synced")).toBe(true);
-            await fixture(peer, "edit", "server");
-            await expect.poll(room).toEqual(["server"]);
+            const { alice, bob } = await openOfflineRoom(server, page, peer, projectId, tab);
             await fixture(page, "legacy", projectId, true);
-            for (const client of [page, tab]) {
-                await client.routeWebSocket(`ws://localhost:${server.port}/**`, socket => {
-                    if (offline) return socket.close();
-                    const remote = socket.connectToServer();
-                    remote.onMessage(data => {
-                        if (dropAck && Buffer.from(data).includes("outliner:submission-accepted:")) {
-                            droppedAcks++;
-                            return;
-                        }
-                        socket.send(data);
-                    });
-                    socket.onMessage(data => {
-                        sent.push(Buffer.from(data));
-                        remote.send(data);
-                    });
-                });
-            }
+            const trace = await captureOfflineSubmissions(server.port, page, tab);
+            trace.offline = true;
             await fixture(page, "open", projectId);
             await fixture(page, "edit", pending);
             await expect.poll(() => fixture(tab, "email")).toBe(alice);
@@ -91,7 +34,7 @@ for (const demo of [false, true]) {
             await fixture(tab, "delayHydration", projectId);
             await fixture(page, "login", bob);
             await expect.poll(() => fixture(tab, "attached")).toBe(false);
-            offline = false;
+            trace.offline = false;
             expect(await fixture(tab, "resume")).toEqual(["AbortError", "refused", []]);
             await fixture(page, "open", projectId);
             await expect.poll(() => fixture(page, "read")).toEqual(["server"]);
@@ -103,22 +46,22 @@ for (const demo of [false, true]) {
                 await fixture(page, "open", projectId);
                 await expect.poll(() => fixture(page, "read")).toEqual(["bob", "server"]);
             } else await expect(fixture(page, "open", projectId)).rejects.toThrow("Authentication required");
-            expect(sent.some(frame => frame.includes("bob"))).toBe(true);
-            expect(sent.some(frame => frame.includes(pending) || frame.includes("legacy"))).toBe(false);
+            expect(trace.frames.some(frame => frame.includes("bob"))).toBe(true);
+            expect(trace.frames.some(frame => frame.includes(pending) || frame.includes("legacy"))).toBe(false);
             expect(await room()).toEqual(["bob", "server"]);
             await page.reload();
             await ready(page);
             await fixture(page, "login", alice);
-            dropAck = true;
+            trace.dropAck = true;
             await fixture(page, "open", projectId);
             const expected = ["bob", pending, "server"];
             await expect.poll(room).toEqual(expected);
             await expect.poll(() => fixture(peer, "read")).toEqual(expected);
-            const deliveries = () => sent.filter(frame => frame.includes(pending));
-            await expect.poll(() => droppedAcks).toBeGreaterThan(0);
+            const deliveries = () => trace.frames.filter(frame => frame.includes(pending));
+            await expect.poll(() => trace.droppedAcks).toBeGreaterThan(0);
             const [original] = deliveries();
             expect(deliveries()).toHaveLength(1);
-            dropAck = false;
+            trace.dropAck = false;
             await fixture(page, "retry", "z");
             await expect.poll(deliveries).toEqual([original, original]);
             await expect.poll(room).toEqual([...expected, "z"]);
@@ -131,3 +74,78 @@ for (const demo of [false, true]) {
         }
     });
 }
+
+test("automatic reconnect retains a dependency-blocked embedded page edit across restart",
+    async ({ browser, page }, info) => {
+        test.setTimeout(180000);
+        const server = await CatalogBrowserServer.start(info);
+        const peer = await browser.newPage();
+        const projectId = randomUUID();
+        try {
+            const { writerId, peerId } = await openOfflineRoom(server, page, peer, projectId);
+            const trace = await captureOfflineSubmissions(server.port, page);
+            const pageId = await fixture(page, "open", projectId, true);
+            const peerText = () => fixture(peer, "pageText", pageId);
+            const journal = () => server.request("offlineJournal", { projectId, pageId });
+            await expect.poll(peerText).toBe("base");
+            const live = await fixture(page, "append", pageId, "-live");
+            await expect.poll(peerText).toBe("base-live");
+            await expect.poll(() => fixture(page, "accepted")).toHaveLength(2);
+
+            trace.offline = true;
+            await fixture(page, "disconnect", true);
+            trace.withhold = await fixture(page, "append", pageId, "-parent");
+            const pending = await fixture(page, "append", pageId, "-child");
+            expect(trace.submissions).toHaveLength(2);
+            trace.offline = false;
+            await expect.poll(() => trace.submissions.length, { timeout: 15000 }).toBe(4);
+            const [initial, edit, parent, child] = trace.submissions;
+            const room = `projects/${projectId}`;
+            // Initial sync computes a diff. Its original ingress bytes are the
+            // provider's Step2 payload, while later edits have local update events.
+            expect(initial).toMatchObject({ room, type: messageYjsSyncStep2 });
+            expect([edit, parent, child]).toMatchObject(
+                [live, trace.withhold, pending].map(bytes => ({ room, bytes, type: messageYjsUpdate })),
+            );
+            expect(new Set(trace.submissions.map(frame => frame.submissionId)).size).toBe(4);
+            await expect.poll(() => fixture(page, "accepted")).toEqual([initial, edit, child].map(s => s.submissionId));
+            const ingress = ({ submissionId, bytes }: typeof child) => ({
+                submissionId,
+                bytes,
+                principal: writerId,
+                principalUnknown: false,
+                actorId: writerId,
+                actorType: "human",
+                source: "browser",
+            });
+            const before = await journal();
+            expect(before).toMatchObject({
+                text: "base-live",
+                pending: true,
+                records: [{ principal: peerId }, ingress(initial), ingress(edit), ingress(child)],
+            });
+            expect(await peerText()).toBe("base-live");
+
+            // Neither browser may repair missing server data during recovery.
+            trace.offline = true;
+            await fixture(page, "disconnect", true);
+            await fixture(peer, "disconnect");
+            await server.request("restart", {});
+            expect(await journal()).toEqual(before);
+            await fixture(peer, "connect");
+            await expect.poll(() => fixture(peer, "synced")).toBe(true);
+            expect(await peerText()).toBe("base-live");
+            trace.withhold = undefined;
+            trace.offline = false;
+            await expect.poll(peerText, { timeout: 15000 }).toBe("base-live-parent-child");
+            expect(trace.submissions.slice(4)).toEqual([parent]);
+            expect(await journal()).toEqual({
+                text: "base-live-parent-child",
+                pending: false,
+                records: [...before.records, expect.objectContaining(ingress(parent))],
+            });
+        } finally {
+            await peer.close();
+            await server.close();
+        }
+    });

@@ -30,6 +30,7 @@ export class ProductionOnPrem {
             port?: number;
             startupTimeout?: number;
             cleanupTimeout?: number;
+            entrypoint?: string;
             entrypointArgs?: string[];
             onListening?: (child: ChildProcess) => void | Promise<void>;
         } = {},
@@ -48,7 +49,7 @@ export class ProductionOnPrem {
                 "--loader",
                 "./tests/loaders/pin-server-deps.mjs",
                 "--no-warnings",
-                "src/index.ts",
+                this.options.entrypoint ?? "src/index.ts",
             ]),
         ], {
             cwd: path.resolve(import.meta.dirname, ".."),

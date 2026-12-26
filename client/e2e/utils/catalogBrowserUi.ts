@@ -1,4 +1,8 @@
+import { MessageType } from "@hocuspocus/provider";
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import * as decoding from "lib0/decoding";
+import { randomUUID } from "node:crypto";
+import { messageYjsSyncStep1 } from "y-protocols/sync";
 import { CatalogBrowserServer, type CatalogSnapshot } from "./catalogBrowserServer";
 import { SeedClient } from "./seedClient";
 import { SqlEditorHelper } from "./sqlEditorHelpers";
@@ -168,4 +172,92 @@ export async function authorCatalogFixture(page: Page, server: CatalogBrowserSer
         base,
         projectUrl: `${base}/${encodeURIComponent(pageName)}?isTest=true`,
     };
+}
+
+export const offlineFixture = (page: Page, action: string, ...args: unknown[]) =>
+    page.evaluate(([method, ...params]) => (globalThis as any).offlineFixture[method as string](...params), [action,
+        ...args]);
+
+async function loadOfflinePage(page: Page, port: number) {
+    await configureCatalogPage(page, port);
+    await page.route("**/offline-account-fixture", route => route.fulfill({
+        contentType: "text/html",
+        body: '<script type="module" src="/src/tests/fixtures/offline-account.mjs"></script>',
+    }));
+    await page.goto("/offline-account-fixture");
+    await offlineReady(page);
+}
+
+export async function offlineReady(page: Page) {
+    // Wait for UserManager's built-in test-mode sign-in before selecting isolated identities.
+    await page.waitForFunction(() => (globalThis as any).offlineFixture?.email() === "test@example.com");
+}
+
+export async function openOfflineRoom(
+    server: CatalogBrowserServer,
+    page: Page,
+    peer: Page,
+    projectId: string,
+    tab?: Page,
+) {
+    for (const client of tab ? [page, tab, peer] : [page, peer]) await loadOfflinePage(client, server.port);
+    const alice = randomUUID() + "@example.test";
+    const bob = randomUUID() + "@example.test";
+    const writerId = await offlineFixture(page, "create", alice);
+    const peerId = await offlineFixture(peer, "create", bob);
+    expect(writerId).not.toEqual(peerId);
+    if (projectId !== "demo") {
+        await server.request("grantOfflineAccess", { projectId, uids: [writerId, peerId] });
+    }
+    await offlineFixture(peer, "open", projectId);
+    await expect.poll(() => offlineFixture(peer, "synced")).toBe(true);
+    await offlineFixture(peer, "edit", "server");
+    await expect.poll(() => server.request("offlineEdits", { projectId })).toEqual(["server"]);
+    return { alice, bob, writerId, peerId };
+}
+
+function readSubmission(frame: Buffer) {
+    if (frame.length <= 1) return;
+    const decoder = decoding.createDecoder(frame);
+    const room = decoding.readVarString(decoder);
+    if (decoding.readVarUint(decoder) !== MessageType.Sync) return;
+    const type = decoding.readVarUint(decoder);
+    if (type === messageYjsSyncStep1) return;
+    const bytes = Array.from(decoding.readVarUint8Array(decoder));
+    if (decoding.hasContent(decoder)) return { room, type, bytes, submissionId: decoding.readVarString(decoder) };
+}
+
+export async function captureOfflineSubmissions(port: number, ...pages: Page[]) {
+    const trace = {
+        frames: [] as Buffer[],
+        submissions: [] as NonNullable<ReturnType<typeof readSubmission>>[],
+        offline: false,
+        dropAck: false,
+        droppedAcks: 0,
+        withhold: undefined as number[] | undefined,
+    };
+    for (const page of pages) {
+        await page.routeWebSocket(`ws://localhost:${port}/**`, socket => {
+            if (trace.offline) return socket.close();
+            const remote = socket.connectToServer();
+            remote.onMessage(data => {
+                if (trace.dropAck && Buffer.from(data).includes("outliner:submission-accepted:")) {
+                    trace.droppedAcks++;
+                    return;
+                }
+                socket.send(data);
+            });
+            socket.onMessage(data => {
+                const frame = Buffer.from(data);
+                trace.frames.push(frame);
+                const submission = readSubmission(frame);
+                if (submission) {
+                    trace.submissions.push(submission);
+                    if (trace.withhold && Buffer.from(submission.bytes).equals(Buffer.from(trace.withhold))) return;
+                }
+                remote.send(data);
+            });
+        });
+    }
+    return trace;
 }
