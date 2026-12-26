@@ -571,6 +571,133 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         });
     }
 
+    const scheduleFailures = ["disconnect", "observer"].flatMap(failure =>
+        ["retained", "membership removed", "grant revoked"].map(access => ({ failure, access }))
+    );
+    for (const { failure, access } of scheduleFailures) {
+        it(`preserves update_schedule_rule after ${failure} fails (${access})`, async () => {
+            const { readFile, rm } = await import("node:fs/promises");
+            const Y = await import("yjs");
+            const { loadConfig } = await import("../../src/config.js");
+            const { createDocumentLoader } = await import("../../src/persistence.js");
+            const { startServer } = await import("../../src/server.js");
+            const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+            const { rpcClient } = await import("../mcp-create-table-fixture.js");
+            const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+            const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+                "../server-create-table-fixture.js"
+            );
+            const grant = async () => {
+                const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+                return (await exchange(isolated, code).expect(200)).body;
+            };
+            const admitted = await grant(), replacement = await grant();
+            const projectId = "agent-" + randomUUID(), ruleId = "daily";
+            const room = "projects/" + projectId;
+            const acl = getFirestore().collection("projectUsers").doc(projectId);
+            const dir = tempDir();
+            const server = await startFixture(() =>
+                startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                    isolatedAgentMcp: true,
+                })
+            );
+            const audit = await acquireMcpLogDestination();
+            try {
+                await acl.set({ accessibleUserIds: [agentId], title: "Project " + projectId });
+                await seedProject(server.hocuspocus, projectId);
+                await withRoom(server.hocuspocus, room, doc => {
+                    doc.getMap("schedules").set(ruleId, new Y.Map(Object.entries({
+                        name: "Daily",
+                        targetTableId: "table-existing",
+                        sql: "INSERT INTO existing_table (id) VALUES ('original') RETURNING *",
+                        rrule: "FREQ=DAILY",
+                        dtstart: "2099-01-01T09:00:00",
+                        timezone: "UTC",
+                        enabled: false,
+                    })));
+                });
+                const mcp = rpcClient(server.server);
+                const bearer = admitted.access_token, requestId = randomUUID(), operationId = randomUUID();
+                const before = (await mcp.call("get_schedule", { projectId, ruleId }, { bearer })).payload;
+                const input = {
+                    projectId,
+                    ruleId,
+                    expectedRevision: before.revision,
+                    changes: { name: "After" },
+                    operationId,
+                };
+                const tool = "update_schedule_rule";
+                const load = createDocumentLoader(server.persistence!);
+                const initial = Y.encodeStateAsUpdate((await load(room))!);
+                const rejected = await mcp.call(tool, { ...input, expectedRevision: "stale" }, { bearer });
+                expect(rejected.payload.code).to.equal("stale_revision");
+                expect(Y.encodeStateAsUpdate((await load(room))!)).to.deep.equal(initial);
+
+                let disconnects = 0, observerFailures = 0;
+                server.hocuspocus.configuration.extensions.push({
+                    async afterLoadDocument({ documentName, document }) {
+                        if (documentName !== room || failure !== "observer") return;
+                        const rule = document.getMap<import("yjs").Map<unknown>>("schedules").get(ruleId)!;
+                        rule.observe(event => {
+                            if (!event.keysChanged.has("name")) return;
+                            observerFailures++;
+                            throw new Error("private observer failure");
+                        });
+                    },
+                    // The final connection runs this hook after SQLite has stored the update.
+                    async onDisconnect({ documentName }) {
+                        if (documentName !== room) return;
+                        disconnects++;
+                        if (access === "membership removed") await acl.update({ accessibleUserIds: [] });
+                        if (access === "grant revoked") await manage("delete", grantId(admitted)).expect(204);
+                        if (failure === "disconnect") throw new Error("private cleanup failure");
+                    },
+                });
+                const first = await mcp.call(tool, input, { bearer, requestId });
+                const committed = (await load(room))!;
+                expect(committed.getMap("schedules").toJSON()[ruleId].name).to.equal("After");
+                if (access === "retained") {
+                    expect(first.payload).to.include({ applied: true, replayed: false });
+                } else {
+                    expect(first.result.isError).to.equal(true);
+                    expect(first.result).not.to.have.property("structuredContent");
+                    expect(first.payload).to.deep.equal({
+                        code: "forbidden",
+                        error: "Project is inaccessible",
+                        requestId,
+                    });
+                }
+                if (access === "membership removed") await acl.update({ accessibleUserIds: [agentId] });
+                const replay = await mcp.call(tool, input, { bearer: replacement.access_token });
+                expect(replay.payload).to.include({ applied: false, replayed: true, priorRevision: before.revision });
+                expect(replay.payload.diff.name).to.deep.equal({ before: "Daily", after: "After" });
+                expect(disconnects).to.equal(1);
+                expect(observerFailures).to.equal(failure === "observer" ? 1 : 0);
+                expect(Y.encodeStateAsUpdate((await load(room))!)).to.deep.equal(Y.encodeStateAsUpdate(committed));
+                await audit.wait();
+                const rows = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+                    .filter(row => row.event === "mcp_audit" && row.operationId === operationId);
+                expect(rows).to.have.length(3);
+                expect(rows[0]).to.include({ outcome: "stale_revision", applied: false, replayed: false });
+                expect(rows[1]).to.include({
+                    requestId,
+                    tool,
+                    outcome: access === "retained" ? "success" : "forbidden",
+                    uidFingerprint: createHash("sha256").update(agentId).digest("hex").slice(0, 12),
+                    applied: true,
+                    replayed: false,
+                    newRevision: replay.payload.revision,
+                });
+                expect(rows[2]).to.include({ outcome: "success", applied: false, replayed: true });
+            } finally {
+                audit.release();
+                await stopTestServer(server);
+                await acl.delete();
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
     it("guards agent MCP membership, stored authors, effects, error context and replay disclosure", async () => {
         const { checkContainerAccess } = await import("../../src/access-control.js");
         const { loadConfig } = await import("../../src/config.js");

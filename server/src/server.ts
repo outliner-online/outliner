@@ -31,7 +31,7 @@ import { localMcpDiagnosticsConfig } from "./mcp/local-diagnostics.js";
 import { createMcpRouter } from "./mcp/mcp-api.js";
 import { OutlinerReadService } from "./mcp/outliner-read-service.js";
 import { OutlinerRelationService } from "./mcp/relation-service.js";
-import { OutlinerScheduleService } from "./mcp/schedule-service.js";
+import { acknowledgeScheduleStore, OutlinerScheduleService } from "./mcp/schedule-service.js";
 import { OutlinerTableCreationService } from "./mcp/table-creation.js";
 import { UpdateGridPresentationTool } from "./mcp/update-grid-presentation-tool.js";
 import { getMetrics, recordMessage } from "./metrics.js";
@@ -46,7 +46,7 @@ import { ViewObservationService } from "./notifications/view-observation.js";
 import { WebPushDeliveryAdapter } from "./notifications/web-push-delivery.js";
 import { getOAuthFirebaseWebConfig } from "./oauth/authorize-page.js";
 import { createOAuthRouter } from "./oauth/oauth-api.js";
-import { createDocumentStore, createPersistence } from "./persistence.js";
+import { createDocumentLoader, createDocumentStore, createPersistence } from "./persistence.js";
 import { createProjectDirectoryRouter } from "./project-directory-api.js";
 import { getDefaultProjectDirectoryProvider, type ProjectDirectoryProvider } from "./project-directory-provider.js";
 import { parseRoom } from "./room-validator.js";
@@ -420,6 +420,9 @@ export async function startServer(
             },
             async onStoreDocument(data: import("@hocuspocus/server").onStoreDocumentPayload<ConnectionContext>) {
                 if (persistence) {
+                    // Hocuspocus awaits the SQLite extension's checkpoint before
+                    // this hook, and skips this hook when the checkpoint throws.
+                    acknowledgeScheduleStore(data);
                     await handleStoreDocumentForSchedules(
                         data,
                         persistence.db,
@@ -603,7 +606,7 @@ export async function startServer(
                     return undefined;
                 }
             },
-        }),
+        }, persistence ? createDocumentLoader(persistence) : undefined),
         // One long-lived instance: its replay window spans MCP requests.
         new CreateTableTool(tableCreation, checkMcpAccess),
         // One long-lived instance: its replay window spans MCP requests.

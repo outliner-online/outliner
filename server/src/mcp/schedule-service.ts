@@ -1,4 +1,4 @@
-import type { Hocuspocus } from "@hocuspocus/server";
+import type { Hocuspocus, onStoreDocumentPayload } from "@hocuspocus/server";
 import { loadModule, parseSync } from "libpg-query";
 import { DateTime } from "luxon";
 import * as Y from "yjs";
@@ -10,10 +10,11 @@ import {
     validateScheduleRuleSql,
     validateScheduleRuleTimezone,
 } from "../../../shared/src/services/scheduleRuleValidation.js";
+import type { DocumentLoader } from "../persistence.js";
 import { computeNextRunAt, computeOccurrencesAfter } from "../scheduler/schedule-indexer.js";
 import { agentProjectAuthority } from "./agent-project-authority.js";
-import { McpReadError } from "./mcp-error.js";
-import { assertRevision, IdempotencyCache, revisionOf } from "./mutation-contract.js";
+import { McpEffectError, McpReadError } from "./mcp-error.js";
+import { assertRevision, IdempotencyCache, type MutationResult, revisionOf } from "./mutation-contract.js";
 
 await loadModule();
 
@@ -102,6 +103,41 @@ export interface ScheduleCandidate {
     lastRunAt?: string;
     sqlAliasPolicyVersion?: number;
 }
+interface ScheduleUpdateReceipt extends MutationResult {
+    ruleId: string;
+    priorRevision: string;
+    diff: Record<string, { before: unknown; after: unknown; }>;
+    validation: Awaited<ReturnType<OutlinerScheduleService["validate"]>>;
+}
+
+// DirectConnection.disconnect passes its own context to the immediate store.
+// A different connection's store in the same room cannot acknowledge this one.
+const pendingStores = new WeakMap<object, (doc: Y.Doc) => void>();
+
+export function acknowledgeScheduleStore({ lastContext, document }: onStoreDocumentPayload) {
+    pendingStores.get(lastContext)?.(document);
+}
+
+interface ScheduleWrite {
+    clientID: number;
+    start: number;
+    fields: [string, unknown][];
+    receipt?: ScheduleUpdateReceipt;
+}
+
+function containsScheduleWrite(doc: Y.Doc, write: ScheduleWrite) {
+    const { clientID, start, fields, receipt } = write;
+    if (!receipt || Y.getState(doc.store, clientID) < start + fields.length) return false;
+    const rule = doc.getMap<Y.Map<Stored>>("schedules").get(receipt.ruleId);
+    // Each scalar map assignment creates one Yjs item. Check every original
+    // item, including the SQL policy update, even if another writer set the
+    // same value. Scheduler telemetry is independent of these assignments.
+    return !!rule && fields.every(([field, value], index) => {
+        const item = Y.getItem(doc.store, Y.createID(clientID, start + index));
+        return !item.deleted && item.parent === rule && item.parentSub === field && rule.get(field) === value;
+    });
+}
+
 interface SchedulePreviewer {
     previewScheduleRule(
         uid: string,
@@ -189,18 +225,30 @@ export class OutlinerScheduleService {
         private readonly canAccess: (uid: string, projectId: string) => Promise<boolean>,
         private readonly previewer?: SchedulePreviewer,
         private readonly cursorReader?: ScheduleCursorReader,
+        private readonly loadDocument?: DocumentLoader,
     ) {}
 
-    private async withProject<T>(uid: string, projectId: string, fn: (doc: Y.Doc) => T | Promise<T>): Promise<T> {
+    private async withProject<T>(
+        uid: string,
+        projectId: string,
+        fn: (doc: Y.Doc) => T | Promise<T>,
+        onStored?: (doc: Y.Doc) => void,
+    ): Promise<T> {
         if (!ID.test(projectId)) throw new McpReadError("invalid_argument", "Invalid project ID");
         if (!await this.canAccess(uid, projectId)) throw new McpReadError("forbidden", "Project is inaccessible");
-        const connection = await this.hocuspocus.openDirectConnection(`projects/${projectId}`, { context: { uid } });
+        const context = { context: { uid } };
+        const connection = await this.hocuspocus.openDirectConnection(`projects/${projectId}`, context);
         try {
             const agent = agentProjectAuthority.getStore();
             if (agent) await agent.authorize(projectId);
             return await fn(connection.document as unknown as Y.Doc);
         } finally {
-            await connection.disconnect();
+            if (onStored) pendingStores.set(context, onStored);
+            try {
+                await connection.disconnect();
+            } finally {
+                pendingStores.delete(context);
+            }
         }
     }
 
@@ -590,6 +638,62 @@ export class OutlinerScheduleService {
         }
     }
 
+    private async withScheduleUpdate(
+        uid: string,
+        projectId: string,
+        update: (
+            doc: Y.Doc,
+            apply: (receipt: ScheduleUpdateReceipt, rule: Y.Map<Stored>, changes: Record<string, unknown>) => void,
+        ) => Promise<ScheduleUpdateReceipt>,
+    ) {
+        let write: ScheduleWrite | undefined;
+        const attempt = (doc: Y.Doc) =>
+            update(doc, (receipt, rule, changes) => {
+                const fields = Object.entries(changes);
+                const { clientID } = doc;
+                doc.transact(() => {
+                    const start = Y.getState(doc.store, clientID);
+                    try {
+                        for (const [field, value] of fields) rule.set(field, value as Stored);
+                    } finally {
+                        // A partial write reserves the operation ID but has no receipt.
+                        if (Y.getState(doc.store, clientID) > start) write = { clientID, start, fields };
+                    }
+                    // Capture completion before Yjs calls observers, which can throw.
+                    if (write) write.receipt = receipt;
+                });
+            });
+        let confirmed = false;
+        let recovered = false;
+        try {
+            const result = await this.withProject(uid, projectId, attempt, doc => {
+                // The disconnect's store started after our transaction. A Yjs
+                // item still live at acknowledgement was in that checkpoint.
+                if (write) confirmed = containsScheduleWrite(doc, write);
+            });
+            if (!write || !this.loadDocument) return { result, recovered };
+        } catch (error) {
+            if (!write) throw error;
+            recovered = true;
+        }
+
+        // A resolved disconnect alone is insufficient: Hocuspocus swallows
+        // store failures. Only read back when the checkpoint wasn't witnessed.
+        if (!confirmed && write.receipt && this.loadDocument) {
+            recovered = true;
+            let stored: Y.Doc | undefined;
+            try {
+                stored = await this.loadDocument(`projects/${projectId}`);
+                if (stored && containsScheduleWrite(stored, write)) confirmed = true;
+            } catch {
+                // Unreadable evidence leaves the effect unknown.
+            } finally {
+                stored?.destroy();
+            }
+        }
+        return { result: confirmed ? write.receipt : undefined, recovered };
+    }
+
     async update(
         uid: string,
         projectId: string,
@@ -614,10 +718,10 @@ export class OutlinerScheduleService {
             ruleId,
             dryRun ? undefined : operationId,
         );
-        const { result, replayed } = await this.idempotency.run(
+        const { result: outcome, replayed } = await this.idempotency.run(
             key,
             () =>
-                this.withProject(uid, projectId, async doc => {
+                this.withScheduleUpdate(uid, projectId, async (doc, apply) => {
                     const rule = doc.getMap<Y.Map<Stored>>("schedules").get(ruleId);
                     if (!rule) throw new McpReadError("not_found", "Schedule not found");
                     const before = this.snapshot(ruleId, rule);
@@ -642,6 +746,16 @@ export class OutlinerScheduleService {
                     if (!validation.accepted) {
                         throw new McpReadError("validation_failed", "Schedule validation failed", { validation });
                     }
+                    const receipt = {
+                        ruleId,
+                        applied: !dryRun,
+                        priorRevision,
+                        revision: dryRun ? priorRevision : revisionOf(candidate),
+                        diff: Object.fromEntries(
+                            Object.entries(changes).map(([field, after]) => [field, { before: before[field], after }]),
+                        ),
+                        validation,
+                    };
                     if (!dryRun) {
                         const agent = agentProjectAuthority.getStore();
                         if (agent) await agent.authorize(projectId);
@@ -651,23 +765,29 @@ export class OutlinerScheduleService {
                             throw new McpReadError("stale_revision", "Schedule changed during validation", { ruleId });
                         }
                         assertRevision(expectedRevision, this.revision(ruleId, rule), { ruleId });
-                        doc.transact(() => {
-                            Object.entries(changes).forEach(([field, value]) => rule.set(field, value as Stored));
-                            if (sqlChanged) rule.set("sqlAliasPolicyVersion", 1);
-                        });
+                        apply(receipt, rule, sqlChanged ? { ...changes, sqlAliasPolicyVersion: 1 } : changes);
                     }
-                    return {
-                        ruleId,
-                        applied: !dryRun,
-                        priorRevision,
-                        revision: dryRun ? priorRevision : this.revision(ruleId, rule),
-                        diff: Object.fromEntries(
-                            Object.entries(changes).map(([field, after]) => [field, { before: before[field], after }]),
-                        ),
-                        validation,
-                    };
+                    return receipt;
                 }),
         );
+        const { result, recovered } = outcome;
+        // Recheck before exposing a recovered outcome, including on replay.
+        // Agent requests also recheck their exact grant at final MCP disclosure.
+        if ((recovered || !result) && !await this.canAccess(uid, projectId).catch(() => false)) {
+            throw new McpEffectError("forbidden", "Project is inaccessible", {}, {
+                applied: result ? result.applied && !replayed : null,
+                replayed,
+                newRevision: result?.revision,
+            });
+        }
+        // Reject outside the cache so an unconfirmed write cannot run twice.
+        if (!result) {
+            throw new McpEffectError("internal_failure", "Schedule update could not be confirmed", {
+                applied: null,
+                replayed,
+                reason: "persistence_unconfirmed",
+            }, { applied: null, replayed });
+        }
         return { ...result, applied: replayed ? false : result.applied, replayed };
     }
 
