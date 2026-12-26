@@ -72,7 +72,7 @@ const VITE_HOST = process.env.VITE_HOST || "localhost";
 const TEST_PORT = 7090;
 
 // Force the same project ID as the emulator
-process.env.VITE_FIREBASE_PROJECT_ID = "outliner-d57b0";
+process.env.VITE_FIREBASE_PROJECT_ID ??= "outliner-d57b0";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const ENV_FILE = isLocalhostEnv ? ".env.localhost.test" : ".env.test";
 

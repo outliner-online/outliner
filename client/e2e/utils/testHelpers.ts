@@ -85,18 +85,18 @@ export class TestHelpers {
 
         // Set WebSocket flag before navigation (needed for Yjs connection)
         // Note: VITE_IS_TEST, VITE_USE_FIREBASE_EMULATOR are already set by globals.d.ts
-        await page.addInitScript(() => {
+        await page.addInitScript(projectId => {
             try {
                 // Force test environment flags
                 localStorage.setItem("VITE_IS_TEST", "true");
                 localStorage.setItem("VITE_E2E_TEST", "true");
                 localStorage.setItem("VITE_USE_FIREBASE_EMULATOR", "true");
-                localStorage.setItem("VITE_FIREBASE_PROJECT_ID", "outliner-d57b0");
+                localStorage.setItem("VITE_FIREBASE_PROJECT_ID", projectId);
                 localStorage.setItem("VITE_YJS_DEBUG", "true"); // ENABLE DEBUG
                 (globalThis as unknown as Window & Record<string, any>).__E2E__ = true;
                 console.log("[E2E] Test environment flags set in localStorage");
             } catch {}
-        });
+        }, process.env.VITE_FIREBASE_PROJECT_ID || "outliner-d57b0");
 
         const workerIndex = typeof testInfo?.workerIndex === "number" ? testInfo.workerIndex : 1;
         const timestamp = Date.now();
@@ -382,12 +382,12 @@ export class TestHelpers {
             });
 
             try {
-                await page.addInitScript(() => {
+                await page.addInitScript(projectId => {
                     try {
                         localStorage.setItem("VITE_IS_TEST", "true");
                         localStorage.setItem("VITE_E2E_TEST", "true");
                         localStorage.setItem("VITE_USE_FIREBASE_EMULATOR", "true");
-                        localStorage.setItem("VITE_FIREBASE_PROJECT_ID", "outliner-d57b0");
+                        localStorage.setItem("VITE_FIREBASE_PROJECT_ID", projectId);
                         localStorage.setItem("VITE_YJS_DEBUG", "true"); // ENABLE DEBUG
                         (globalThis as unknown as Window & Record<string, any>).__E2E__ = true;
 
@@ -432,7 +432,7 @@ export class TestHelpers {
                             W.__E2E_GETATTR_PATCHED = true;
                         }
                     } catch {}
-                });
+                }, process.env.VITE_FIREBASE_PROJECT_ID || "outliner-d57b0");
             } catch (e) {
                 TestHelpers.slog(`seedProjectDataOnly: Failed to set localStorage flags via addInitScript: ${e}`);
             }

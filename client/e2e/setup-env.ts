@@ -45,7 +45,7 @@ if (!process.env.CI) {
     if (fs.existsSync(envFilePath)) {
         console.log(`Loading test environment from: ${envFilePath}`);
         // Load environment variables
-        const result = dotenv.config({ path: envFilePath, override: true });
+        const result = dotenv.config({ path: envFilePath, override: !process.env.OUTLINER_REVIEW_RUNTIME });
 
         if (result.error) {
             console.error(`Error loading ${envFileName} file:`, result.error);

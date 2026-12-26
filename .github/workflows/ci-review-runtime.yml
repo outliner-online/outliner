@@ -1,0 +1,49 @@
+name: Review runtime contract
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  review-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install test runtime prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix client --no-audit --no-fund
+          npm ci --prefix server --no-audit --no-fund
+          npm ci --prefix functions --no-audit --no-fund
+          npm run --prefix server build
+          npm install --prefix "$RUNNER_TEMP/review-tools" --no-audit --no-fund "firebase-tools@$(cat .firebase-tools-version)"
+          export PATH="$RUNNER_TEMP/review-tools/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/review-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          firebase setup:emulators:firestore
+          firebase setup:emulators:storage
+          client/node_modules/.bin/playwright install --with-deps chromium
+      - name: Verify concurrent review runtimes and failed preparation cleanup
+        run: >-
+          node --test --test-reporter=spec
+          scripts/tests/review-runtime-ports.test.mjs
+          scripts/tests/review-runtime-directory.test.mjs
+          scripts/tests/review-runtime-diagnostics.test.mjs
+          scripts/tests/review-runtime-release.test.mjs
+          scripts/tests/review-runtime.test.mjs
+      - name: Verify the same contract with separate short scratch assignments
+        env:
+          OUTLINER_REVIEW_TEST_POOL: ${{ runner.temp }}
+        run: node --test --test-reporter=spec scripts/tests/review-runtime.test.mjs

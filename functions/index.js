@@ -210,7 +210,7 @@ logger.info(`Firebase project ID: ${getApp().options.projectId}`);
 
 // Storage Emulator settings
 if (process.env.NODE_ENV === "development" || process.env.FUNCTIONS_EMULATOR) {
-  process.env.FIREBASE_STORAGE_EMULATOR_HOST = "localhost:59200";
+  process.env.FIREBASE_STORAGE_EMULATOR_HOST ||= "localhost:59200";
 }
 
 // Get Firestore reference
