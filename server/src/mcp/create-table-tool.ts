@@ -204,14 +204,20 @@ export class CreateTableTool {
 function refusal(error: unknown, dryRun = false): McpReadError {
     // A dry run never creates anything, so it reports no creation outcome.
     const outcome = dryRun ? {} : { creationOutcome: "not_created" as const };
-    const effect = { applied: false, replayed: false, ...outcome };
+    const effect = error instanceof McpEffectError
+        ? error.effect
+        : { applied: false, replayed: false, ...outcome };
     if (!(error instanceof McpReadError)) {
         return new McpEffectError("internal_failure", "Table creation failed; no Table was created", {
             ...outcome,
             applied: false,
         }, effect);
     }
-    if (error.code === "forbidden") return new McpReadError("forbidden", "Project is inaccessible");
+    if (error.code === "forbidden") {
+        return error instanceof McpEffectError
+            ? new McpEffectError("forbidden", "Project is inaccessible", {}, effect)
+            : new McpReadError("forbidden", "Project is inaccessible");
+    }
     const debug = error.debug ?? {};
     const details: Record<string, unknown> = { ...outcome, applied: false };
     if (typeof debug.code === "string") details.reason = debug.code;

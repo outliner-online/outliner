@@ -1,4 +1,4 @@
-import { Firestore, getFirestore } from "firebase-admin/firestore";
+import { Firestore, getFirestore, type Transaction } from "firebase-admin/firestore";
 import { isAgentId, lookupActiveAgent } from "./agent-accounts.js";
 import { getServiceAccount } from "./firebase-init.js";
 import { logger } from "./logger.js";
@@ -15,6 +15,7 @@ export async function checkContainerAccess(
     containerId: string,
     // Allow dependency injection for testing
     firestoreInstance?: Firestore,
+    tx?: Transaction,
 ): Promise<boolean> {
     logger.info(`[AccessControl] Checking container access for user: ${userId}, container: ${containerId}`);
     // In test/dev environment, allow access if explicitly allowed or strictly in test mode
@@ -29,7 +30,8 @@ export async function checkContainerAccess(
 
         // 1. Check projectUsers collection (project -> users)
         // This is the primary secure method (Source of Truth)
-        const projectUserDoc = await db.collection("projectUsers").doc(containerId).get();
+        const ref = db.collection("projectUsers").doc(containerId);
+        const projectUserDoc = tx ? await tx.get(ref) : await ref.get();
         if (projectUserDoc.exists) {
             const data = projectUserDoc.data();
             const accessibleUserIds = data?.accessibleUserIds || [];
@@ -40,7 +42,7 @@ export async function checkContainerAccess(
             );
 
             if (hasAccess) {
-                if (agent) return !!await lookupActiveAgent(userId);
+                if (agent) return !!await lookupActiveAgent(userId, undefined, tx);
                 logger.info(`[AccessControl] Access granted via projectUsers collection`);
                 return true;
             }

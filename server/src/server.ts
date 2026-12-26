@@ -18,6 +18,7 @@ import { createDemoRouter } from "./demo-api.js";
 import { isDemoProjectSlug } from "./demo-projects.js";
 import { firebaseReadyPromise, firebaseState } from "./firebase-init.js";
 import { logger as defaultLogger } from "./logger.js";
+import { mcpProjectAccess } from "./mcp/agent-project-authority.js";
 import { CreatePageTool } from "./mcp/create-page-tool.js";
 import { CreateTableTool } from "./mcp/create-table-tool.js";
 import { OutlinerGridPresentationService } from "./mcp/grid-presentation.js";
@@ -73,6 +74,7 @@ interface ServerOverrides {
     checkContainerAccess?: typeof firestoreCheckContainerAccess;
     verifyIdTokenCached?: typeof defaultVerifyToken;
     directory?: ProjectDirectoryProvider;
+    isolatedAgentMcp?: boolean;
 }
 
 export interface ConnectionContext {
@@ -503,12 +505,14 @@ export async function startServer(
     // OAuth 2.0/OIDC bridge for ChatGPT/MCP clients (issue #5032): authorizes
     // via the existing Firebase Auth Google sign-in flow and mints
     // Outliner-scoped access/refresh tokens bound to the Firebase uid.
-    app.use(createOAuthRouter({ verifyIdTokenCached }));
+    const isolatedAgentMcp = overrides.isolatedAgentMcp === true && process.env.NODE_ENV === "test";
+    app.use(createOAuthRouter({ verifyIdTokenCached, isolatedAgentValidation: isolatedAgentMcp }));
 
     // Standards-compatible, stateless Streamable HTTP MCP endpoint. Every
     // project operation reuses the established projectUsers ACL and direct
     // Hocuspocus document lifecycle.
-    const mcpRelations = new OutlinerRelationService(hocuspocus, checkContainerAccess);
+    const checkMcpAccess = isolatedAgentMcp ? mcpProjectAccess(checkContainerAccess) : checkContainerAccess;
+    const mcpRelations = new OutlinerRelationService(hocuspocus, checkMcpAccess);
     // One process-local authority owns live-room continuity for later Kanban
     // readers/mutators. It intentionally is not an MCP endpoint by itself.
     const kanbanObservations = new KanbanObservationService(hocuspocus);
@@ -516,26 +520,26 @@ export async function startServer(
     // both the prepared Table room and the registry publication are stored.
     const tableCreation = new OutlinerTableCreationService(
         hocuspocus,
-        checkContainerAccess,
+        checkMcpAccess,
         persistence ? createDocumentStore(persistence) : undefined,
     );
     // Revision-checked Grid presentation updates (issue #5435) acknowledge an
     // apply only once the resulting project room is stored.
     const gridPresentation = new OutlinerGridPresentationService(
         hocuspocus,
-        checkContainerAccess,
+        checkMcpAccess,
         persistence ? createDocumentStore(persistence) : undefined,
     );
     const documentStore = persistence ? createDocumentStore(persistence) : undefined;
     const kanbanMutations = new OutlinerKanbanCardMutationService(
         hocuspocus,
-        checkContainerAccess,
+        checkMcpAccess,
         kanbanObservations,
         documentStore,
     );
     const mcpReads = new OutlinerReadService(
         hocuspocus,
-        checkContainerAccess,
+        checkMcpAccess,
         uid =>
             directory.listDescriptors(uid, error => {
                 logger.warn(
@@ -548,7 +552,7 @@ export async function startServer(
                 );
             }),
     );
-    const kanbanReads = new OutlinerKanbanReadService(hocuspocus, checkContainerAccess, kanbanObservations);
+    const kanbanReads = new OutlinerKanbanReadService(hocuspocus, checkMcpAccess, kanbanObservations);
     const notificationSettings = new NotificationSettingsService(
         new NotificationSettingsStore(() => persistence?.db),
         {
@@ -581,7 +585,7 @@ export async function startServer(
         undefined,
         undefined,
         mcpRelations,
-        new OutlinerScheduleService(hocuspocus, checkContainerAccess, mcpRelations, {
+        new OutlinerScheduleService(hocuspocus, checkMcpAccess, mcpRelations, {
             getScheduleCursor(projectId, ruleId) {
                 if (!persistence?.db) return undefined;
                 try {
@@ -603,28 +607,37 @@ export async function startServer(
             },
         }),
         // One long-lived instance: its replay window spans MCP requests.
-        new CreateTableTool(tableCreation, checkContainerAccess),
+        new CreateTableTool(tableCreation, checkMcpAccess),
         // One long-lived instance: its replay window spans MCP requests.
-        new UpdateGridPresentationTool(gridPresentation, checkContainerAccess),
+        new UpdateGridPresentationTool(gridPresentation, checkMcpAccess),
         kanbanReads,
         kanbanMutations,
         new KanbanDefinitionTools(
             hocuspocus,
-            checkContainerAccess,
+            checkMcpAccess,
             kanbanObservations,
             persistence ? createDocumentStore(persistence) : undefined,
         ),
         new KanbanLifecycleTools(
             new OutlinerKanbanLifecycleService(
                 kanbanObservations,
-                checkContainerAccess,
+                checkMcpAccess,
                 persistence ? createDocumentStore(persistence) : undefined,
             ),
         ),
         notificationSettings,
         notificationEvents,
-        new CreatePageTool(hocuspocus, checkContainerAccess,
+        new CreatePageTool(hocuspocus, checkMcpAccess,
             () => persistence?.db?.open && !persistence.db.readonly ? documentStore : undefined),
+        isolatedAgentMcp
+            ? (uid, projectId, tx) =>
+                (overrides.checkContainerAccess ?? firestoreCheckContainerAccess)(
+                    uid,
+                    projectId,
+                    undefined,
+                    tx,
+                )
+            : undefined,
     ));
 
     // Log rotation endpoint

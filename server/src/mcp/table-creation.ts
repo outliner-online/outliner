@@ -3,8 +3,9 @@ import crypto from "crypto";
 import * as Y from "yjs";
 import { readSqlCatalog } from "../../../shared/src/services/sqlCatalog.js";
 import type { DocumentStore } from "../persistence.js";
+import { agentProjectAuthority } from "./agent-project-authority.js";
 import { closeLiveRoom, type DirectConnection, isLiveRoom, openLiveRoom, releaseWithoutStore } from "./live-room.js";
-import { McpReadError } from "./mcp-error.js";
+import { type McpEffect, McpEffectError, McpReadError } from "./mcp-error.js";
 import { tableContentRevision, validateProjectTableCandidate } from "./relation-service.js";
 
 /**
@@ -121,6 +122,7 @@ export class OutlinerTableCreationService {
         const projectRoom = `projects/${projectId}`;
         let projectConnection = await this.openLiveRoom(projectRoom, uid);
         let tableConnection: DirectConnection | undefined;
+        let preparation: McpEffect | undefined;
         /**
          * Re-authorize and resolve the room's live project Document after all
          * asynchronous prerequisites. Hocuspocus can orphan a held Document
@@ -197,13 +199,26 @@ export class OutlinerTableCreationService {
             let table: Y.Doc;
             try {
                 tableConnection = await this.openLiveRoom(tableRoom, uid);
+                const agent = agentProjectAuthority.getStore();
+                if (agent) await agent.authorize(projectId);
                 table = tableConnection.document as unknown as Y.Doc;
                 if (Y.encodeStateVector(table).length > 1) {
                     throw new Error("Candidate Table room is not empty");
                 }
                 table.transact(() => table.getText("schema").insert(0, schemaSql), PUBLICATION_ORIGIN);
+                if (agent && this.storeDocument) {
+                    preparation = {
+                        applied: false,
+                        replayed: false,
+                        creationOutcome: "not_created",
+                        entity: `table:${tableId}`,
+                        tablePreparation: "unknown",
+                    };
+                }
                 await this.storeDocument?.(tableRoom, table);
+                if (preparation) preparation.tablePreparation = "stored";
             } catch (error) {
+                if (error instanceof McpReadError && error.code === "forbidden") throw error;
                 throw new McpReadError("internal_failure", "Table preparation failed; no Table was published", {
                     outcome: "not_published",
                     cause: error instanceof Error ? error.message : String(error),
@@ -300,6 +315,13 @@ export class OutlinerTableCreationService {
             // Only the steps before publication can reach here (everything
             // after it is caught above and becomes an outcome), so an
             // unexpected failure is a confirmed non-publication.
+            if (error instanceof TableCreationUndisclosedError) throw error;
+            if (preparation) {
+                const refusal = error instanceof McpReadError
+                    ? error
+                    : new McpReadError("internal_failure", "Table creation failed; no Table was published");
+                throw new McpEffectError(refusal.code, refusal.message, refusal.debug ?? {}, preparation);
+            }
             if (error instanceof McpReadError) throw error;
             throw new McpReadError("internal_failure", "Table creation failed; no Table was published", {
                 outcome: "not_published",

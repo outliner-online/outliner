@@ -19,13 +19,13 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
     const redirect_uri = "https://example.org/callback";
     const code_verifier = randomBytes(32).toString("base64url");
     const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
-    const query = () => ({
+    const query = (scope = "outliner.read unsupported") => ({
         client_id,
         redirect_uri,
         code_challenge,
         code_challenge_method: "S256",
         response_type: "code",
-        scope: "outliner.read unsupported",
+        scope,
     });
     async function enroll() {
         const sub = randomUUID();
@@ -78,8 +78,8 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
     after(async () => {
         if (firebase) await deleteApp(firebase);
     });
-    async function callback(app: express.Express, selection: object, status = 200, token = idToken) {
-        const page = await request(app).get("/oauth/authorize").query(query()).expect(200);
+    async function callback(app: express.Express, selection: object, status = 200, token = idToken, scope?: string) {
+        const page = await request(app).get("/oauth/authorize").query(query(scope)).expect(200);
         const requestId = page.text.match(/requestId: "([^"]+)"/)![1];
         const response = await request(app).post("/oauth/authorize/callback").send({
             requestId,
@@ -183,6 +183,591 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
         const result = await verifyAgentAccessToken(token).catch(error => error);
         expect(result).to.have.property("message", "Agent authorization is unavailable");
     };
+
+    for (const change of ["competing record", "schema change"] as const) {
+        it(`rejects an agent Table INSERT validated before a ${change}`, async () => {
+            const { rm } = await import("node:fs/promises");
+            const { loadConfig } = await import("../../src/config.js");
+            const { startServer } = await import("../../src/server.js");
+            const { OutlinerRelationService } = await import("../../src/mcp/relation-service.js");
+            const { deferred, rpcClient } = await import("../mcp-create-table-fixture.js");
+            const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+                "../server-create-table-fixture.js"
+            );
+            const projectId = "agent-" + randomUUID();
+            const room = `projects/${projectId}/tables/table-existing`;
+            const acl = getFirestore().collection("projectUsers").doc(projectId);
+            const dir = tempDir();
+            const server = await startFixture(() =>
+                startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                    isolatedAgentMcp: true,
+                })
+            );
+            try {
+                await acl.set({ accessibleUserIds: [agentId], title: "Project " + projectId });
+                await seedProject(server.hocuspocus, projectId);
+                const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+                const bearer = (await exchange(isolated, code).expect(200)).body.access_token;
+                const mcp = rpcClient(server.server);
+                const insert = (id: string) =>
+                    mcp.call("write_relation", {
+                        projectId,
+                        relation: "existing_table",
+                        write: { op: "INSERT", values: { id, label: "unique" } },
+                    }, { bearer });
+                await withRoom(server.hocuspocus, room, doc => {
+                    const schema = doc.getText("schema");
+                    schema.insert(schema.length - 1, ", label TEXT UNIQUE");
+                });
+                const reached = deferred();
+                const release = deferred();
+                const prototype = OutlinerRelationService.prototype as unknown as {
+                    validateTableWrite: OutlinerRelationService["validateTableWrite"];
+                };
+                const validate = prototype.validateTableWrite;
+                const gate = sinon.stub(prototype, "validateTableWrite").callsFake(async function(
+                    this: OutlinerRelationService,
+                    ...args: Parameters<typeof validate>
+                ) {
+                    const result = await validate.apply(this, args);
+                    if (args[5] === "stale") {
+                        reached.resolve();
+                        await release.promise;
+                    }
+                    return result;
+                });
+                const pending = insert("stale");
+                try {
+                    await Promise.race([
+                        reached.promise,
+                        pending.then(() => {
+                            throw Error("INSERT did not reach the SQL validation gate");
+                        }),
+                    ]);
+                    if (change === "competing record") {
+                        expect((await insert("winner")).payload).to.include({ applied: true });
+                    } else {
+                        await withRoom(server.hocuspocus, room, doc => {
+                            const schema = doc.getText("schema");
+                            schema.insert(schema.length - 1, ", CHECK (label <> 'unique')");
+                        });
+                    }
+                } finally {
+                    gate.restore();
+                    release.resolve();
+                }
+                expect((await pending).payload).to.include({ code: "stale_revision" });
+                const { payload } = await mcp.call("query_sql", {
+                    projectId,
+                    sql: "SELECT id, label FROM existing_table ORDER BY id",
+                }, { bearer });
+                expect(payload.rows).to.deep.equal(change === "competing record"
+                    ? [{ id: "winner", label: "unique" }]
+                    : []);
+            } finally {
+                await stopTestServer(server);
+                await acl.delete();
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
+    it("audits durable Table preparation without publication when the admitting grant is revoked", async () => {
+        const { readFile, rm } = await import("node:fs/promises");
+        const { loadConfig } = await import("../../src/config.js");
+        const { createDocumentLoader } = await import("../../src/persistence.js");
+        const { startServer } = await import("../../src/server.js");
+        const { OutlinerTableCreationService } = await import("../../src/mcp/table-creation.js");
+        const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+        const { rpcClient } = await import("../mcp-create-table-fixture.js");
+        const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+        const { seedProject, startFixture, stopTestServer, tempDir } = await import(
+            "../server-create-table-fixture.js"
+        );
+        const projectId = "agent-" + randomUUID();
+        const projectRoom = `projects/${projectId}`;
+        const acl = getFirestore().collection("projectUsers").doc(projectId);
+        const dir = tempDir();
+        const server = await startFixture(() =>
+            startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                isolatedAgentMcp: true,
+            })
+        );
+        const audit = await acquireMcpLogDestination();
+        try {
+            await acl.set({ accessibleUserIds: [agentId], title: "Project " + projectId });
+            await seedProject(server.hocuspocus, projectId);
+            const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+            const admitted = (await exchange(isolated, code).expect(200)).body;
+            const readDocument = createDocumentLoader(server.persistence!);
+            const requestId = randomUUID();
+            const schemaSql = "CREATE TABLE candidate (id TEXT)";
+            const prototype = OutlinerTableCreationService.prototype as unknown as {
+                authorize: OutlinerTableCreationService["authorize"];
+            };
+            const authorize = prototype.authorize;
+            const rooms = sinon.spy(server.hocuspocus, "openDirectConnection");
+            let preparedRoom: string | undefined;
+            const gate = sinon.stub(prototype, "authorize").callsFake(async function(
+                this: OutlinerTableCreationService,
+                ...args: Parameters<typeof authorize>
+            ) {
+                const room = rooms.args.map(([name]) => name).find(name => name.startsWith(projectRoom + "/tables/"));
+                if (room && !preparedRoom) {
+                    const stored = await readDocument(room);
+                    if (stored?.getText("schema").toString() === schemaSql) {
+                        preparedRoom = room;
+                        await manage("delete", grantId(admitted)).expect(204);
+                    }
+                }
+                return authorize.apply(this, args);
+            });
+            try {
+                const { payload } = await rpcClient(server.server).call("create_table", {
+                    projectId,
+                    name: "Candidate",
+                    schemaSql,
+                    operationId: randomUUID(),
+                }, { bearer: admitted.access_token, requestId });
+                expect(payload).to.deep.equal({ code: "forbidden", error: "Project is inaccessible", requestId });
+            } finally {
+                gate.restore();
+                rooms.restore();
+            }
+            expect(preparedRoom).to.be.a("string");
+            const tableId = preparedRoom!.split("/").at(-1)!;
+            const storedProject = await readDocument(projectRoom);
+            expect(storedProject!.getMap("yjsTables").has(tableId)).to.equal(false);
+            expect((await readDocument(preparedRoom!))!.getText("schema").toString()).to.equal(schemaSql);
+            await audit.wait();
+            const records = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            expect(records.find(row => row.event === "mcp_audit" && row.requestId === requestId)).to.include({
+                outcome: "forbidden",
+                applied: false,
+                replayed: false,
+                creationOutcome: "not_created",
+                tablePreparation: "stored",
+                entity: `table:${tableId}`,
+            });
+        } finally {
+            audit.release();
+            await stopTestServer(server);
+            await acl.delete();
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    const effectRaces = (["write_relation", "update_table_records", "update_schedule_rule"] as const)
+        .flatMap(tool => (["membership removal", "grant revocation"] as const).map(loss => ({ tool, loss })));
+    for (const { tool, loss } of effectRaces) {
+        it(`denies ${tool} effects after ${loss} during preparation`, async () => {
+            const { rm } = await import("node:fs/promises");
+            const Y = await import("yjs");
+            const { loadConfig } = await import("../../src/config.js");
+            const { startServer } = await import("../../src/server.js");
+            const { OutlinerRelationService } = await import("../../src/mcp/relation-service.js");
+            const { deferred, rpcClient } = await import("../mcp-create-table-fixture.js");
+            const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+                "../server-create-table-fixture.js"
+            );
+
+            const projectId = "agent-" + randomUUID();
+            const projectRoom = `projects/${projectId}`;
+            const tableId = "table-existing";
+            const tableRoom = `${projectRoom}/tables/${tableId}`;
+            const acl = getFirestore().collection("projectUsers").doc(projectId);
+            const dir = tempDir();
+            const server = await startFixture(() =>
+                startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                    isolatedAgentMcp: true,
+                })
+            );
+            try {
+                const grant = async () => {
+                    const code = await callback(isolated, { agentId }, 200, idToken, "outliner.read outliner.write");
+                    return (await exchange(isolated, code).expect(200)).body;
+                };
+                const admitted = await grant();
+                const replacement = await grant();
+                const call = (name: string, args: object, bearer = replacement.access_token, requestId?: string) =>
+                    rpcClient(server.server).call(name, { projectId, ...args }, { bearer, requestId });
+                const membership = { accessibleUserIds: [agentId], title: "Project " + projectId };
+                await acl.set(membership);
+                await seedProject(server.hocuspocus, projectId);
+
+                const getTable = async () => (await call("get_table", { tableId })).payload;
+                const getRows = () => withRoom(server.hocuspocus, tableRoom, doc => doc.getMap("data").toJSON());
+                const ruleId = "daily";
+                const originalSql = "INSERT INTO existing_table (id) VALUES ('original') RETURNING *";
+                const sql = "INSERT INTO existing_table (id) VALUES ('changed') RETURNING *";
+                const getRule = async () => (await call("get_schedule", { ruleId })).payload;
+                const insert = (id: string, values: Record<string, string> = {}) => ({
+                    relation: "existing_table",
+                    write: { op: "INSERT", values: { id, ...values } },
+                });
+
+                let args: object;
+                let assertUnchanged: () => Promise<void>;
+                let assertChanged: () => Promise<void>;
+                switch (tool) {
+                    case "write_relation": {
+                        args = insert("new");
+                        const before = await getTable();
+                        expect(before).to.include({ recordCount: 0 });
+                        assertUnchanged = async () => {
+                            expect(await getRows()).to.deep.equal({});
+                            expect(await getTable()).to.include({ revision: before.revision, recordCount: 0 });
+                        };
+                        assertChanged = async () => {
+                            expect(await getRows()).to.deep.equal({ new: { id: "new" } });
+                        };
+                        break;
+                    }
+                    case "update_table_records": {
+                        await withRoom(server.hocuspocus, tableRoom, doc => {
+                            const schema = doc.getText("schema");
+                            schema.insert(schema.length - 1, ", label TEXT");
+                        });
+                        for (const id of ["first", "second"]) {
+                            expect((await call("write_relation", insert(id, { label: "before" }))).payload)
+                                .to.include({ applied: true });
+                        }
+                        const before = await getTable();
+                        expect(before).to.include({ recordCount: 2 });
+                        args = {
+                            tableId,
+                            expectedRevision: before.revision,
+                            changes: ["first", "second"].map(recordId => ({ recordId, values: { label: "after" } })),
+                        };
+                        assertUnchanged = async () => {
+                            expect(await getRows()).to.deep.equal({
+                                first: { id: "first", label: "before" },
+                                second: { id: "second", label: "before" },
+                            });
+                            expect(await getTable()).to.include({ revision: before.revision, recordCount: 2 });
+                        };
+                        assertChanged = async () => {
+                            expect(await getRows()).to.deep.equal({
+                                first: { id: "first", label: "after" },
+                                second: { id: "second", label: "after" },
+                            });
+                        };
+                        break;
+                    }
+                    case "update_schedule_rule": {
+                        await withRoom(server.hocuspocus, projectRoom, doc => {
+                            const rule = new Y.Map<unknown>();
+                            for (const [key, value] of Object.entries({
+                                name: "Daily",
+                                targetTableId: tableId,
+                                sql: originalSql,
+                                rrule: "FREQ=DAILY",
+                                dtstart: "2099-01-01T09:00:00",
+                                timezone: "UTC",
+                                enabled: false,
+                                catchUp: false,
+                            })) rule.set(key, value);
+                            doc.getMap("schedules").set(ruleId, rule);
+                        });
+                        const before = await getRule();
+                        expect(before.stored).to.include({ sql: originalSql });
+                        args = { ruleId, expectedRevision: before.revision, changes: { sql } };
+                        assertUnchanged = async () => {
+                            const rule = await getRule();
+                            expect(rule.revision).to.equal(before.revision);
+                            expect(rule.stored).to.deep.equal(before.stored);
+                        };
+                        assertChanged = async () => {
+                            const rule = await getRule();
+                            expect(rule.stored).to.include({ sql });
+                            expect(rule.revision).not.to.equal(before.revision);
+                        };
+                        break;
+                    }
+                }
+
+                const reached = deferred();
+                const release = deferred();
+                const pause = async () => {
+                    reached.resolve();
+                    await release.promise;
+                };
+                // Hold the real validation results at their last awaited boundary.
+                // An authorization check during room opening would be too early.
+                const relation = OutlinerRelationService.prototype as unknown as {
+                    validateTableWrite: OutlinerRelationService["validateTableWrite"];
+                    materializeRecordErrors: OutlinerRelationService["materializeRecordErrors"];
+                    previewScheduleRule: OutlinerRelationService["previewScheduleRule"];
+                };
+                const { validateTableWrite, materializeRecordErrors, previewScheduleRule } = relation;
+                let gate: { restore(): void; };
+                switch (tool) {
+                    case "write_relation":
+                        gate = sinon.stub(relation, "validateTableWrite").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof validateTableWrite>
+                        ) {
+                            const result = await validateTableWrite.apply(this, params);
+                            if (params[0] === projectId) await pause();
+                            return result;
+                        });
+                        break;
+                    case "update_table_records":
+                        gate = sinon.stub(relation, "materializeRecordErrors").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof materializeRecordErrors>
+                        ) {
+                            const result = await materializeRecordErrors.apply(this, params);
+                            if (params[1] === "existing_table" && params[3].get("second")?.label === "after") {
+                                await pause();
+                            }
+                            return result;
+                        });
+                        break;
+                    case "update_schedule_rule":
+                        gate = sinon.stub(relation, "previewScheduleRule").callsFake(async function(
+                            this: OutlinerRelationService,
+                            ...params: Parameters<typeof previewScheduleRule>
+                        ) {
+                            const result = await previewScheduleRule.apply(this, params);
+                            if (params[1] === projectId && params[2].sql === sql) await pause();
+                            return result;
+                        });
+                        break;
+                }
+                const requestId = randomUUID();
+                const input = { ...args, operationId: randomUUID() };
+                const pending = call(tool, input, admitted.access_token, requestId);
+                try {
+                    await Promise.race([
+                        reached.promise,
+                        pending.then(() => {
+                            throw new Error(`${tool} did not reach the preparation gate`);
+                        }),
+                    ]);
+                    if (loss === "membership removal") {
+                        await acl.update({ accessibleUserIds: [ownerUid] });
+                    } else {
+                        await manage("delete", grantId(admitted)).expect(204);
+                    }
+                } finally {
+                    gate.restore();
+                    release.resolve();
+                }
+                expect((await pending).payload).to.deep.equal({
+                    code: "forbidden",
+                    error: "Project is inaccessible",
+                    requestId,
+                });
+                if (loss === "membership removal") await acl.set(membership);
+                await assertUnchanged();
+                expect((await call(tool, input)).payload).to.include({ applied: true, replayed: false });
+                await assertChanged();
+            } finally {
+                await stopTestServer(server);
+                await acl.delete();
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
+    it("guards agent MCP membership, stored authors, effects, error context and replay disclosure", async () => {
+        const { checkContainerAccess } = await import("../../src/access-control.js");
+        const { loadConfig } = await import("../../src/config.js");
+        const { startServer } = await import("../../src/server.js");
+        const { Project } = await import("../../src/schema/app-schema.js");
+        const { seedProject, startFixture, stopTestServer, tempDir, withRoom } = await import(
+            "../server-create-table-fixture.js"
+        );
+        const { rpcClient, deferred } = await import("../mcp-create-table-fixture.js");
+        const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+        const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+        const { IdempotencyCache } = await import("../../src/mcp/mutation-contract.js");
+        const { readFile, rm } = await import("node:fs/promises");
+        const audit = await acquireMcpLogDestination();
+        const dir = tempDir();
+        const server = await startFixture(() =>
+            startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+                checkContainerAccess,
+                isolatedAgentMcp: true,
+            })
+        );
+        const projectId = "agent-" + randomUUID();
+        const ownerProject = "owner-" + randomUUID();
+        const createGrant = async (uid = agentId, ownerToken = idToken) => {
+            const code = await callback(isolated, { agentId: uid }, 200, ownerToken, "outliner.read outliner.write");
+            return (await exchange(isolated, code).expect(200)).body;
+        };
+        const acl = (id: string) => getFirestore().collection("projectUsers").doc(id);
+        try {
+            for (const [id, uid] of [[projectId, agentId], [ownerProject, ownerUid]]) {
+                await acl(id).set({ accessibleUserIds: [uid], title: "Project " + id });
+                await seedProject(server.hocuspocus, id);
+            }
+            const admitted = await createGrant();
+            const replacement = await createGrant();
+            const another = await createGrant(foreign, foreignToken);
+            const mcp = rpcClient(server.server);
+            const call = async (name: string, args: object, bearer = admitted.access_token, requestId?: string) =>
+                (await mcp.call(name, args, { bearer, requestId })).payload;
+            expect(await call("list_pages", { projectId: ownerProject })).to.include({ code: "forbidden" });
+            expect(await call("list_pages", { projectId }, another.access_token)).to.include({ code: "forbidden" });
+            expect(await call("resolve_url", { url: "https://outliner.online/Project%20" + projectId }))
+                .to.include({ projectId, kind: "project" });
+            const args = { projectId, title: "Agent page", operationId: randomUUID() };
+            expect(await call("create_page", args, (await issue()).access_token)).to.include({ code: "forbidden" });
+            const room = "projects/" + projectId;
+            const opened = deferred();
+            const release = deferred();
+            let context: unknown;
+            const openDirect = server.hocuspocus.openDirectConnection.bind(server.hocuspocus);
+            const roomHook = sinon.stub(server.hocuspocus, "openDirectConnection").callsFake(async (name, ...rest) => {
+                const connection = await openDirect(name, ...rest);
+                if (name === room) {
+                    context = rest[0];
+                    opened.resolve();
+                    await release.promise;
+                }
+                return connection;
+            });
+            const pending = call("create_page", args);
+            try {
+                await opened.promise;
+                expect(context).to.deep.include({ context: { uid: agentId } });
+                await manage("delete", grantId(admitted)).expect(204);
+            } finally {
+                roomHook.restore();
+                release.resolve();
+            }
+            expect(await pending).to.include({ code: "forbidden" }).not.to.have.property("pageId");
+            const getPages = () => call("list_pages", { projectId }, replacement.access_token);
+            expect((await getPages()).items.map((item: { text: string; }) => item.text)).to.deep.equal(["Plans"]);
+            const created = await call("create_page", args, replacement.access_token);
+            expect(created).to.include({ applied: true, replayed: false });
+            expect(await call("create_page", args, replacement.access_token))
+                .to.include({ pageId: created.pageId, replayed: true });
+            expect(
+                await withRoom(server.hocuspocus, room, doc => Project.fromDoc(doc).findPage(created.pageId)?.author),
+            )
+                .to.equal(agentId);
+            expect(await call("list_notification_targets", { projectId, limit: 10 }, replacement.access_token))
+                .to.include({ projectId });
+            expect(
+                await call("list_notification_targets", { projectId: ownerProject, limit: 10 },
+                    replacement.access_token),
+            )
+                .to.include({ code: "forbidden" });
+            const parentKey = await withRoom(server.hocuspocus, room,
+                doc => Project.fromDoc(doc).findPage(created.pageId)!.key);
+            const inserted = await call("write_relation", {
+                projectId,
+                relation: "outline_items",
+                operationId: randomUUID(),
+                write: { op: "INSERT", destination: { parentKey }, values: { text: "Agent SQL row" } },
+            }, replacement.access_token);
+            expect(inserted).to.include({ applied: true, replayed: false });
+            const child = await withRoom(server.hocuspocus, room,
+                doc => Project.fromDoc(doc).findPage(created.pageId)!.items.at(0)!);
+            expect(child).to.include({ author: agentId, key: inserted.rowId, text: "Agent SQL row" });
+            const pauseCleanup = async (
+                operation: () => Promise<Record<string, unknown>>,
+                removeAccess: () => Promise<unknown>,
+            ) => {
+                const reached = deferred();
+                const resume = deferred();
+                const unload = server.hocuspocus.unloadDocument.bind(server.hocuspocus);
+                const hook = sinon.stub(server.hocuspocus, "unloadDocument").callsFake(async document => {
+                    if (document.name === room) {
+                        reached.resolve();
+                        await resume.promise;
+                    }
+                    return unload(document);
+                });
+                try {
+                    const response = operation();
+                    await Promise.race([reached.promise, response.then(() => {
+                        throw Error("Cleanup gate missed");
+                    })]);
+                    await removeAccess();
+                    resume.resolve();
+                    return await response;
+                } finally {
+                    resume.resolve();
+                    hook.restore();
+                }
+            };
+            const commitGrant = await createGrant();
+            const commitId = "commit-" + randomUUID();
+            const commitArgs = { projectId, title: "Committed before revocation", operationId: randomUUID() };
+            const withheld = await pauseCleanup(
+                () => call("create_page", commitArgs, commitGrant.access_token, commitId),
+                () => manage("delete", grantId(commitGrant)).expect(204),
+            );
+            expect(withheld).to.deep.equal({
+                code: "forbidden",
+                error: "Project is inaccessible",
+                requestId: commitId,
+            });
+            const errorId = "error-" + randomUUID();
+            const error = await pauseCleanup(
+                () =>
+                    call("create_page", { ...commitArgs, operationId: randomUUID() }, replacement.access_token,
+                        errorId),
+                () => acl(projectId).update({ accessibleUserIds: [ownerUid] }),
+            );
+            expect(error).to.deep.equal({ code: "forbidden", error: "Project is inaccessible", requestId: errorId });
+            await acl(projectId).update({ accessibleUserIds: [agentId] });
+
+            const replayId = "replay-" + randomUUID();
+            const replayGrant = await createGrant();
+            const reachedReplay = deferred();
+            const resumeReplay = deferred();
+            const runChecked = IdempotencyCache.prototype.runChecked;
+            const cacheHook = sinon.stub(IdempotencyCache.prototype, "runChecked").callsFake(async function(
+                this: IdempotencyCache,
+                ...args: Parameters<typeof runChecked>
+            ) {
+                const receipt = await runChecked.apply(this, args);
+                if (receipt.replayed) {
+                    reachedReplay.resolve();
+                    await resumeReplay.promise;
+                }
+                return receipt;
+            });
+            try {
+                const replay = call("create_page", commitArgs, replayGrant.access_token, replayId);
+                await Promise.race([reachedReplay.promise, replay.then(() => {
+                    throw Error("Replay gate missed");
+                })]);
+                await manage("delete", grantId(replayGrant)).expect(204);
+                resumeReplay.resolve();
+                expect(await replay).to.deep.equal({
+                    code: "forbidden",
+                    error: "Project is inaccessible",
+                    requestId: replayId,
+                });
+            } finally {
+                resumeReplay.resolve();
+                cacheHook.restore();
+            }
+            expect(await call("create_page", commitArgs, replacement.access_token))
+                .to.include({ applied: true, replayed: true, title: commitArgs.title });
+            expect((await getPages()).items.map((item: { text: string; }) => item.text))
+                .to.deep.equal(["Plans", "Agent page", commitArgs.title]);
+            await audit.wait();
+            const records = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            const fingerprint = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
+            expect(records.find(record => record.event === "mcp_audit" && record.requestId === commitId))
+                .to.include({ outcome: "forbidden", uidFingerprint: fingerprint, applied: true, replayed: false });
+            expect(records.find(record => record.event === "mcp_audit" && record.requestId === replayId))
+                .to.include({ outcome: "forbidden", uidFingerprint: fingerprint, applied: true, replayed: true });
+        } finally {
+            await stopTestServer(server);
+            audit.release();
+            await rm(dir, { recursive: true, force: true });
+            await Promise.all([acl(projectId).delete(), acl(ownerProject).delete()]);
+        }
+    });
 
     it("lists redacted owner grants and revokes only the selected grant even while suspended", async () => {
         const a = await issue();
