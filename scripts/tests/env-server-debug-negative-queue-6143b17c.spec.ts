@@ -33,6 +33,11 @@ type Mode =
     | "later-page"
     | "over-cap"
     | "malformed"
+    | "incomplete"
+    | "recover-incomplete"
+    | "recover-inconsistent"
+    | "recover-overlap"
+    | "recover-invalid-json"
     | "unavailable-page"
     | "stale"
     | "late-discovery"
@@ -124,7 +129,8 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
             || (["valid", "slow-discovery", "missing-dispatch", "wrong-attempt", "unexpected-success", "late-response",
                 "ambiguous", "later-page", "over-cap", "malformed", "unavailable-page", "stale", "late-discovery",
                 "rate-limit", "terminal-rate-limit", "terminal-exhaustion", "wrong-candidates", "malformed-attempt",
-                "incomplete-jobs"]
+                "incomplete-jobs", "incomplete", "recover-incomplete", "recover-inconsistent", "recover-overlap",
+                "recover-invalid-json"]
                 .includes(mode)
                 && clock >= terminalAt);
         const pendingRun = {
@@ -172,6 +178,22 @@ function parentFixture(mode: Mode, finalJobsResponse?: { scenarioIndex: number; 
                             { ...matching, id: 501, path: ".github/workflows/untrusted.yml" },
                             { ...matching, id: 502, head_branch: "foreign" },
                         ],
+                    };
+                }
+                if (mode === "incomplete" || (mode === "recover-incomplete" && discoveryPages === 1)) {
+                    return { total_count: 101, workflow_runs: [matching] };
+                }
+                if (mode === "recover-invalid-json" && discoveryPages === 1) throw new SyntaxError("Invalid JSON");
+                if ((mode === "recover-inconsistent" || mode === "recover-overlap") && discoveryPages <= 2) {
+                    const foreign = Array.from({ length: 100 }, (_, index) => ({
+                        ...matching,
+                        id: page === 2 && mode === "recover-overlap" && index === 0 ? 1001 : page * 1000 + index,
+                        display_title: "foreign diagnostic",
+                    }));
+                    if (page === 1) foreign[0] = { ...matching, id: 999 };
+                    return {
+                        total_count: page === 2 && mode === "recover-inconsistent" ? 202 : 201,
+                        workflow_runs: foreign,
                     };
                 }
                 if (mode === "malformed") return { workflow_runs: [matching] };
@@ -477,7 +499,7 @@ test("final native jobs just inside the original deadline still verify and clean
 });
 
 test.each(
-    ["ambiguous", "over-cap", "unavailable-page", "malformed", "stale", "late-discovery", "rate-limit",
+    ["ambiguous", "over-cap", "unavailable-page", "malformed", "incomplete", "stale", "late-discovery", "rate-limit",
         "incomplete-jobs"] as const,
 )(
     "rejects %s in the second control while retaining first-control evidence",
@@ -493,13 +515,73 @@ test.each(
             expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toHaveLength(1);
             const pages = fixture.requests.filter(request => request.path.includes("/runs?"));
             if (mode === "ambiguous" || mode === "unavailable-page") expect(pages).toHaveLength(3);
-            if (mode === "over-cap") expect(pages).toHaveLength(4);
-            if (mode === "malformed" || mode === "late-discovery") expect(pages).toHaveLength(2);
+            if (mode === "late-discovery" || mode === "rate-limit" || mode === "incomplete-jobs") {
+                expect(pages).toHaveLength(2);
+            }
+            if (["over-cap", "malformed", "incomplete", "stale"].includes(mode)) {
+                expect(fixture.clock()).toBe(deadlineAt);
+                expect(pages).toHaveLength(1 + (deadlineAt - terminalAt) / 10_000);
+                expect(pages.every(request => request.path.endsWith("&page=1"))).toBe(true);
+            }
+            const secondAttempt = fixture.requests.filter(request => request.path.includes("/701/attempts/"));
+            expect(secondAttempt).toHaveLength(mode === "rate-limit" ? 1 : mode === "incomplete-jobs" ? 2 : 0);
         } finally {
             fixture.cleanup();
         }
     },
 );
+
+test.each([
+    ["recover-incomplete", [1, 1]],
+    ["recover-invalid-json", [1, 1]],
+    ["recover-inconsistent", [1, 2, 1]],
+    ["recover-overlap", [1, 2, 1]],
+] as const)("retries %s from page one before verifying and deleting the original dispatch", async (mode, pages) => {
+    const fixture = parentFixture(mode);
+    try {
+        await fixture.run();
+        expect(fixture.clock()).toBe(terminalAt + 10_000);
+        expect(fixture.dispatches).toEqual(scenarios);
+        expect(fixture.deletes).toEqual([700, 701, 702]);
+        const secondDispatch = fixture.requests.findIndex(request => request.method === "DELETE") + 1;
+        const secondControl = fixture.requests.slice(secondDispatch);
+        const methodAndRoute = secondControl.map(({ method, path }) => {
+            const page = new URL(path, "https://api.github.com").searchParams.get("page");
+            return page ? `page ${page}` : `${method} ${path.split("/actions/")[1]}`;
+        });
+        expect(methodAndRoute).toEqual([
+            "POST workflows/firefox-selection-diagnostic.yml/dispatches",
+            ...pages.map(page => `page ${page}`),
+            "GET runs/701/attempts/1",
+            "GET runs/701/attempts/1/jobs?per_page=100",
+            "DELETE runs/701",
+            "POST workflows/firefox-selection-diagnostic.yml/dispatches",
+            "page 1",
+            "GET runs/702/attempts/1",
+            "GET runs/702/attempts/1/jobs?per_page=100",
+            "DELETE runs/702",
+        ]);
+        expect(JSON.parse(readFileSync(fixture.filename, "utf8"))).toEqual(scenarios.map((scenario, index) => {
+            const { run, job } = nativeEvidence(scenario, index);
+            return {
+                scenario,
+                runId: run.id,
+                runAttempt: 1,
+                headSha: run.head_sha,
+                sourceSha,
+                workflowConclusion: "failure",
+                job: {
+                    id: job.id,
+                    name: job.name,
+                    conclusion: "failure",
+                    steps: Object.fromEntries(job.steps.map(step => [step.name, step.conclusion])),
+                },
+            };
+        }));
+    } finally {
+        fixture.cleanup();
+    }
+});
 
 test("accepts a unique later-page candidate and stops at the authoritative count", async () => {
     const fixture = parentFixture("later-page");
@@ -568,6 +650,12 @@ test.each([
         if (mode === "terminal-rate-limit") expect(secondJobs).toHaveLength(1);
         if (mode === "terminal-exhaustion") expect(secondJobs).toHaveLength(10);
         if (mode === "wrong-candidates" || mode === "malformed-attempt") expect(secondJobs).toHaveLength(0);
+        if (mode === "wrong-candidates") {
+            expect(fixture.clock()).toBe(deadlineAt);
+            expect(fixture.requests.filter(request => request.path.includes("/runs?")))
+                .toHaveLength(1 + (deadlineAt - terminalAt) / 10_000);
+            expect(fixture.requests.filter(request => request.path.includes("/701/attempts/"))).toEqual([]);
+        }
     } finally {
         fixture.cleanup();
     }
