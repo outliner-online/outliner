@@ -163,6 +163,7 @@ function toolEnv() {
 
 async function supervise(dir) {
     let releaseServer;
+    let firebaseTmp;
     const children = [];
     let stopping = false;
     function start(name, command, args, cwd, env) {
@@ -205,7 +206,11 @@ async function supervise(dir) {
             )),
         ]);
         signal("SIGKILL");
-        rmSync(dir, { recursive: true, force: true });
+        try {
+            rmSync(dir, { recursive: true, force: true });
+        } finally {
+            if (firebaseTmp) rmSync(firebaseTmp, { recursive: true, force: true });
+        }
     }
     async function stop(exitCode, socket) {
         if (stopping) return;
@@ -252,6 +257,9 @@ async function supervise(dir) {
     try {
         copyWorkspace(dir);
         mkdirSync(join(dir, "tmp"));
+        // Firebase appends fire_emu_<id>.sock to TMPDIR. Linux Unix sockets
+        // have a 107-byte pathname limit, even when the checkout path is valid.
+        firebaseTmp = mkdtempSync("/tmp/outliner-review-ipc-");
         const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
         const reservation = await reservePorts();
         const { ports } = reservation;
@@ -261,7 +269,7 @@ async function supervise(dir) {
         config.emulators.firestore.websocketPort = ports.firestoreWebsocket;
         config.emulators.singleProjectMode = true;
         writeFileSync(join(dir, "firebase.json"), JSON.stringify(config));
-        const worker = { ...toolEnv(), TMPDIR: env.TMPDIR };
+        const worker = toolEnv();
         const testEnv = { ...worker, ...env };
         await reservation.release();
 
@@ -274,7 +282,7 @@ async function supervise(dir) {
             project,
             "--config",
             "firebase.json",
-        ], dir, worker);
+        ], dir, { ...worker, TMPDIR: firebaseTmp });
 
         await ready("Firebase services", async () => {
             const hub = await (await get(`http://${endpoint.hub}/emulators`)).json();

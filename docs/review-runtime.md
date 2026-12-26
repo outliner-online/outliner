@@ -23,8 +23,12 @@ environment overlay. Invoke it in a finally block after the tests complete.
 Preparation failure exits nonzero and reports diagnostics on stderr.
 
 Each invocation prepares its own checkout-local temporary workspace and
-loopback services. Keep the checkout and built prerequisites available until
+loopback services. Firebase worker sockets use a private, short directory
+under `/tmp` that is removed on release or failed preparation. Keep the
+checkout and built prerequisites available until
 release. The release command waits for that runtime's cleanup. A runtime's
 directory and endpoints should be treated as worker-local test resources.
 Run the concurrent isolation and failure regression with
-`node --test scripts/tests/review-runtime.test.mjs`.
+`node --test scripts/tests/review-runtime.test.mjs`. It prepares both healthy
+runtimes and a failing preparation in a deeply nested checkout, then reruns
+the surviving runtime's declared tests after releasing its peer.
