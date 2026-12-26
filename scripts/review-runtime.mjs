@@ -16,8 +16,13 @@ import {
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { assertRuntimeDirectory, removeRuntimeDirectory } from "./review-runtime-directory.mjs";
-import { portReservation } from "./review-runtime-ports.mjs";
+import {
+    assertRuntimeDirectory,
+    pinDirectory,
+    removeRuntimeDirectory,
+    reviewScratch,
+} from "./review-runtime-directory.mjs";
+import { portReservation, requirePortClosed } from "./review-runtime-ports.mjs";
 import { createReleaseServer, releaseRuntime, releaseSocket } from "./review-runtime-release.mjs";
 
 const entry = fileURLToPath(import.meta.url);
@@ -25,22 +30,22 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const host = "127.0.0.1";
 const services = ["auth", "firestore", "hosting", "functions", "storage", "hub", "logging", "eventarc", "tasks",
     "firestoreWebsocket", "client", "server"];
+const firebaseServices = services.slice(0, -3);
 const serverCase = "preserves attribution and revokes authority across processes, transitions and UID reuse";
 const undoCase = "undo reverses the last edit, and both buttons track the history";
 // The prepare child inherits IPC on fd 3 and its workspace directory on fd 4.
 const workspaceFd = 4;
-const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const [action, runtimeArg] = process.argv.slice(2);
 
-function check(command, args) {
-    const result = spawnSync(command, args, { encoding: "utf8", cwd: root, timeout: 15000 });
+function check(command, args, env = process.env) {
+    const result = spawnSync(command, args, { encoding: "utf8", cwd: root, timeout: 15000, env });
     if (result.status !== 0) {
         throw new Error(`Prerequisite failed: ${command} ${args.join(" ")}: ${result.stderr ?? result.error}`);
     }
     return result.stdout;
 }
 
-function prerequisites() {
+function prerequisites(scratch) {
     if (process.platform !== "linux" || Number(process.versions.node.split(".")[0]) < 22) {
         throw new Error("Review runtime requires Linux and Node.js 22 or newer");
     }
@@ -51,7 +56,8 @@ function prerequisites() {
         "server/node_modules/.bin/mocha",
         "functions/node_modules/firebase-functions/package.json",
     ]) accessSync(join(root, file), constants.R_OK);
-    check("bash", ["scripts/require-java-21.sh"]);
+    // HotSpot's performance counters otherwise use /tmp/hsperfdata_<user>.
+    check("bash", ["scripts/require-java-21.sh"], scratch && { ...process.env, JAVA_TOOL_OPTIONS: "-XX:-UsePerfData" });
     check("bash", ["scripts/firebase-cli.sh", "--version"]);
 }
 
@@ -145,6 +151,7 @@ function toolEnv() {
 
 async function supervise(dir) {
     let releaseServer;
+    let scratch;
     let firebaseTmp;
     let firebaseTmpFd;
     let reservation;
@@ -184,7 +191,7 @@ async function supervise(dir) {
     async function cleanup() {
         releaseServer?.close();
         allocationSignal.abort();
-        await allocation?.catch(() => {});
+        const ports = await allocation?.catch(() => {});
         await reservation?.closeProbes();
         const exited = Promise.all(children.map(({ child }) =>
             child.exitCode !== null || child.signalCode || !child.pid
@@ -200,6 +207,9 @@ async function supervise(dir) {
                 throw new Error("Review runtime services did not stop; port leases retained");
             }),
         ]);
+        if (scratch && ports && children.length) {
+            await Promise.all(Object.values(ports).map(port => requirePortClosed(port, host)));
+        }
         try {
             removeRuntimeDirectory(dir, workspaceFd);
         } finally {
@@ -258,20 +268,21 @@ async function supervise(dir) {
 
     try {
         assertRuntimeDirectory(dir, workspaceFd);
+        scratch = reviewScratch(process.env);
         copyWorkspace(dir);
         mkdirSync(join(dir, "tmp"));
         // Firebase appends fire_emu_<id>.sock to TMPDIR. Linux Unix sockets
         // have a 107-byte pathname limit, even when the checkout path is valid.
-        firebaseTmp = mkdtempSync("/tmp/outliner-review-ipc-");
-        firebaseTmpFd = openSync(firebaseTmp, directoryFlags);
+        firebaseTmp = mkdtempSync(join(scratch?.path ?? "/tmp", "outliner-review-ipc-"));
+        firebaseTmpFd = pinDirectory(firebaseTmp);
         const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
-        reservation = portReservation();
+        reservation = portReservation({ scratch });
         allocation = reservation.allocate(services, host, allocationSignal.signal);
         const ports = await allocation;
         if (stopping) return;
         const { endpoint, env } = settings(dir, ports, project);
         const config = JSON.parse(readFileSync(join(root, "firebase.emulator.json"), "utf8"));
-        for (const name of services.slice(0, -3)) config.emulators[name] = { host, port: ports[name] };
+        for (const name of firebaseServices) config.emulators[name] = { host, port: ports[name] };
         config.emulators.firestore.websocketPort = ports.firestoreWebsocket;
         config.emulators.singleProjectMode = true;
         writeFileSync(join(dir, "firebase.json"), JSON.stringify(config));
@@ -288,11 +299,21 @@ async function supervise(dir) {
             project,
             "--config",
             "firebase.json",
-        ], dir, { ...worker, TMPDIR: firebaseTmp });
+        ], dir, {
+            ...worker,
+            TMPDIR: firebaseTmp,
+            ...(scratch && {
+                // Discover the same triggers without an unassigned temporary HTTP port.
+                FIREBASE_FUNCTIONS_DISCOVERY_OUTPUT_PATH: firebaseTmp,
+                // The CLI launches Java from this runtime's private working directory.
+                JAVA_TOOL_OPTIONS: "-XX:-UsePerfData -Djava.io.tmpdir=./tmp",
+            }),
+        });
 
         await ready("Firebase services", async () => {
             const hub = await (await get(`http://${endpoint.hub}/emulators`)).json();
-            if (!services.slice(0, 5).every(name => hub[name]?.port === ports[name])) return false;
+            if (!firebaseServices.every(name => hub[name]?.port === ports[name])) return false;
+            if (hub.firestore.webSocketPort !== ports.firestoreWebsocket) return false;
             const [auth, firestore, hosting] = await Promise.all([
                 get(`http://${endpoint.auth}/identitytoolkit.googleapis.com/v1/projects/${project}/accounts:batchGet`, {
                     headers: { Authorization: "Bearer owner" },
@@ -360,6 +381,7 @@ await browser.close();`,
         const contract = {
             version: 1,
             status: "ready",
+            scratch,
             project,
             endpoints: endpoint,
             server: invocation(dir, "bash", serverReport, [
@@ -398,9 +420,9 @@ await browser.close();`,
 }
 
 async function prepare() {
-    prerequisites();
+    prerequisites(reviewScratch(process.env));
     const dir = mkdtempSync(join(root, ".review-runtime-"));
-    const fd = openSync(dir, directoryFlags);
+    const fd = pinDirectory(dir);
     let supervisor;
     try {
         supervisor = spawn(process.execPath, [entry, "supervise", dir], {

@@ -1,8 +1,9 @@
 import { randomInt } from "node:crypto";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, rmdirSync } from "node:fs";
-import { createServer } from "node:net";
+import { closeSync, lstatSync, mkdirSync, rmdirSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
+import { assertRuntimeDirectory, pinDirectory } from "./review-runtime-directory.mjs";
 
 const allocationAttempts = 32;
 
@@ -14,7 +15,15 @@ export function acquirePortLease(directory, port) {
         if (error.code === "EEXIST") return undefined;
         throw error;
     }
-    return () => rmdirSync(path);
+    const fd = pinDirectory(path);
+    return () => {
+        try {
+            assertRuntimeDirectory(path, fd);
+            rmdirSync(path);
+        } finally {
+            closeSync(fd);
+        }
+    };
 }
 
 export function workerLeaseDirectory() {
@@ -47,8 +56,32 @@ export async function bindPortProbe(port, host, signal) {
     }
 }
 
-export function portReservation({ choosePort = () => randomInt(49152, 65536), probe = bindPortProbe } = {}) {
-    const directory = workerLeaseDirectory();
+// Firebase can spawn detached Java processes. An occupied port after shutdown
+// blocks reuse, but never authorizes signaling the current listener.
+export async function requirePortClosed(port, host) {
+    const socket = createConnection({ port, host, signal: AbortSignal.timeout(2000) });
+    try {
+        await once(socket, "connect");
+        throw new Error(`Review runtime port ${port} still in use; port leases retained`);
+    } catch (error) {
+        if (error.code !== "ECONNREFUSED") throw error;
+    } finally {
+        socket.destroy();
+    }
+}
+
+// The worker assigns mutually exclusive slots. Within one slot all prepares
+// still share the same atomic claims across the probe-to-service handoff.
+export function reviewPort({ slot = 0, slots = 1 } = {}) {
+    return 49152 + slot + slots * randomInt(16384 / slots);
+}
+
+export function portReservation({
+    scratch,
+    directory = scratch?.path ?? workerLeaseDirectory(),
+    choosePort = () => reviewPort(scratch),
+    probe = bindPortProbe,
+} = {}) {
     const sockets = [];
     const leases = [];
     let closing;
@@ -60,7 +93,10 @@ export function portReservation({ choosePort = () => randomInt(49152, 65536), pr
                 for (let attempt = 0; attempt < allocationAttempts; attempt++) {
                     signal.throwIfAborted();
                     const port = choosePort();
-                    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+                    if (
+                        !Number.isInteger(port) || port < 1 || port > 65535
+                        || (scratch && (port < 49152 || port % scratch.slots !== scratch.slot))
+                    ) {
                         throw new Error(`Expected a concrete TCP port, got ${port}`);
                     }
                     // Claim the concrete candidate before opening any socket.
@@ -89,10 +125,15 @@ export function portReservation({ choosePort = () => randomInt(49152, 65536), pr
             return closing ??= Promise.all(sockets.map(closeProbe));
         },
         releaseLeases() {
+            let failure;
             while (leases.length) {
-                leases.at(-1)();
-                leases.pop();
+                try {
+                    leases.pop()();
+                } catch (error) {
+                    failure ??= error;
+                }
             }
+            if (failure) throw failure;
         },
     };
 }

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, open, rename, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createReleaseServer, releaseSocket } from "../review-runtime-release.mjs";
+import { reviewTestTemp } from "./fixtures/review-runtime.mjs";
 
 const entry = fileURLToPath(new URL("../review-runtime.mjs", import.meta.url));
 
@@ -24,7 +25,7 @@ async function release(dir, fd) {
 test("stale direct release rejects a replacement supervisor and the held fd still reaches the original", {
     timeout: 20000,
 }, async t => {
-    const root = await mkdtemp("/tmp/outliner-release-test-");
+    const root = await reviewTestTemp("outliner-release-test-");
     t.after(() => rm(root, { recursive: true, force: true }));
     const a = join(root, "a");
     const b = join(root, "b");
@@ -33,13 +34,16 @@ test("stale direct release rejects a replacement supervisor and the held fd stil
     async function listen(dir, name) {
         await mkdir(dir);
         const fd = await open(dir);
-        t.after(() => fd.close());
         const server = createReleaseServer(dir, fd.fd, socket => {
             stopped.push(name);
             socket.end("released\n");
         });
-        t.after(() => new Promise(resolve => server.close(resolve)));
-        server.listen(join(dir, releaseSocket));
+        t.after(async () => {
+            await new Promise(resolve => server.close(resolve));
+            await fd.close();
+        });
+        // Keep the pathname passed to bind short even under a deep TMPDIR.
+        server.listen(join(`/proc/self/fd/${fd.fd}`, releaseSocket));
         await once(server, "listening");
         return fd;
     }

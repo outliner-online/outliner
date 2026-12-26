@@ -42,3 +42,7 @@ jobs:
           scripts/tests/review-runtime-directory.test.mjs
           scripts/tests/review-runtime-release.test.mjs
           scripts/tests/review-runtime.test.mjs
+      - name: Verify the same contract with separate short scratch assignments
+        env:
+          OUTLINER_REVIEW_TEST_POOL: ${{ runner.temp }}
+        run: node --test --test-reporter=spec scripts/tests/review-runtime.test.mjs

@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { existsSync, watch } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 const dependencyDirectories = ["client", "server", "functions", "shared"];
 
+export function reviewTestTemp(prefix) {
+    return mkdtemp(join(tmpdir(), prefix));
+}
+
 export async function deepCheckout(root, t) {
-    const temporary = await mkdtemp("/tmp/outliner-review-contract-");
+    const temporary = await reviewTestTemp("outliner-review-contract-");
     t.after(() => rm(temporary, { recursive: true, force: true }));
     const checkout = join(temporary, "nested-checkout-".repeat(9), "outliner");
     await mkdir(checkout, { recursive: true });
@@ -59,22 +64,6 @@ export async function deepCheckout(root, t) {
     return checkout;
 }
 
-export async function firebaseIpc(runtime) {
-    const response = await fetch(`http://${runtime.endpoints.hub}/`, { signal: AbortSignal.timeout(5000) });
-    assert.equal(response.status, 200);
-    const { pid } = await response.json();
-    assert.ok(Number.isSafeInteger(pid) && pid > 0);
-    const env = (await readFile(`/proc/${pid}/environ`, "utf8")).split("\0");
-    const tmp = env.find(entry => entry.startsWith("TMPDIR="))?.slice("TMPDIR=".length);
-    assert.ok(tmp && tmp.startsWith("/tmp/outliner-review-ipc-"));
-    const info = await stat(tmp);
-    assert.ok(info.isDirectory());
-    assert.equal(info.uid, process.getuid());
-    assert.equal(info.mode & 0o777, 0o700);
-    assert.ok(Buffer.byteLength(join(tmp, "fire_emu_0123456789abcdef.sock")) <= 107);
-    return tmp;
-}
-
 export async function waitForFile(path, signal) {
     signal.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers();
@@ -95,7 +84,7 @@ export async function waitForFile(path, signal) {
 }
 
 export async function browserPreparationBarrier(t) {
-    const directory = await mkdtemp("/tmp/outliner-review-barrier-");
+    const directory = await reviewTestTemp("outliner-review-barrier-");
     t.after(() => rm(directory, { recursive: true, force: true }));
     const reached = join(directory, "reached");
     const released = join(directory, "released");

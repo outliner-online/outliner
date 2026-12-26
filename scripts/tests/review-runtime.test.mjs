@@ -1,24 +1,19 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { aliasRuntimePath, browserPreparationBarrier, deepCheckout, firebaseIpc } from "./fixtures/review-runtime.mjs";
+import {
+    assertListeners,
+    failedPreparationCleanup,
+    firebaseIpc,
+    invoke,
+    runtimeAssignments,
+} from "./fixtures/review-runtime-bindings.mjs";
+import { aliasRuntimePath, browserPreparationBarrier, deepCheckout } from "./fixtures/review-runtime.mjs";
 
-const run = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url));
-function invoke({ command, args, cwd, env }) {
-    return run(command, args, {
-        cwd,
-        env: { ...process.env, ...env },
-        timeout: 240000,
-        maxBuffer: 16 * 1024 * 1024,
-    });
-}
-
 async function firestore(runtime, marker, write) {
     const { endpoints, project } = runtime;
     const url =
@@ -39,7 +34,7 @@ async function assertMarker(runtime, marker) {
 
 async function runTests(runtime) {
     await rm(runtime.server.report, { force: true });
-    await invoke(runtime.server);
+    await invoke(runtime.server, runtime.scratch);
     const server = JSON.parse(await readFile(runtime.server.report, "utf8"));
     assert.equal(server.stats.tests, 1);
     assert.equal(server.stats.passes, 1);
@@ -48,7 +43,7 @@ async function runTests(runtime) {
         "preserves attribution and revokes authority across processes, transitions and UID reuse");
 
     await rm(runtime.undo.report, { force: true });
-    await invoke(runtime.undo);
+    await invoke(runtime.undo, runtime.scratch);
     const browser = JSON.parse(await readFile(runtime.undo.report, "utf8"));
     assert.deepEqual(
         [browser.stats.expected, browser.stats.unexpected, browser.stats.skipped, browser.stats.flaky],
@@ -66,30 +61,32 @@ test(
     },
     async t => {
         const checkout = await deepCheckout(root, t);
-        const prepare = env => invoke({
-            command: process.execPath,
-            args: [join(checkout, "scripts/review-runtime.mjs"), "prepare"],
-            cwd: checkout,
-            env,
-        });
+        const [first, second, failing] = await runtimeAssignments(t);
         const directories = async () =>
             (await readdir(checkout))
                 .filter(name => name.startsWith(".review-runtime-")).sort();
         const active = new Set();
         const originalDirectories = await directories();
-        async function start(env) {
-            const { stdout } = await prepare(env);
+        async function start(scratch, env) {
+            const { stdout } = await invoke({
+                command: process.execPath,
+                args: [join(checkout, "scripts/review-runtime.mjs"), "prepare"],
+                cwd: checkout,
+                env,
+            }, scratch);
             const contract = JSON.parse(stdout);
             active.add(contract);
             assert.equal(contract.version, 1);
             assert.equal(contract.status, "ready");
+            assert.deepEqual(contract.scratch, scratch);
             return contract;
         }
 
+        const release = runtime => invoke(runtime.release, runtime.scratch);
         const barrier = await browserPreparationBarrier(t);
         const waiting = new AbortController();
-        const healthy = [start(), start()];
-        const failed = assert.rejects(start({
+        const healthy = [start(first), start(second)];
+        const failed = assert.rejects(start(failing, {
             PATH: barrier.path,
             PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: join(checkout, "missing-chromium"),
         }), error => {
@@ -105,6 +102,7 @@ test(
             ]);
             assert.equal((await directories()).length, originalDirectories.length + 3);
             assert.notEqual(a.project, b.project);
+            await Promise.all([assertListeners(a, true), assertListeners(b, true)]);
             const [ipcA, ipcB] = await Promise.all([firebaseIpc(a), firebaseIpc(b)]);
             assert.notEqual(ipcA, ipcB);
             const endpoints = [...Object.values(a.endpoints), ...Object.values(b.endpoints)];
@@ -117,17 +115,20 @@ test(
             assert.equal((await firestore(b, markerA)).status, 404);
             await assertMarker(b, markerB);
 
+            const verifyCleanup = await failedPreparationCleanup(failing, second);
             await barrier.release();
             await failed;
+            await verifyCleanup?.();
             assert.deepEqual(await directories(), [basename(a.server.cwd), basename(b.server.cwd)].sort());
             await assertMarker(b, markerB);
 
             await runTests(a);
             await runTests(b);
             await aliasRuntimePath(a.server.cwd, b.server.cwd,
-                () => assert.rejects(invoke(a.release), /release target does not match this supervisor/));
-            await invoke(a.release);
+                () => assert.rejects(release(a), /release target does not match this supervisor/));
+            await release(a);
             active.delete(a);
+            await Promise.all([assertListeners(a, false), assertListeners(b, true)]);
             await assert.rejects(stat(ipcA), { code: "ENOENT" });
             assert.ok((await stat(ipcB)).isDirectory());
             await assert.rejects(fetch(`http://${a.endpoints.client}/`, { signal: AbortSignal.timeout(5000) }));
@@ -137,8 +138,9 @@ test(
             assert.equal((await fetch(`http://${b.endpoints.client}/`, { signal: AbortSignal.timeout(5000) })).status,
                 200);
             await runTests(b);
-            await invoke(b.release);
+            await release(b);
             active.delete(b);
+            await assertListeners(b, false);
             await assert.rejects(stat(ipcB), { code: "ENOENT" });
         } finally {
             waiting.abort();
@@ -146,7 +148,7 @@ test(
                 await barrier.release();
             } finally {
                 await Promise.allSettled([...healthy, failed]);
-                await Promise.all([...active].map(contract => invoke(contract.release)));
+                await Promise.all([...active].map(release));
                 assert.deepEqual(await directories(), originalDirectories);
             }
         }
