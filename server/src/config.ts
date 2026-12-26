@@ -5,6 +5,7 @@ const ConfigSchema = z.object({
     OUTLINER_DEPLOYMENT_MODE: z.enum(["cloud", "onprem"]).default("cloud"),
     OUTLINER_DATA_DIR: z.string().optional(),
     OUTLINER_STATIC_DIR: z.string().optional(),
+    LISTEN_HOST: z.string().default("0.0.0.0"),
     PORT: z.coerce.number().default(7093),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
     ROOM_PREFIX_ENFORCE: z.coerce.boolean().default(false),

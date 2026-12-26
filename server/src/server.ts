@@ -861,7 +861,7 @@ export async function startServer(
     }
 
     // Listen
-    server.listen(config.PORT, "0.0.0.0", () => {
+    server.listen(config.PORT, config.LISTEN_HOST, () => {
         logger.info({ port: config.PORT }, "Hocuspocus server listening");
     });
 
