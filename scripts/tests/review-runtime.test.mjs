@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { browserPreparationBarrier, deepCheckout, firebaseIpc } from "./fixtures/review-runtime.mjs";
+import { aliasRuntimePath, browserPreparationBarrier, deepCheckout, firebaseIpc } from "./fixtures/review-runtime.mjs";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -124,6 +124,8 @@ test(
 
             await runTests(a);
             await runTests(b);
+            await aliasRuntimePath(a.server.cwd, b.server.cwd,
+                () => assert.rejects(invoke(a.release), /release target does not match this supervisor/));
             await invoke(a.release);
             active.delete(a);
             await assert.rejects(stat(ipcA), { code: "ENOENT" });

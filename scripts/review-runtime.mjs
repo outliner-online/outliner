@@ -10,15 +10,15 @@ import {
     mkdtempSync,
     openSync,
     readFileSync,
-    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { createConnection, createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { assertRuntimeDirectory, removeRuntimeDirectory } from "./review-runtime-directory.mjs";
 import { portReservation } from "./review-runtime-ports.mjs";
+import { createReleaseServer, releaseRuntime, releaseSocket } from "./review-runtime-release.mjs";
 
 const entry = fileURLToPath(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -27,7 +27,9 @@ const services = ["auth", "firestore", "hosting", "functions", "storage", "hub",
     "firestoreWebsocket", "client", "server"];
 const serverCase = "preserves attribution and revokes authority across processes, transitions and UID reuse";
 const undoCase = "undo reverses the last edit, and both buttons track the history";
-const socketName = "release.sock";
+// The prepare child inherits IPC on fd 3 and its workspace directory on fd 4.
+const workspaceFd = 4;
+const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const [action, runtimeArg] = process.argv.slice(2);
 
 function check(command, args) {
@@ -144,6 +146,7 @@ function toolEnv() {
 async function supervise(dir) {
     let releaseServer;
     let firebaseTmp;
+    let firebaseTmpFd;
     let reservation;
     let allocation;
     const allocationSignal = new AbortController();
@@ -198,11 +201,14 @@ async function supervise(dir) {
             }),
         ]);
         try {
-            rmSync(dir, { recursive: true, force: true });
+            removeRuntimeDirectory(dir, workspaceFd);
         } finally {
-            if (firebaseTmp) rmSync(firebaseTmp, { recursive: true, force: true });
+            try {
+                if (firebaseTmpFd !== undefined) removeRuntimeDirectory(firebaseTmp, firebaseTmpFd);
+            } finally {
+                reservation?.releaseLeases();
+            }
         }
-        reservation?.releaseLeases();
     }
     async function stop(exitCode, socket) {
         if (stopping) return;
@@ -214,6 +220,10 @@ async function supervise(dir) {
         } catch (error) {
             socket?.end(`${error.message}\n`);
             process.exitCode = 1;
+            return error;
+        } finally {
+            closeSync(workspaceFd);
+            if (firebaseTmpFd !== undefined) closeSync(firebaseTmpFd);
         }
     }
     process.on("SIGTERM", () => void stop(1));
@@ -247,11 +257,13 @@ async function supervise(dir) {
     const get = (url, options = {}) => fetch(url, { ...options, signal: AbortSignal.timeout(3000) });
 
     try {
+        assertRuntimeDirectory(dir, workspaceFd);
         copyWorkspace(dir);
         mkdirSync(join(dir, "tmp"));
         // Firebase appends fire_emu_<id>.sock to TMPDIR. Linux Unix sockets
         // have a 107-byte pathname limit, even when the checkout path is valid.
         firebaseTmp = mkdtempSync("/tmp/outliner-review-ipc-");
+        firebaseTmpFd = openSync(firebaseTmp, directoryFlags);
         const project = `demo-review-${dir.slice(-6).toLowerCase()}${process.pid}`;
         reservation = portReservation();
         allocation = reservation.allocate(services, host, allocationSignal.signal);
@@ -337,9 +349,10 @@ await browser.close();`,
         children.pop();
 
         if (stopping) return;
-        process.chdir(dir);
-        releaseServer = createServer(socket => void stop(0, socket));
-        releaseServer.listen(socketName);
+        assertRuntimeDirectory(dir, workspaceFd);
+        process.chdir(`/proc/self/fd/${workspaceFd}`);
+        releaseServer = createReleaseServer(dir, workspaceFd, socket => stop(0, socket));
+        releaseServer.listen(releaseSocket);
         await once(releaseServer, "listening");
 
         const serverReport = join(dir, "server-report.json");
@@ -378,19 +391,21 @@ await browser.close();`,
             else process.disconnect();
         });
     } catch (error) {
-        await stop(1);
-        if (process.connected) process.send({ error: error.message }, () => process.disconnect());
+        const cleanupError = await stop(1);
+        const message = cleanupError ? `${error.message}\nCleanup failed: ${cleanupError.message}` : error.message;
+        if (process.connected) process.send({ error: message }, () => process.disconnect());
     }
 }
 
 async function prepare() {
     prerequisites();
     const dir = mkdtempSync(join(root, ".review-runtime-"));
+    const fd = openSync(dir, directoryFlags);
     let supervisor;
     try {
         supervisor = spawn(process.execPath, [entry, "supervise", dir], {
             detached: true,
-            stdio: ["ignore", "ignore", "ignore", "ipc"],
+            stdio: ["ignore", "ignore", "ignore", "ipc", fd],
         });
         const interrupt = () => supervisor.kill();
         process.once("SIGTERM", interrupt);
@@ -405,23 +420,16 @@ async function prepare() {
         supervisor.unref();
         console.log(JSON.stringify(result.contract));
     } catch (error) {
-        if (!supervisor?.pid) rmSync(dir, { recursive: true, force: true });
+        if (!supervisor?.pid) removeRuntimeDirectory(dir, fd);
         throw error;
+    } finally {
+        closeSync(fd);
     }
-}
-
-async function release(dir) {
-    process.chdir(dir);
-    const socket = createConnection(socketName);
-    socket.setTimeout(15000, () => socket.destroy(new Error("Release timed out")));
-    let response = "";
-    for await (const data of socket) response += data;
-    if (response !== "released\n") throw new Error(response || "Runtime did not confirm release");
 }
 
 try {
     if (action === "prepare" && !runtimeArg) await prepare();
-    else if (action === "release" && runtimeArg) await release(runtimeArg);
+    else if (action === "release" && runtimeArg) await releaseRuntime(runtimeArg);
     else if (action === "supervise" && runtimeArg && process.send) await supervise(runtimeArg);
     else throw new Error("Usage: node scripts/review-runtime.mjs prepare | release <runtime-directory>");
 } catch (error) {

@@ -36,4 +36,9 @@ jobs:
           firebase setup:emulators:storage
           client/node_modules/.bin/playwright install --with-deps chromium
       - name: Verify concurrent review runtimes and failed preparation cleanup
-        run: node --test --test-reporter=spec scripts/tests/review-runtime.test.mjs
+        run: >-
+          node --test --test-reporter=spec
+          scripts/tests/review-runtime-ports.test.mjs
+          scripts/tests/review-runtime-directory.test.mjs
+          scripts/tests/review-runtime-release.test.mjs
+          scripts/tests/review-runtime.test.mjs

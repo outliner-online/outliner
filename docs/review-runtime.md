@@ -26,8 +26,15 @@ Each invocation prepares its own checkout-local temporary workspace and
 loopback services. Firebase worker sockets use a private, short directory
 under `/tmp` that is removed on release or failed preparation. Keep the
 checkout and built prerequisites available until
-release. The release command waits for that runtime's cleanup. A runtime's
-directory and endpoints should be treated as worker-local test resources.
+release. The release command waits for that runtime's cleanup. A direct
+release checks the originally published pathname with the supervisor. A
+caller holding the original directory open can pass its inherited
+`/proc/self/fd/N` path, which checks the directory identity instead. Use the
+descriptor form when a pathname could be reused by another runtime prepared at
+that exact name. The supervisor pins the workspace and Firebase IPC directories
+and rejects cleanup if their entries have moved or been replaced. Keep the
+workspace at its original path until release finishes. A runtime's directory and endpoints should be
+treated as worker-local test resources.
 Cooperating reviews under the same worker user claim each candidate loopback
 port in a private per-user directory under `/tmp` before probing that port.
 The claim lasts through probe handoff and service cleanup. If a process outside the provider takes a port,

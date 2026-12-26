@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, watch } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 const dependencyDirectories = ["client", "server", "functions", "shared"];
@@ -30,6 +30,8 @@ export async function deepCheckout(root, t) {
     await mkdir(join(checkout, "scripts/ci"), { recursive: true });
     for (const name of [
         "scripts/review-runtime.mjs",
+        "scripts/review-runtime-directory.mjs",
+        "scripts/review-runtime-release.mjs",
         "scripts/review-runtime-ports.mjs",
         "scripts/review-runtime-vite.mjs",
         "scripts/require-java-21.sh",
@@ -120,4 +122,19 @@ exec npm "$@"
         reached: signal => waitForFile(reached, signal),
         release: () => writeFile(released, ""),
     };
+}
+
+export async function aliasRuntimePath(original, replacement, check) {
+    const moved = `${original}-moved`;
+    await rename(original, moved);
+    try {
+        await symlink(replacement, original);
+        try {
+            await check();
+        } finally {
+            await unlink(original);
+        }
+    } finally {
+        await rename(moved, original);
+    }
 }
