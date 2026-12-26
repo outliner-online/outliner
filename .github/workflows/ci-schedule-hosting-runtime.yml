@@ -1,0 +1,35 @@
+name: Verify Schedule Hosting runtime image
+
+on:
+  pull_request:
+    paths:
+      - '.github/container/Dockerfile.schedule-hosting'
+      - '.github/workflows/ci-schedule-hosting-runtime.yml'
+      - 'scripts/ci/verify-schedule-hosting-java.sh'
+      - 'scripts/tests/test_schedule_hosting_java_image.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-schedule-hosting-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the pinned runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          context="$(mktemp -d "$RUNNER_TEMP/schedule-hosting-image.XXXXXXXX")"
+          install -D .github/container/Dockerfile.schedule-hosting "$context/Dockerfile"
+          install -D scripts/ci/verify-schedule-hosting-java.sh "$context/scripts/ci/verify-schedule-hosting-java.sh"
+          docker build --platform linux/amd64 --pull --iidfile "$RUNNER_TEMP/schedule-hosting-image-id" "$context"
+      - name: Check image-owned Java with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SCHEDULE_HOSTING_TEST_IMAGE="$(cat "$RUNNER_TEMP/schedule-hosting-image-id")"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_schedule_hosting_java_image -v

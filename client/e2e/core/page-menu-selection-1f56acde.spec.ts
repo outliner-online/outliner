@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { CursorValidator } from "../utils/cursorValidation";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { TestHelpers } from "../utils/testHelpers";
+
+registerCoverageHooks();
 
 for (const selection of [false, true]) {
     test("title menus preserve " + (selection ? "a selected range" : "the caret") + " through replacement and Enter",

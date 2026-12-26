@@ -2,8 +2,11 @@
 import { expect, test } from "@playwright/test";
 import { CatalogBrowserServer } from "../utils/catalogBrowserServer";
 import { configureCatalogPage } from "../utils/catalogBrowserUi";
+import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { SeedClient } from "../utils/seedClient";
 import { TestHelpers } from "../utils/testHelpers";
+
+registerCoverageHooks();
 
 test("discover a new undated editor line over MCP", async ({ page }, info) => {
     const server = await CatalogBrowserServer.start(info);

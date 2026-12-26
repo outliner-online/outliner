@@ -7,6 +7,7 @@ WORKDIR /usr/src/app
 COPY shared/ ./shared/
 
 COPY server/package*.json ./server/
+COPY server/patches/ ./server/patches/
 
 # better-sqlite3 is compiled from source (no prebuilt binary for this Node build),
 # so keep the node-gyp toolchain available for the install step. This debug image
