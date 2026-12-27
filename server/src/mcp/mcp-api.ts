@@ -29,7 +29,7 @@ import { McpEffectError } from "./mcp-error.js";
 import { type McpErrorCode, McpReadError, OutlinerReadService } from "./outliner-read-service.js";
 import { OutlinerRelationService } from "./relation-service.js";
 import { OutlinerScheduleService } from "./schedule-service.js";
-import { type OutlinerToolName, toolOutputSchemas } from "./tool-output-schemas.js";
+import { agentSettingsOutputSchemas, type OutlinerToolName, toolOutputSchemas } from "./tool-output-schemas.js";
 import type { UpdateGridPresentationTool } from "./update-grid-presentation-tool.js";
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
@@ -265,10 +265,17 @@ export function createMcpRouter(
                 mutating?: boolean;
                 /** Reject unlisted argument fields instead of silently dropping them. */
                 strict?: boolean;
-                /** Recheck project access after handler cleanup, immediately before disclosure. */
+                /** Authorize and project a successful result after recording its effect. */
+                prepareDisclosure?: (result: unknown) => Promise<unknown>;
+                /** Recheck access at disclosure, including when the handler throws. */
                 authorizeDisclosure?: (args: z.infer<z.ZodObject<T>>) => Promise<void>;
             } = {},
         ) => {
+            const outputSchema = agent && name === "get_notification_settings"
+                ? agentSettingsOutputSchemas.get_notification_settings
+                : agent && name === "update_notification_settings"
+                ? agentSettingsOutputSchemas.update_notification_settings
+                : toolOutputSchemas[name];
             const callback = (async (args: unknown) => {
                 const typedArgs = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
                 const auditBase = buildAuditBase(name, typedArgs);
@@ -299,6 +306,12 @@ export function createMcpRouter(
                         establishedEffect = {
                             applied: typeof fields.applied === "boolean" ? fields.applied : null,
                             replayed: fields.replayed === true,
+                            ...(agent && name === "update_notification_settings"
+                                ? {
+                                    priorRevision: String(fields.priorRevision),
+                                    newRevision: String((fields.settings as { revision: number; }).revision),
+                                }
+                                : {}),
                             ...(protectedCall && typeof fields.revision === "string"
                                 ? { newRevision: fields.revision }
                                 : {}),
@@ -318,8 +331,9 @@ export function createMcpRouter(
                     if (name === "resolve_url" && result && typeof result === "object" && "projectId" in result) {
                         if (typeof result.projectId === "string") resolvedProjectId = result.projectId;
                     }
-                    await authorizeDisclosure?.(resolvedProjectId);
-                    const validated = toolOutputSchemas[name].parse(result) as z.infer<typeof z.json>;
+                    if (!options.prepareDisclosure) await authorizeDisclosure?.(resolvedProjectId);
+                    const disclosed = options.prepareDisclosure ? await options.prepareDisclosure(result) : result;
+                    const validated = outputSchema.parse(disclosed) as z.infer<typeof z.json>;
                     lifecycle?.disclosureSucceeded();
                     if (options.mutating) {
                         const fields = result && typeof result === "object"
@@ -342,16 +356,16 @@ export function createMcpRouter(
                                 ? { creationOutcome: "created" as const }
                                 : {}),
                             outcome: "success",
-                            priorRevision: typeof fields.priorRevision === "string"
+                            priorRevision: establishedEffect?.priorRevision ?? (typeof fields.priorRevision === "string"
                                 ? fields.priorRevision
                                 : typeof fields.priorPresentationRevision === "string"
                                 ? fields.priorPresentationRevision
-                                : undefined,
-                            newRevision: typeof fields.revision === "string"
+                                : undefined),
+                            newRevision: establishedEffect?.newRevision ?? (typeof fields.revision === "string"
                                 ? fields.revision
                                 : typeof fields.presentationRevision === "string"
                                 ? fields.presentationRevision
-                                : undefined,
+                                : undefined),
                             applied: fields.applied !== false,
                             replayed: fields.replayed === true,
                         });
@@ -372,9 +386,13 @@ export function createMcpRouter(
                                 error = new McpReadError("not_found", "Accessible project or item not found");
                             }
                         } catch {
+                            const message =
+                                !protectedCall && (options.prepareDisclosure || name === "get_notification_status")
+                                    ? "Authority is unavailable"
+                                    : "Project is inaccessible";
                             error = effect
-                                ? new McpEffectError("forbidden", "Project is inaccessible", {}, effect)
-                                : new McpReadError("forbidden", "Project is inaccessible");
+                                ? new McpEffectError("forbidden", message, {}, effect)
+                                : new McpReadError("forbidden", message);
                         }
                     }
                     if (error instanceof McpReadError) {
@@ -439,7 +457,6 @@ export function createMcpRouter(
                     return errorResponse("Internal error", "internal_failure", { requestId });
                 }
             }) as (args: unknown) => Promise<unknown>;
-            const outputSchema = toolOutputSchemas[name];
             const inputSchema = options.strict ? z.strictObject(shape) : z.object(shape);
             toolRegistry.set(name, { requiresWrite: !!options.mutating, inputSchema, outputSchema, callback });
             return mcp.registerTool(
@@ -467,29 +484,72 @@ export function createMcpRouter(
                     if (error instanceof NotificationSettingsStoreError) {
                         throw new McpReadError(error.code, error.message);
                     }
-                    if (error instanceof McpReadError) throw error;
+                    if (error instanceof McpReadError) {
+                        if (agent) throw new McpReadError(error.code, "Notification settings operation failed");
+                        throw error;
+                    }
                     if (error instanceof NotificationSettingsValidationError) {
-                        throw new McpReadError("invalid_argument", error.message);
+                        throw new McpReadError("invalid_argument",
+                            agent ? "Invalid notification settings" : error.message);
                     }
                     throw new McpReadError("internal_failure", "Notification settings operation failed");
                 }
             };
-            if (!agent) {
-                tool("get_notification_settings", "Read the authenticated owner's notification settings.", {},
-                    () => settingsCall(() => notificationSettings.get(uid)), { strict: true });
-                tool("get_notification_status",
-                    "Read the authenticated owner's transient view-observation status; this is not delivery evidence.",
-                    {}, () => settingsCall(() => notificationSettings.getObservationStatus(uid)), { strict: true });
-                tool("update_notification_settings",
-                    "Atomically change the authenticated owner's notification settings.", {
-                    expectedRevision: z.number().int().nonnegative(),
-                    upsert: z.array(z.unknown()),
-                    removeRuleIds: z.array(z.string()),
-                }, args => settingsCall(() => notificationSettings.update(uid, args as never)), {
-                    strict: true,
-                    mutating: true,
-                });
-            }
+            const ownerUid = agent?.agentGrant.ownerUid ?? uid;
+            const guard = authority ? () => authority.authorize() : undefined;
+            type Settings = ReturnType<NotificationSettingsService["get"]>;
+            const redact = async (settings: Settings) => {
+                const allowed = await authority!.accessibleProjects(settings.rules.map(rule => rule.target.projectId));
+                return {
+                    revision: settings.revision,
+                    rules: settings.rules.map(rule =>
+                        allowed.has(rule.target.projectId) ? rule : {
+                            ruleId: rule.ruleId,
+                            enabled: rule.enabled,
+                            channels: rule.channels,
+                        }
+                    ),
+                };
+            };
+            tool("get_notification_settings", "Read the authenticated owner's notification settings.", {},
+                () => settingsCall(() => notificationSettings.get(ownerUid)), {
+                strict: true,
+                authorizeDisclosure: guard,
+                prepareDisclosure: authority ? result => redact(result as Settings) : undefined,
+            });
+            tool("get_notification_status",
+                "Read the authenticated owner's transient view-observation status; this is not delivery evidence.", {},
+                () => settingsCall(() => notificationSettings.getObservationStatus(ownerUid)), {
+                strict: true,
+                authorizeDisclosure: guard,
+            });
+            tool("update_notification_settings", agent
+                ? "Atomically change owner notification settings. Omit target on an existing rule to retain it."
+                : "Atomically change the authenticated owner's notification settings.", {
+                expectedRevision: z.number().int().nonnegative(),
+                upsert: z.array(z.unknown()),
+                removeRuleIds: z.array(z.string()),
+            }, args => settingsCall(() =>
+                notificationSettings.update(ownerUid, args, authority && {
+                    uid,
+                    authorizeSelection: async projects => {
+                        const allowed = await authority.accessibleProjects(projects);
+                        if (projects.some(project => !allowed.has(project))) {
+                            throw new McpReadError("forbidden", "Notification target is inaccessible");
+                        }
+                    },
+                })
+            ), {
+                strict: true,
+                mutating: true,
+                authorizeDisclosure: guard,
+                prepareDisclosure: authority
+                    ? async result => {
+                        const outcome = result as Awaited<ReturnType<NotificationSettingsService["update"]>>;
+                        return { ...outcome, settings: await redact(outcome.settings) };
+                    }
+                    : undefined,
+            });
             tool("list_notification_targets", "List supported notification targets in one authorized project.", {
                 projectId: z.string(),
                 limit: z.number().int().min(1).max(100),

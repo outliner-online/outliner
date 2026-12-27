@@ -6,7 +6,7 @@ import type {
 } from "../../../shared/src/notifications/notification-settings.js";
 import { normalizeNotificationRule } from "../../../shared/src/notifications/notification-settings.js";
 import type { NotificationObservationStatus } from "./observation-runtime.js";
-import { compareRuleIds, NotificationSettingsStore } from "./settings-store.js";
+import { compareRuleIds, NotificationSettingsStore, NotificationSettingsStoreError } from "./settings-store.js";
 
 export interface NotificationTargetAuthority {
     assertTarget(uid: string, target: NotificationTarget): Promise<void>;
@@ -84,15 +84,39 @@ export class NotificationSettingsService {
                 : {}),
         };
     }
-    async update(uid: string, change: NotificationSettingsChange) {
+    async update(
+        uid: string,
+        change: Omit<NotificationSettingsChange, "upsert"> & { upsert: unknown[]; },
+        agent?: {
+            uid: string;
+            authorizeSelection(projectIds: string[]): Promise<void>;
+        },
+    ) {
         if (
             !Number.isSafeInteger(change.expectedRevision) || change.expectedRevision < 0
             || !Array.isArray(change.upsert)
             || !Array.isArray(change.removeRuleIds)
         ) throw new NotificationSettingsValidationError("invalid settings change");
+        const original = agent ? this.get(uid) : undefined;
+        if (original && original.revision !== change.expectedRevision) {
+            throw new NotificationSettingsStoreError("stale_revision", "settings revision is stale");
+        }
+        const byId = new Map((original?.rules ?? []).map(rule => [rule.ruleId, rule]));
+        const preserveTarget = new Set<string>();
         let upsert: NotificationRule[];
         try {
-            upsert = change.upsert.map(normalizeNotificationRule);
+            upsert = change.upsert.map(rule => {
+                if (!agent || !rule || typeof rule !== "object" || "target" in rule) {
+                    return normalizeNotificationRule(rule);
+                }
+                const existing = "ruleId" in rule && typeof rule.ruleId === "string"
+                    ? byId.get(rule.ruleId)
+                    : undefined;
+                if (!existing) throw new Error("An existing rule is required when omitting target");
+                const normalized = normalizeNotificationRule({ ...existing, ...rule, target: existing.target });
+                preserveTarget.add(normalized.ruleId);
+                return normalized;
+            });
         } catch (error) {
             throw new NotificationSettingsValidationError(error instanceof Error ? error.message : "invalid rule");
         }
@@ -104,8 +128,11 @@ export class NotificationSettingsService {
                 typeof id !== "string" || id.length < 1 || id.length > 200 || upsertIds.has(id)
             )
         ) throw new NotificationSettingsValidationError("duplicate or conflicting rule operations");
-        for (const rule of upsert) await this.authority.assertTarget(uid, rule.target);
-        const byId = new Map(this.get(uid).rules.map(rule => [rule.ruleId, rule]));
+        const selections = upsert.filter(rule => !preserveTarget.has(rule.ruleId));
+        for (const rule of selections) await this.authority.assertTarget(agent?.uid ?? uid, rule.target);
+        if (!agent) {
+            for (const rule of this.get(uid).rules) byId.set(rule.ruleId, rule);
+        }
         for (const id of removes) byId.delete(id);
         for (const rule of upsert) byId.set(rule.ruleId, rule);
         const rules = [...byId.values()].sort((a, b) => compareRuleIds(a.ruleId, b.ruleId));
@@ -114,6 +141,7 @@ export class NotificationSettingsService {
             || Buffer.byteLength(JSON.stringify({ revision: change.expectedRevision + 1, rules })) > 65536
         ) throw new NotificationSettingsValidationError("settings limits exceeded");
         const priorRevision = change.expectedRevision;
+        if (agent) await agent.authorizeSelection(selections.map(rule => rule.target.projectId));
         const outcome = this.store.apply(uid, change.expectedRevision, rules);
         if (outcome.applied) {
             for (const listener of this.listeners) {

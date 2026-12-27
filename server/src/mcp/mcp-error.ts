@@ -65,6 +65,7 @@ export interface McpEffect {
     creationOutcome?: "created" | "unknown" | "not_created";
     tablePreparation?: "stored" | "unknown";
     entity?: string;
+    priorRevision?: string;
     newRevision?: string;
 }
 
