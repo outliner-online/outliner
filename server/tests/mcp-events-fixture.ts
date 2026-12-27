@@ -36,12 +36,13 @@ export async function rpc(
     method: string,
     params: Record<string, unknown>,
     bearer = token(),
+    expectedStatus?: number,
 ) {
     const call = request(app).post("/mcp").set("Authorization", `Bearer ${bearer}`)
         .set("MCP-Protocol-Version", "2026-07-28").set("MCP-Method", method)
         .set("Accept", "application/json, text/event-stream");
     if (typeof params.name === "string") call.set("MCP-Name", params.name);
-    return decode(await call.send({
+    const response = await call.send({
         jsonrpc: "2.0",
         id: 1,
         method,
@@ -53,7 +54,11 @@ export async function rpc(
                 ...(params._meta as object ?? {}),
             },
         },
-    }));
+    });
+    if (expectedStatus !== undefined && response.status !== expectedStatus) {
+        throw new Error(`MCP ${method} returned HTTP ${response.status}, expected ${expectedStatus}`);
+    }
+    return decode(response);
 }
 /** Controlled network boundary only. All URL/DNS/TLS, signing, challenge, final-write and outcome decisions remain production code. */
 export function receiver() {

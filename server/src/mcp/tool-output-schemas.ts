@@ -585,3 +585,14 @@ export const toolOutputSchemas = {
 } as const;
 
 export type OutlinerToolName = keyof typeof toolOutputSchemas;
+
+const agentNotificationSettings = notificationSettings.extend({
+    rules: z.array(z.union([notificationRule, notificationRule.pick({ ruleId: true, enabled: true, channels: true })])),
+});
+
+export const agentSettingsOutputSchemas = {
+    get_notification_settings: agentNotificationSettings,
+    update_notification_settings: toolOutputSchemas.update_notification_settings.extend({
+        settings: agentNotificationSettings,
+    }),
+};

@@ -32,6 +32,27 @@ export class AgentProjectAuthority {
             throw new McpReadError("forbidden", "Project is inaccessible");
         }
     }
+
+    async accessibleProjects(projectIds: string[]): Promise<Set<string>> {
+        if (!projectIds.length) {
+            await this.authorize();
+            return new Set();
+        }
+        try {
+            const allowed = await getFirestore().runTransaction(async tx => {
+                const projects = new Set<string>();
+                for (const id of new Set(projectIds)) {
+                    if (await this.checkAccess(this.grant.uid, id, tx)) projects.add(id);
+                }
+                await this.grant.assertCurrent(tx);
+                return projects;
+            });
+            if (this.grant.expiresAtMs <= Date.now()) throw new Error("Grant expired");
+            return allowed;
+        } catch {
+            throw new McpReadError("forbidden", "Authority is unavailable");
+        }
+    }
 }
 
 // The grant is scoped to one MCP tool dispatch, including nested SQL and room

@@ -1253,6 +1253,243 @@ describe("OAuth agent grants through Firebase and Firestore", function() {
             });
     }
 
+    it("shares owner notification settings through isolated MCP and rechecks grant and target access", async () => {
+        const { default: Database } = await import("better-sqlite3");
+        const { readFile } = await import("node:fs/promises");
+        const { mcpLogPath } = await import("../../src/utils/log-manager.js");
+        const { acquireMcpLogDestination } = await import("../mcp-log-destination-fixture.js");
+        const { rpc } = await import("../mcp-events-fixture.js");
+        const { deferred } = await import("../mcp-create-table-fixture.js");
+        const { createMcpRouter } = await import("../../src/mcp/mcp-api.js");
+        const { AgentProjectAuthority } = await import("../../src/mcp/agent-project-authority.js");
+        const { NotificationSettingsService } = await import("../../src/notifications/settings-service.js");
+        const { NotificationSettingsStore } = await import("../../src/notifications/settings-store.js");
+        const { checkContainerAccess } = await import("../../src/access-control.js");
+        const { agentProjectAuthority } = await import("../../src/mcp/agent-project-authority.js");
+        const writeGrant = async (id = agentId) =>
+            (await exchange(isolated,
+                await callback(isolated, { agentId: id }, 200, idToken, "outliner.read outliner.write")).expect(200))
+                .body;
+        const secondAgent = (await request(legacy).post("/api/agents").auth(idToken, { type: "bearer" })
+            .send({ name: "Settings assistant" }).expect(201)).body.id;
+        const writer = await writeGrant();
+        const survivor = await writeGrant(secondAgent);
+        const readOnly = await issue();
+        const projectId = "settings-" + randomUUID();
+        const acl = getFirestore().collection("projectUsers").doc(projectId);
+        const membership = (ids: string[]) => acl.set({ accessibleUserIds: ids, title: "Settings fixture" });
+        const target = { projectId, kind: "grid" as const, objectId: "private-grid" };
+        const rule = {
+            ruleId: "opaque-rule",
+            target,
+            enabled: false,
+            channels: { mcp: true, mobile: false },
+            context: { version: 1, locale: "en-US", timeZone: "UTC", surface: "table" },
+        };
+        const db = new Database(":memory:");
+        let afterTarget: (() => Promise<void>) | undefined;
+        const service = new NotificationSettingsService(new NotificationSettingsStore(() => db), {
+            assertTarget: async (_uid, selection) => {
+                await agentProjectAuthority.getStore()!.authorize(selection.projectId);
+                expect(selection).to.deep.equal(target);
+                await afterTarget?.();
+            },
+            listTargets: async () => [{
+                objectId: target.objectId,
+                kind: target.kind,
+                name: "Private title",
+                contextShape: "grid",
+            }],
+        });
+        const app = express().use(express.json()).use(
+            createMcpRouter({} as never, undefined, "http://localhost", undefined, undefined, undefined, undefined,
+                undefined, undefined, undefined, undefined, service, undefined, undefined,
+                (uid, id, tx) => checkContainerAccess(uid, id, undefined, tx)),
+        );
+        const callTool = async (name: string, args: object, bearer = survivor.access_token) => {
+            const response = await rpc(app, "tools/call", { name, arguments: args }, bearer, 200);
+            if (!response.result || response.error) {
+                throw new Error(`MCP ${name} did not return a tool result`);
+            }
+            return response.result;
+        };
+        const call = async (name: string, args: object, bearer?: string) => {
+            const result = await callTool(name, args, bearer);
+            if (result.structuredContent !== undefined) return result.structuredContent;
+            const content = result.content?.[0];
+            if (result.isError && content?.type === "text") {
+                try {
+                    return JSON.parse(content.text);
+                } catch {
+                    throw new Error(`MCP ${name} returned a tool error without a JSON payload`);
+                }
+            }
+            throw new Error(`MCP ${name} did not return structured content`);
+        };
+        const get = () => call("get_notification_settings", {});
+        const update = (expectedRevision: number, upsert: object[], bearer?: string, removeRuleIds: string[] = []) =>
+            call("update_notification_settings", { expectedRevision, upsert, removeRuleIds }, bearer);
+        const redacted = { ruleId: rule.ruleId, enabled: false, channels: rule.channels };
+        const pause = () => {
+            const reached = deferred();
+            const release = deferred();
+            return {
+                reached,
+                release,
+                async wait() {
+                    reached.resolve();
+                    await release.promise;
+                },
+            };
+        };
+        const audit = await acquireMcpLogDestination();
+        try {
+            const victim = await enroll();
+            const victimGrant = await issue(victim.token, victim.id);
+            const assertSettingsUnauthenticated = () =>
+                request(app).post("/mcp").auth(victimGrant.access_token, { type: "bearer" }).send({
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "tools/call",
+                    params: { name: "get_notification_settings", arguments: {} },
+                }).expect(401, { error: "invalid_token" });
+            await getAuth().deleteUser(victim.uid);
+            await assertSettingsUnauthenticated();
+            await getAuth().createUser({ uid: victim.uid });
+            try {
+                await getAuth().setCustomUserClaims(victim.uid, { agentOwnerIncarnation: randomUUID() });
+                await assertSettingsUnauthenticated();
+            } finally {
+                await getAuth().deleteUser(victim.uid);
+            }
+
+            await membership([agentId, secondAgent]);
+            expect(await update(0, [rule], readOnly.access_token)).to.include({ code: "forbidden" });
+
+            for (const remove of ["membership", "grant", "owner"]) {
+                const gate = pause();
+                afterTarget = gate.wait;
+                const admitted = remove === "grant" ? await writeGrant() : writer;
+                const pending = update(0, [rule], admitted.access_token);
+                await gate.reached.promise;
+                try {
+                    if (remove === "grant") await manage("delete", grantId(admitted)).expect(204);
+                    else if (remove === "owner") await getAuth().updateUser(ownerUid, { disabled: true });
+                    else await membership([secondAgent, ownerUid]);
+                } finally {
+                    gate.release.resolve();
+                }
+                try {
+                    expect(await pending).to.include({ code: "forbidden" });
+                } finally {
+                    if (remove === "owner") await getAuth().updateUser(ownerUid, { disabled: false });
+                }
+                expect(await get()).to.deep.equal({ revision: 0, rules: [] });
+                await membership([agentId, secondAgent]);
+            }
+            afterTarget = undefined;
+            expect((await update(0, [rule], writer.access_token)).settings).to.deep.equal({
+                revision: 1,
+                rules: [rule],
+            });
+            expect(service.get(agentId)).to.deep.equal({ revision: 0, rules: [] });
+
+            const authorize = AgentProjectAuthority.prototype.accessibleProjects;
+            const authorizeGrant = AgentProjectAuthority.prototype.authorize;
+            const loseMembership = async (start: () => Promise<any>, method: "accessibleProjects" | "authorize") => {
+                await membership([agentId, secondAgent]);
+                const gate = pause();
+                const boundary = method === "accessibleProjects"
+                    ? sinon.stub(AgentProjectAuthority.prototype, method)
+                        .callsFake(async function(this: InstanceType<typeof AgentProjectAuthority>, ids) {
+                            if (ids.includes(projectId)) await gate.wait();
+                            return authorize.call(this, ids);
+                        })
+                    : sinon.stub(AgentProjectAuthority.prototype, method)
+                        .callsFake(async function(this: InstanceType<typeof AgentProjectAuthority>, id?: string) {
+                            await gate.wait();
+                            return authorizeGrant.call(this, id);
+                        });
+                const pending = start();
+                try {
+                    await gate.reached.promise;
+                    await membership([ownerUid]);
+                } finally {
+                    boundary.restore();
+                    gate.release.resolve();
+                }
+                return pending;
+            };
+            expect(await call("get_notification_settings", {}, readOnly.access_token))
+                .to.deep.equal({ revision: 1, rules: [rule] });
+            expect(await call("list_notification_targets", { projectId, limit: 10 }))
+                .to.have.property("targets").with.length(1);
+            expect(await loseMembership(get, "accessibleProjects")).to.deep.equal({ revision: 1, rules: [redacted] });
+            expect(await loseMembership(() => update(1, [{ ruleId: rule.ruleId }]), "accessibleProjects"))
+                .to.deep.equal({ applied: false, priorRevision: 1, settings: { revision: 1, rules: [redacted] } });
+            expect(await call("list_notification_targets", { projectId, limit: 10 }))
+                .to.include({ code: "forbidden" });
+            expect(await update(1, [{ ...rule, ruleId: "new-rule" }])).to.include({ code: "forbidden" });
+            expect(await update(1, [{ ...rule, target: { ...target, projectId: "missing-" + randomUUID() } }]))
+                .to.include({ code: "forbidden" });
+            // Unknown top-level arguments are rejected by the strict tool schema before dispatch.
+            const invalidInput = await callTool("update_notification_settings", {
+                expectedRevision: 1,
+                upsert: [],
+                removeRuleIds: [],
+                deleteAccount: true,
+            });
+            expect(invalidInput.isError, "strict tool input rejection").to.equal(true);
+            expect(invalidInput.structuredContent, "strict rejection has no protected result").to.equal(undefined);
+            expect(
+                invalidInput.content?.[0]?.text?.startsWith(
+                    "Invalid arguments for tool update_notification_settings: ",
+                ),
+                "strict update schema diagnostic",
+            ).to.equal(true);
+            // Upsert entries reach the handler, which returns the structured validation error.
+            expect(await call("update_notification_settings", {
+                expectedRevision: 1,
+                upsert: [{ ruleId: rule.ruleId, grantId: "unlisted" }],
+                removeRuleIds: [],
+            })).to.include({ code: "invalid_argument" });
+            const edited = await update(1, [{ ruleId: rule.ruleId, enabled: true }]);
+            expect(edited.settings).to.deep.equal({ revision: 2, rules: [{ ...redacted, enabled: true }] });
+            const conflict = await loseMembership(() => update(1, []), "authorize");
+            expect(conflict).to.include({ code: "stale_revision" });
+            expect(JSON.stringify(conflict)).not.to.include(projectId).and.not.to.include(target.objectId);
+
+            const committed = pause();
+            const disclosure = sinon.stub(AgentProjectAuthority.prototype, "accessibleProjects")
+                .callsFake(async function(this: InstanceType<typeof AgentProjectAuthority>, ids) {
+                    if (ids.length) await committed.wait();
+                    return authorize.call(this, ids);
+                });
+            const pendingWrite = update(2, [{ ruleId: rule.ruleId, enabled: false }], writer.access_token);
+            await committed.reached.promise;
+            try {
+                await manage("delete", grantId(writer)).expect(204);
+            } finally {
+                disclosure.restore();
+                committed.release.resolve();
+            }
+            expect(await pendingWrite).to.include({ code: "forbidden" }).not.to.have.property("settings");
+            expect(await get()).to.deep.equal({ revision: 3, rules: [redacted] });
+            await audit.wait();
+            const rows = (await readFile(mcpLogPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            expect(rows.some(row =>
+                row.event === "mcp_audit" && row.tool === "update_notification_settings"
+                && row.outcome === "forbidden" && row.applied === true
+                && row.priorRevision === "2" && row.newRevision === "3"
+            )).to.equal(true);
+            expect((await update(3, [], undefined, [rule.ruleId])).settings).to.deep.equal({ revision: 4, rules: [] });
+        } finally {
+            audit.release();
+            db.close();
+            await acl.delete();
+        }
+    });
+
     it("keeps legacy approval, exchange, refresh, project tools, settings and Events human-only", async () => {
         const { preparedFixture } = await import("../mcp-events-prepared-fixture.js");
         const { eventsFixture, rpc, subscription } = await import("../mcp-events-fixture.js");
