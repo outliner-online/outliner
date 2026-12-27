@@ -68,7 +68,14 @@ interface Snapshot {
     readonly serialized: string;
     readonly bytes: number;
 }
+interface Recipient {
+    uid: string;
+    key: string;
+    isCurrent: () => boolean;
+    lease?: import("./mcp-lease-store.js").Lease;
+}
 interface ChannelState {
+    recipient?: Recipient;
     generation: number;
     baselineGeneration: number;
     baseline?: Snapshot;
@@ -86,6 +93,7 @@ interface Admission {
     alive: boolean;
     closed: boolean;
     handle?: ViewObservationHandle;
+    observerUid?: string;
     certifiedToken?: string;
     unsubscribe?: () => void;
     channels: Record<NotificationChannel, ChannelState>;
@@ -134,6 +142,7 @@ export class NotificationObservationRuntime {
     private readonly attempts = new Map<string, Attempt>();
     private readonly adapters = new Map<NotificationChannel, Adapter>();
     private readonly operations = new Set<Promise<unknown>>();
+    private mcpRecipient?: (uid: string, project: string, access: (uid: string, project: string) => Promise<boolean>) => Promise<Recipient | undefined>;
     private cursor?: NotificationRuleCursor;
     private unsubscribeSettings?: () => void;
     private timer?: unknown;
@@ -186,6 +195,44 @@ export class NotificationObservationRuntime {
         this.schedule();
     }
 
+    setMcpRecipient(resolve: NonNullable<NotificationObservationRuntime["mcpRecipient"]>): void {
+        this.mcpRecipient = resolve;
+    }
+
+    private async recipient(entry: Admission, channel: NotificationChannel): Promise<Recipient | undefined> {
+        if (!entry.rule.channels[channel]) return undefined;
+        const project = entry.rule.target.projectId;
+        if (channel === "mcp" && this.mcpRecipient) return this.mcpRecipient(entry.uid, project, this.canAccess);
+        if (!await this.canAccess(entry.uid, project)) return undefined;
+        return { uid: entry.uid, key: entry.uid, isCurrent: () => true };
+    }
+
+    private async recipients(entry: Admission): Promise<Partial<Record<NotificationChannel, Recipient>>> {
+        const [mcp, mobile] = await Promise.all(CHANNELS.map(channel =>
+            this.recipient(entry, channel).catch(() => undefined)));
+        return { mcp, mobile };
+    }
+
+    private updateRecipients(entry: Admission, recipients: Partial<Record<NotificationChannel, Recipient>>): void {
+        for (const channel of CHANNELS) {
+            const state = entry.channels[channel];
+            const next = recipients[channel]?.isCurrent() ? recipients[channel] : undefined;
+            if (state.recipient?.key !== next?.key) {
+                if (state.candidate) this.invalidate(state.candidate, "cancelled", "revoked");
+                state.generation++;
+                state.baselineGeneration++;
+                state.baseline = undefined;
+                state.candidate = undefined;
+                if (next) {
+                    state.state = "warming";
+                    state.reason = undefined;
+                }
+            }
+            state.recipient = next;
+            if (!next && entry.rule.channels[channel]) this.blockChannel(state, "forbidden");
+        }
+    }
+
     subscribe(channel: NotificationChannel, adapter: Adapter): () => void {
         if (this.stopped) throw new Error("notification observation runtime is closed");
         if (this.adapters.has(channel)) throw new Error("one adapter may own each notification channel");
@@ -202,6 +249,13 @@ export class NotificationObservationRuntime {
         const owners = new Set([...this.admissions.values()].filter(entry => entry.alive).map(entry => entry.uid));
         for (const uid of owners) this.refreshOwner(uid);
         for (const entry of this.admissions.values()) {
+            if (this.mcpRecipient && entry.alive && !entry.inFlight && entry.dirtySince === undefined) {
+                const generation = entry.generation;
+                const recipients = await this.recipients(entry);
+                if (this.live(entry, generation) && CHANNELS.some(channel =>
+                    recipients[channel]?.key !== entry.channels[channel].recipient?.key
+                )) this.dirty(entry, true);
+            }
             // A replacement serving-room incarnation need not emit an update
             // on the detached old document. Currency only schedules a fresh
             // authoritative read; it never proves a semantic difference.
@@ -479,9 +533,35 @@ export class NotificationObservationRuntime {
         entry.dirtySince = undefined;
         entry.lastInvalidationAt = undefined;
         try {
+            const recipients = await this.recipients(entry);
+            if (!this.live(entry, generation)) return [];
+            this.updateRecipients(entry, recipients);
+            const eligible = CHANNELS.map(channel => entry.channels[channel].recipient).filter(
+                (recipient): recipient is Recipient => !!recipient?.isCurrent(),
+            );
+            const observer = eligible.find(recipient => recipient.uid === entry.observerUid) ?? eligible[0];
+            if (!observer) {
+                await this.resetSource(entry, "forbidden");
+                return [];
+            }
+            if (entry.handle && entry.observerUid !== observer.uid) {
+                entry.unsubscribe?.();
+                const previous = entry.handle;
+                entry.handle = undefined;
+                entry.unsubscribe = undefined;
+                await previous.close();
+                if (!this.live(entry, generation)) return [];
+            }
             if (!entry.handle) {
+                const authorizeObservation = async () => {
+                    const current = await this.recipients(entry);
+                    return this.live(entry, generation) && CHANNELS.some(channel =>
+                        current[channel]?.uid === observer.uid && current[channel]?.isCurrent()
+                    );
+                };
                 const handle = await this.observations.openViewObservation({
-                    uid: entry.uid,
+                    uid: observer.uid,
+                    authorizeObservation,
                     target: entry.rule.target,
                     context: entry.rule.context,
                     maxProjectionBytes: this.limits.maxProjectionBytes,
@@ -491,7 +571,15 @@ export class NotificationObservationRuntime {
                     return [];
                 }
                 entry.handle = handle;
+                entry.observerUid = observer.uid;
                 entry.unsubscribe = handle.onInvalidate(() => this.dirty(entry));
+            }
+            const beforeRead = await this.recipients(entry);
+            if (!this.live(entry, generation)) return [];
+            if (!CHANNELS.some(channel => beforeRead[channel]?.uid === observer.uid
+                && beforeRead[channel]?.isCurrent())) {
+                this.retry(entry);
+                return [];
             }
             const result = await entry.handle.readSnapshot({ observedAtUtcMs: this.clock.now() });
             if (!this.live(entry, generation)) return [];
@@ -503,6 +591,12 @@ export class NotificationObservationRuntime {
                 this.block(entry, "source_stale");
                 return [];
             }
+            const afterRead = await this.recipients(entry);
+            if (!this.live(entry, generation)) return [];
+            for (const channel of CHANNELS) {
+                if (afterRead[channel]?.key !== beforeRead[channel]?.key) delete afterRead[channel];
+            }
+            this.updateRecipients(entry, afterRead);
             return this.accept(entry, result);
         } catch (error) {
             if (this.live(entry, generation)) {
@@ -530,6 +624,7 @@ export class NotificationObservationRuntime {
         for (const channel of CHANNELS) {
             if (!entry.rule.channels[channel]) continue;
             const state = entry.channels[channel];
+            if (!state.recipient?.isCurrent()) continue;
             if (!state.baseline) {
                 if (!this.hasMemory(snapshot.bytes)) {
                     this.blockChannel(state, "capacity_deferred");
@@ -587,6 +682,7 @@ export class NotificationObservationRuntime {
             let attempt!: Attempt;
             const prepared: PreparedViewChange = Object.freeze({
                 ...payload,
+                mcpLease: state.recipient.lease,
                 revalidate: () => this.revalidate(attempt),
                 settleAttempt: (outcome: ViewChangeAttemptOutcome) => this.settle(attempt, outcome),
             });
@@ -673,27 +769,26 @@ export class NotificationObservationRuntime {
         this.evaluating++;
         const operation = (async (): Promise<ViewChangeRevalidation> => {
             try {
-                // Fresh project authority on every potentially successful
-                // revalidation; the final synchronous guard cannot serialize
-                // a later external ACL mutation and makes no such claim.
-                if (!await this.canAccess(entry.uid, entry.rule.target.projectId)) {
-                    if (entry.alive) await this.resetSource(entry, "forbidden");
-                    return { status: "cancelled", reason: "forbidden" };
-                }
-                if (!this.authorized(attempt) || !entry.handle) return this.refusal(attempt);
+                const refresh = async () => {
+                    const recipients = await this.recipients(entry);
+                    if (!this.authorized(attempt)) return false;
+                    for (const channel of CHANNELS) {
+                        if (recipients[channel]?.key !== entry.channels[channel].recipient?.key) {
+                            delete recipients[channel];
+                            this.dirty(entry, true);
+                        }
+                    }
+                    this.updateRecipients(entry, recipients);
+                    return this.authorized(attempt) && CHANNELS.some(channel =>
+                        recipients[channel]?.uid === entry.observerUid && recipients[channel]?.isCurrent());
+                };
+                if (!await refresh() || !entry.handle) return this.refusal(attempt);
                 const result = await entry.handle.readSnapshot({ observedAtUtcMs: this.clock.now() });
-                if (!this.authorized(attempt)) return this.refusal(attempt);
+                if (!await refresh()) return this.refusal(attempt);
                 if (result.status !== "ready") {
                     await this.nonReady(entry, result);
                     return this.refusal(attempt);
                 }
-                // This final fresh check also covers destinations that joined
-                // the shared revalidation while its source read was pending.
-                if (!await this.canAccess(entry.uid, entry.rule.target.projectId)) {
-                    if (entry.alive) await this.resetSource(entry, "forbidden");
-                    return { status: "cancelled", reason: "forbidden" };
-                }
-                if (!this.authorized(attempt)) return this.refusal(attempt);
                 if (!entry.handle?.isCurrent(result.versionToken)) {
                     this.invalidate(attempt, "deferred", "source_stale");
                     this.dirty(entry);
@@ -761,7 +856,8 @@ export class NotificationObservationRuntime {
     }
 
     private authorized(attempt: Attempt): boolean {
-        return attempt.valid && this.ownsAttempt(attempt);
+        return attempt.valid && this.ownsAttempt(attempt)
+            && !!attempt.admission.channels[attempt.channel].recipient?.isCurrent();
     }
 
     private ownsAttempt(attempt: Attempt): boolean {

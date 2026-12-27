@@ -200,10 +200,13 @@ export function createMcpRouter(
         };
 
         const mcp = new McpServer({ name: "outliner", version: "1.0.0" }, {
-            capabilities: !agent && notificationEvents?.ready() ? { events: {} } as never : {},
+            capabilities: notificationEvents?.ready() ? { events: {} } as never : {},
         });
-        if (!agent && notificationEvents?.ready()) notificationEvents.register(mcp, res.locals.mcpActor);
         const uidFingerprint = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 12);
+        if (notificationEvents?.ready()) {
+            notificationEvents.register(mcp, res.locals.mcpActor, (tool, applied, outcome) =>
+                recordMcpAudit({ requestId, uidFingerprint, tool, applied, outcome, dryRun: false, replayed: false }));
+        }
         /**
          * Every tool registered below, keyed by name, filled in as each
          * `tool(...)` call runs. Backs a `CallToolRequestSchema` handler
@@ -387,7 +390,8 @@ export function createMcpRouter(
                             }
                         } catch {
                             const message =
-                                !protectedCall && (options.prepareDisclosure || name === "get_notification_status")
+                                !protectedCall && (options.prepareDisclosure || name === "get_notification_status"
+                                    || name === "get_notification_delivery_status")
                                     ? "Authority is unavailable"
                                     : "Project is inaccessible";
                             error = effect
@@ -471,10 +475,13 @@ export function createMcpRouter(
                 callback as never,
             );
         };
-        if (!agent && notificationEvents) {
+        if (notificationEvents) {
             tool("get_notification_delivery_status",
                 "Read your account callback lease and latest process-local attempt category.", {},
-                async () => notificationEvents.status(uid), { strict: true });
+                async () => notificationEvents.status(agent?.agentGrant.ownerUid ?? uid), {
+                    strict: true,
+                    authorizeDisclosure: authority ? () => authority.authorize() : undefined,
+                });
         }
         if (notificationSettings) {
             const settingsCall = async <T>(operation: () => T | Promise<T>): Promise<T> => {

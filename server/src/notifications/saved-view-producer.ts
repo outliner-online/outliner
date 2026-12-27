@@ -79,7 +79,8 @@ export function savedViewOpener(
             maxSourceRooms,
             maxProjectionBytes: observationProjectionLimit(options.maxProjectionBytes, input.maxProjectionBytes),
         };
-        let capture = await openCapture(host, canAccess, kind, input, captureOptions);
+        const canObserve = input.authorizeObservation ?? canAccess;
+        let capture = await openCapture(host, canObserve, kind, input, captureOptions);
         let closed = false;
         let terminal: "incarnation_lost" | "not_found" | undefined;
         return {
@@ -93,7 +94,7 @@ export function savedViewOpener(
                     const retained = capture;
                     let candidate: Capture;
                     try {
-                        candidate = await openCapture(host, canAccess, kind, input, captureOptions);
+                        candidate = await openCapture(host, canObserve, kind, input, captureOptions);
                     } catch (error) {
                         if (error instanceof McpReadError && error.code === "forbidden") {
                             return { status: "forbidden", reason: "access_revoked" };
@@ -228,6 +229,7 @@ async function openCapture(
         }
         for (const [index, table] of tables.entries()) {
             await options.beforeSourceOpen?.(table.id, index);
+            if (!await canAccess(uid, target.projectId)) throw new McpReadError("forbidden", "Project is inaccessible");
             const connection = await openLiveRoom(host, `projects/${target.projectId}/tables/${table.id}`, uid, {
                 effect: "none",
             });

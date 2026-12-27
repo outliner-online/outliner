@@ -1,13 +1,16 @@
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
+import type { AgentGrant } from "../oauth/types.js";
 import { CredentialEnvelope } from "./credential-envelope.js";
 
 export class EventsError extends Error {
-    constructor(readonly category: "unavailable" | "conflict" | "expired" | "verification_failed") {
+    constructor(readonly category: "unavailable" | "conflict" | "expired" | "verification_failed" | "forbidden") {
         super(`Notification Events ${category}`);
     }
 }
 export interface Lease {
+    agentGrant?: AgentGrant;
+    scope?: string;
     uid: string;
     identity: string;
     clientId: string;
@@ -98,12 +101,22 @@ export class McpLeaseStore {
     capture(uid: string): Lease | undefined {
         return this.run(db => this.decode(this.row(db, uid)));
     }
+    private pendingLease(row: Row): Lease | undefined {
+        if (!row.pending) return undefined;
+        const pending = JSON.parse(row.pending) as SealedLease;
+        return this.envelope.open<Lease>(pending.sealed, JSON.stringify([row.uid, pending.identity, pending.id, 1]));
+    }
+    private matches(lease: Lease, input: Pick<Lease, "identity" | "agentGrant">): boolean {
+        return lease.identity === input.identity && lease.agentGrant?.grantId === input.agentGrant?.grantId
+            && lease.agentGrant?.approvedGeneration === input.agentGrant?.approvedGeneration
+            && lease.agentGrant?.agentId === input.agentGrant?.agentId;
+    }
     reserve(input: Omit<Lease, "generation" | "subscriptionId">): LeaseCandidate {
         return this.run(db => {
             const row = this.row(db, input.uid);
             const active = this.decode(row);
-            const pending = row.pending ? JSON.parse(row.pending) as SealedLease : undefined;
-            if ((active && active.identity !== input.identity) || (pending && pending.identity !== input.identity)) {
+            const pending = this.pendingLease(row);
+            if ((active && !this.matches(active, input)) || (pending && !this.matches(pending, input))) {
                 throw new EventsError("conflict");
             }
             if (input.expiresAtMs <= Date.now()) throw new EventsError("expired");
@@ -112,7 +125,7 @@ export class McpLeaseStore {
             const lease: Lease = {
                 ...input,
                 generation: row.generation,
-                subscriptionId: active?.subscriptionId ?? randomUUID(),
+                subscriptionId: (!input.agentGrant && active?.subscriptionId) || randomUUID(),
             };
             const deadline = Math.min(input.expiresAtMs, Date.now() + 60_000);
             const sealed = this.envelope.seal(lease, JSON.stringify([input.uid, input.identity, candidateId, 1]));
@@ -167,15 +180,24 @@ export class McpLeaseStore {
             }
         });
     }
-    remove(uid: string, identity: string): void {
-        this.run(db => {
+    remove(uid: string, identity: string, agentGrant?: AgentGrant, id?: string): boolean {
+        return this.run(db => {
             const row = this.row(db, uid);
             const active = this.decode(row);
-            const pending = row.pending ? JSON.parse(row.pending) as SealedLease : undefined;
-            if ((active && active.identity !== identity) || (pending && pending.identity !== identity)) return;
+            const pending = this.pendingLease(row);
+            const binding = { identity, agentGrant };
+            const current = active ?? pending;
+            if (agentGrant && (!id || current?.subscriptionId !== id)) {
+                throw new EventsError("conflict");
+            }
+            if ((active && !this.matches(active, binding)) || (pending && !this.matches(pending, binding))) {
+                if (agentGrant) throw new EventsError("conflict");
+                return false;
+            }
             db.prepare(
                 "UPDATE notification_mcp_leases SET generation=generation+1,active=NULL,pending=NULL,state='disabled' WHERE uid=?",
             ).run(uid);
+            return !!(active || pending);
         });
     }
     isCurrent(lease: Lease): boolean {

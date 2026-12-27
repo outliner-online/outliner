@@ -1,5 +1,7 @@
 import { type McpServer, ProtocolError } from "@modelcontextprotocol/server";
 import type Database from "better-sqlite3";
+import { validateAgentGrant } from "../oauth/agent-grants.js";
+import type { AgentAuthorization } from "../oauth/tokens.js";
 import type { VerifiedOAuthAccessToken } from "../oauth/types.js";
 import { CredentialEnvelope } from "./credential-envelope.js";
 import { sendNotificationHttps } from "./https-transport.js";
@@ -11,7 +13,7 @@ import {
     subscribeEventsParams,
     unsubscribeEventsParams,
 } from "./mcp-events-protocol.js";
-import { EventsError, McpLeaseStore } from "./mcp-lease-store.js";
+import { EventsError, type Lease, McpLeaseStore } from "./mcp-lease-store.js";
 import { createMcpCallbackVerifier, signMcpWebhook } from "./mcp-webhook.js";
 import type { NotificationObservationRuntime } from "./observation-runtime.js";
 import type { PreparedViewChange, ViewChangeAttemptOutcome } from "./prepared-view-change.js";
@@ -36,6 +38,17 @@ export class NotificationEventsService {
                 return operation;
             });
         }
+        runtime.setMcpRecipient(async (uid, projectId, canAccess) => {
+            if (!store || this.closed) return undefined;
+            const lease = store.capture(uid);
+            if (!lease || !await this.eligible(lease, projectId, canAccess)) return undefined;
+            return {
+                uid: lease.agentGrant?.agentId ?? uid,
+                key: JSON.stringify([lease.subscriptionId, lease.generation]),
+                isCurrent: () => !this.closed && store.isCurrent(lease),
+                lease,
+            };
+        });
         this.schedule();
     }
     static create(
@@ -74,26 +87,68 @@ export class NotificationEventsService {
             return { state: "unavailable", latestAttempt: this.latest.get(uid) ?? null };
         }
     }
-    register(mcp: McpServer, actor: Partial<VerifiedOAuthAccessToken>): void {
-        const call = async <T>(action: () => Promise<T> | T) => {
+    private async eligible(
+        lease: Lease,
+        projectId: string,
+        canAccess: (uid: string, projectId: string) => Promise<boolean>,
+    ): Promise<boolean> {
+        const grant = lease.agentGrant;
+        return await canAccess(grant?.agentId ?? lease.uid, projectId)
+            && (!grant || await validateAgentGrant({
+                uid: grant.agentId, agentGrant: grant, clientId: lease.clientId, scope: lease.scope!,
+            }))
+            && !this.closed && !!this.store?.isCurrent(lease);
+    }
+
+    register(
+        mcp: McpServer,
+        actor: Partial<VerifiedOAuthAccessToken> & Partial<AgentAuthorization>,
+        audit?: (operation: string, applied: boolean, outcome: "success" | "forbidden" | "internal_failure") => void,
+    ): void {
+        const owner = actor.agentGrant?.ownerUid ?? actor.uid!;
+        const assertCurrent = async () => {
+            if (!actor.agentGrant) return;
+            try {
+                if (!actor.assertCurrent) throw new Error();
+                await actor.assertCurrent();
+            } catch {
+                throw new EventsError("forbidden");
+            }
+        };
+        const call = async <T>(action: (commit: () => void) => Promise<T> | T, operation?: string) => {
+            let applied = false;
+            let outcome: "success" | "forbidden" | "internal_failure" = "success";
             try {
                 this.requireStore();
                 if (
                     !actor.uid || !actor.clientId || !actor.scope?.split(/\s+/).includes("outliner.read")
                     || !Number.isSafeInteger(actor.expiresAtMs) || actor.expiresAtMs! <= Date.now()
                 ) throw new EventsError("expired");
-                return await action();
+                await assertCurrent();
+                const value = await action(() => { applied = true; });
+                await assertCurrent();
+                return value;
             } catch (error) {
-                const category = error instanceof EventsError ? error.category : "unavailable";
+                let category = error instanceof EventsError ? error.category : "unavailable";
+                try {
+                    await assertCurrent();
+                } catch {
+                    category = "forbidden";
+                }
+                outcome = category === "forbidden" ? "forbidden" : "internal_failure";
                 throw new ProtocolError(-32000, `Notification Events ${category}`, { code: category });
+            } finally {
+                if (operation && actor.agentGrant) audit?.(operation, applied, outcome);
             }
         };
         mcp.server.setRequestHandler("events/list", { params: listEventsParams },
             () => call(() => ({ events: [changedEvent] })));
-        mcp.server.setRequestHandler("events/subscribe", { params: subscribeEventsParams }, params => call(async () => {
+        mcp.server.setRequestHandler("events/subscribe", { params: subscribeEventsParams }, params => call(async committed => {
             const store = this.requireStore();
             const candidate = store.reserve({
-                uid: actor.uid!,
+                uid: owner,
+                agentGrant: actor.agentGrant,
+                scope: actor.scope,
                 clientId: actor.clientId!,
                 identity: callbackIdentity(actor.clientId!, params.delivery.url),
                 expiresAtMs: Math.min(actor.expiresAtMs!, Date.now() + (params.ttlMs ?? 3_600_000)),
@@ -103,6 +158,8 @@ export class NotificationEventsService {
             this.schedule();
             try {
                 const current = () => !this.closed && store.candidateCurrent(candidate);
+                await assertCurrent();
+                if (!current()) throw new EventsError("expired");
                 const result = await createMcpCallbackVerifier(this.sender)({
                     url: candidate.lease.callbackUrl,
                     secret: candidate.lease.signingSecret,
@@ -110,11 +167,16 @@ export class NotificationEventsService {
                     authorizationDeadlineMs: candidate.deadline,
                     signal: this.abort.signal,
                     canStart: current,
-                    revalidate: async () => current() ? { isCurrent: current } : null,
+                    revalidate: async () => {
+                        await assertCurrent();
+                        return current() ? { isCurrent: current } : null;
+                    },
                 });
                 if (result.kind !== "verified") throw new EventsError("verification_failed");
                 if (this.closed) throw new EventsError("unavailable");
+                await assertCurrent();
                 const lease = store.commit(candidate);
+                committed();
                 return {
                     id: lease.subscriptionId,
                     refreshBefore: new Date(lease.expiresAtMs).toISOString(),
@@ -125,19 +187,20 @@ export class NotificationEventsService {
                 store.fail(candidate);
                 this.schedule();
             }
-        }));
-        mcp.server.setRequestHandler("events/unsubscribe", { params: unsubscribeEventsParams }, params => call(() => {
-            this.requireStore().remove(actor.uid!, callbackIdentity(actor.clientId!, params.delivery.url));
+        }, "events/subscribe"));
+        mcp.server.setRequestHandler("events/unsubscribe", { params: unsubscribeEventsParams }, params => call(committed => {
+            if (this.requireStore().remove(owner, callbackIdentity(actor.clientId!, params.delivery.url),
+                actor.agentGrant, params.id)) committed();
             this.schedule();
             return {};
-        }));
+        }, "events/unsubscribe"));
     }
     async deliver(prepared: PreparedViewChange): Promise<void> {
         let settlement: ViewChangeAttemptOutcome = { initiated: false, outcome: "failed" };
         try {
             const store = this.requireStore();
-            const lease = store.capture(prepared.uid);
-            if (!lease) {
+            const lease = prepared.mcpLease ?? store.capture(prepared.uid);
+            if (!lease || (lease.agentGrant && !prepared.mcpLease)) {
                 settlement = { initiated: false, outcome: "no_destination" };
                 return;
             }

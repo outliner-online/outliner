@@ -77,6 +77,7 @@ export type ViewProducerOpener = (input: {
     readonly target: TargetRef;
     readonly context: ObservationContext;
     readonly maxProjectionBytes?: number;
+    readonly authorizeObservation?: () => Promise<boolean>;
 }) => Promise<CapturedViewProducer>;
 
 export type ViewObservationOptions = NonNullable<ConstructorParameters<typeof OutlinerKanbanQueryService>[2]> & {
@@ -111,15 +112,17 @@ export class ViewObservationService {
         readonly target: TargetRef;
         readonly context: ObservationContext;
         readonly maxProjectionBytes?: number;
+        readonly authorizeObservation?: () => Promise<boolean>;
     }): Promise<ViewObservationHandle> {
         validateRequest(input.target, input.context);
-        if (!await this.canAccess(input.uid, input.target.projectId)) {
+        const canObserve = input.authorizeObservation ?? (() => this.canAccess(input.uid, input.target.projectId));
+        if (!await canObserve()) {
             throw new McpReadError("forbidden", "Project is inaccessible");
         }
         const opener = this.openers[input.target.kind];
         if (!opener) throw new McpReadError("invalid_argument", `${input.target.kind} observation is unavailable`);
         const producer = await opener(input);
-        return new RetainedViewObservation(input, producer, this.canAccess, this.observationHost);
+        return new RetainedViewObservation(input, producer, canObserve, this.observationHost);
     }
 }
 
@@ -135,7 +138,7 @@ class RetainedViewObservation implements ViewObservationHandle {
     constructor(
         private readonly input: { uid: string; target: TargetRef; context: ObservationContext; },
         private readonly producer: CapturedViewProducer,
-        private readonly canAccess: (uid: string, projectId: string) => Promise<boolean>,
+        private readonly canObserve: () => Promise<boolean>,
         private readonly host: Partial<Pick<Hocuspocus, "documents">>,
     ) {
         // Subscribe before the first capture. A generation check below closes
@@ -182,7 +185,7 @@ class RetainedViewObservation implements ViewObservationHandle {
     ): Promise<ReadSnapshotResult> {
         if (this.closed) return { status: "stale", reason: "closed" };
         if (!Number.isFinite(observedAtUtcMs)) return { status: "unavailable", reason: "invalid_observation_time" };
-        if (!await this.canAccess(this.input.uid, this.input.target.projectId)) {
+        if (!await this.canObserve()) {
             return { status: "forbidden", reason: "access_revoked" };
         }
         const generation = this.generation;
@@ -195,7 +198,7 @@ class RetainedViewObservation implements ViewObservationHandle {
         if (this.closed || generation !== this.generation || !this.producer.isCurrent(result.revision)) {
             return { status: "stale", reason: "inputs_changed" };
         }
-        if (!await this.canAccess(this.input.uid, this.input.target.projectId)) {
+        if (!await this.canObserve()) {
             return { status: "forbidden", reason: "access_revoked" };
         }
         if (this.closed || generation !== this.generation || !this.producer.isCurrent(result.revision)) {
@@ -273,12 +276,18 @@ function kanbanOpener(
     canAccess: (uid: string, projectId: string) => Promise<boolean>,
     options: ViewObservationOptions,
 ): ViewProducerOpener {
-    return async ({ uid, target, context, maxProjectionBytes }) => {
+    return async ({ uid, target, context, maxProjectionBytes, authorizeObservation }) => {
         const projectionLimit = observationProjectionLimit(options.maxProjectionBytes, maxProjectionBytes);
-        const service = new OutlinerKanbanQueryService(host, canAccess, {
+        const service = new OutlinerKanbanQueryService(host, authorizeObservation ?? canAccess, {
             ...options,
             maxSourceRooms: options?.maxSourceRooms ?? 32,
             retainNonReady: true,
+            beforeSourceOpen: authorizeObservation
+                ? async (tableId, index) => {
+                    await options.beforeSourceOpen?.(tableId, index);
+                    if (!await authorizeObservation()) throw new McpReadError("forbidden", "Project is inaccessible");
+                }
+                : options.beforeSourceOpen,
         });
         let observed = await service.openObservation(uid, target.projectId, target.objectId);
         let documents = observationDocuments(observed);
