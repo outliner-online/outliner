@@ -199,6 +199,51 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         ).to.equal(true);
     });
 
+    it("preserves the exact active lease when the owner loses authority after unsubscribe admission", async () => {
+        const { bearer } = makeAgent(`agent:${"a".repeat(128)}`);
+        const { result: { id } } = await rpc(app(), "events/subscribe", subscription, bearer);
+        expect(id).to.be.a("string");
+        expect(fixture.store.capture(ownerUid)?.subscriptionId).to.equal(id);
+
+        // Admit the HTTP request, then deny the handler's pre-removal authority check.
+        let checks = 0;
+        ownerActive = () => ++checks === 1;
+        const denied = await rpc(app(), "events/unsubscribe", { ...tuple, id }, bearer);
+        expect(checks).to.be.greaterThan(1);
+        expect(denied).to.deep.equal({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { code: -32000, message: "Notification Events forbidden", data: { code: "forbidden" } },
+        });
+        expect(events.status(ownerUid).state).to.equal("active");
+        expect(fixture.store.capture(ownerUid)?.subscriptionId).to.equal(id);
+    });
+
+    it("withholds successful unsubscribe after owner authority is lost and audits the committed removal", async () => {
+        const { bearer } = makeAgent(`agent:${"a".repeat(128)}`);
+        const { result: { id } } = await rpc(app(), "events/subscribe", subscription, bearer);
+        expect(id).to.be.a("string");
+        expect(fixture.store.capture(ownerUid)?.subscriptionId).to.equal(id);
+
+        const audit = sandbox.spy(mcpLogger, "info");
+        ownerActive = () => events.status(ownerUid).state !== "disabled";
+        const denied = await rpc(app(), "events/unsubscribe", { ...tuple, id }, bearer);
+        expect(denied).to.deep.equal({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { code: -32000, message: "Notification Events forbidden", data: { code: "forbidden" } },
+        });
+        expect(events.status(ownerUid).state).to.equal("disabled");
+        expect(
+            audit.calledWithMatch({
+                event: "mcp_audit",
+                tool: "events/unsubscribe",
+                applied: true,
+                outcome: "forbidden",
+            }),
+        ).to.equal(true);
+    });
+
     it("withholds delivery status and unsubscribe errors after the original owner loses authority", async () => {
         const agent = makeAgent(`agent:${"a".repeat(128)}`);
         const first = await rpc(app(), "events/subscribe", subscription, agent.bearer);
