@@ -14,8 +14,8 @@ import type { OutlinerReadService } from "../src/mcp/outliner-read-service.js";
 import { CredentialEnvelope } from "../src/notifications/credential-envelope.js";
 import { NotificationEventsService } from "../src/notifications/mcp-events-service.js";
 import { McpLeaseStore } from "../src/notifications/mcp-lease-store.js";
-import { mcpLogger } from "../src/utils/log-manager.js";
 import { signAccessToken } from "../src/oauth/tokens.js";
+import { mcpLogger } from "../src/utils/log-manager.js";
 import { eventsFixture, held, KEY, receiver, rpc, subscription, tuple } from "./mcp-events-fixture.js";
 
 import { edit, PROJECT, rule, UID, waitFor } from "./notifications/observation-runtime.fixture.js";
@@ -41,13 +41,31 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         const grant = { ...agentGrant, incarnation, clientId, scope, revoked: false };
         docs.set(`oauthAgentGrants/${grant.grantId}`, grant);
         docs.set(`agentAccounts/${agentId}`, {
-            id: agentId, ownerUid, incarnation, name: "Agent", generation: 1, state: "active",
+            id: agentId,
+            ownerUid,
+            incarnation,
+            name: "Agent",
+            generation: 1,
+            state: "active",
         });
         return { grant, bearer: signAccessToken({ uid: agentId, clientId, scope, agentGrant }).token };
     };
     const app = () => express().use(express.json()).use(createMcpRouter(
-        {} as OutlinerReadService, undefined, undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, undefined, undefined, undefined, events, undefined, async () => true,
+        {} as OutlinerReadService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        events,
+        undefined,
+        async () => true,
     ));
 
     beforeEach(() => {
@@ -56,7 +74,8 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         if (!getApps().length) firebase = initializeApp({ projectId: "demo-events" });
         // In-memory identity backing services keep the real token, grant, owner and dispatch checks offline.
         sandbox.stub(BaseAuth.prototype, "getUser").callsFake(async () =>
-            ({ disabled: !ownerActive(), customClaims: { agentOwnerIncarnation: incarnation } }) as never);
+            ({ disabled: !ownerActive(), customClaims: { agentOwnerIncarnation: incarnation } }) as never
+        );
         sandbox.stub(DocumentReference.prototype, "get").callsFake(async function(this: DocumentReference) {
             return { data: () => docs.get(this.path) } as never;
         });
@@ -95,7 +114,9 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         fixture.db.close();
         reopened = new Database(join(directory, "leases.sqlite"));
         events = new NotificationEventsService(
-            new McpLeaseStore(() => reopened, new CredentialEnvelope(KEY)), fixture.runtime, fixture.network.sender,
+            new McpLeaseStore(() => reopened, new CredentialEnvelope(KEY)),
+            fixture.runtime,
+            fixture.network.sender,
         );
         for (const foreign of [otherGrant, otherAgent]) {
             expect((await subscribe(foreign.bearer)).error.data.code).to.equal("conflict");
@@ -168,8 +189,14 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         expect(withheld.error.data).to.deep.equal({ code: "forbidden" });
         expect(withheld).not.to.have.property("result");
         expect(events.status(ownerUid).state).to.equal("active");
-        expect(audit.calledWithMatch({ event: "mcp_audit", tool: "events/subscribe", applied: true,
-            outcome: "forbidden" })).to.equal(true);
+        expect(
+            audit.calledWithMatch({
+                event: "mcp_audit",
+                tool: "events/subscribe",
+                applied: true,
+                outcome: "forbidden",
+            }),
+        ).to.equal(true);
     });
 
     it("withholds delivery status and unsubscribe errors after the original owner loses authority", async () => {
@@ -198,7 +225,8 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         await events.close();
         events = new NotificationEventsService(
             new McpLeaseStore(() => live!.server.persistence!.db, new CredentialEnvelope(KEY)),
-            live.runtime, network.sender,
+            live.runtime,
+            network.sender,
         );
         const mobile = await live.enroll();
         const agentOnly = await live.seed();
@@ -253,10 +281,11 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         } finally {
             release.resolve();
         }
-        await waitFor(() => live!.reads.filter(read => read.projectId === PROJECT).length > beforeReplacement
+        await waitFor(() =>
+            live!.reads.filter(read => read.projectId === PROJECT).length > beforeReplacement
             && live!.runtime.diagnostics().candidates === 0 && live!.runtime.status(ownerUid).some(
-            status => status.channel === "mcp" && status.ruleId === "watch-grid" && status.state === "watching",
-        ), 15_000);
+                status => status.channel === "mcp" && status.ruleId === "watch-grid" && status.state === "watching",
+            ), 15_000);
         expect(changed()).to.have.length(1);
 
         const continueSend = held();
@@ -273,11 +302,11 @@ describe("agent Events over MCP HTTP and captured HTTPS", () => {
         } finally {
             continueSend.resolve();
         }
-        await waitFor(() => live!.runtime.diagnostics().candidates === 0 && live!.runtime.status(ownerUid).some(
-            status => status.channel === "mcp" && status.ruleId === "watch-grid" && status.state === "blocked",
-        ), 15_000);
+        await waitFor(() =>
+            live!.runtime.diagnostics().candidates === 0 && live!.runtime.status(ownerUid).some(
+                status => status.channel === "mcp" && status.ruleId === "watch-grid" && status.state === "blocked",
+            ), 15_000);
         expect(changed()).to.have.length(1);
         expect(live.captured.requests).to.have.length(1);
     });
-
 });

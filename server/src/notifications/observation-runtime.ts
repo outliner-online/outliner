@@ -142,7 +142,11 @@ export class NotificationObservationRuntime {
     private readonly attempts = new Map<string, Attempt>();
     private readonly adapters = new Map<NotificationChannel, Adapter>();
     private readonly operations = new Set<Promise<unknown>>();
-    private mcpRecipient?: (uid: string, project: string, access: (uid: string, project: string) => Promise<boolean>) => Promise<Recipient | undefined>;
+    private mcpRecipient?: (
+        uid: string,
+        project: string,
+        access: (uid: string, project: string) => Promise<boolean>,
+    ) => Promise<Recipient | undefined>;
     private cursor?: NotificationRuleCursor;
     private unsubscribeSettings?: () => void;
     private timer?: unknown;
@@ -208,8 +212,9 @@ export class NotificationObservationRuntime {
     }
 
     private async recipients(entry: Admission): Promise<Partial<Record<NotificationChannel, Recipient>>> {
-        const [mcp, mobile] = await Promise.all(CHANNELS.map(channel =>
-            this.recipient(entry, channel).catch(() => undefined)));
+        const [mcp, mobile] = await Promise.all(
+            CHANNELS.map(channel => this.recipient(entry, channel).catch(() => undefined)),
+        );
         return { mcp, mobile };
     }
 
@@ -252,9 +257,10 @@ export class NotificationObservationRuntime {
             if (this.mcpRecipient && entry.alive && !entry.inFlight && entry.dirtySince === undefined) {
                 const generation = entry.generation;
                 const recipients = await this.recipients(entry);
-                if (this.live(entry, generation) && CHANNELS.some(channel =>
-                    recipients[channel]?.key !== entry.channels[channel].recipient?.key
-                )) this.dirty(entry, true);
+                if (
+                    this.live(entry, generation)
+                    && CHANNELS.some(channel => recipients[channel]?.key !== entry.channels[channel].recipient?.key)
+                ) this.dirty(entry, true);
             }
             // A replacement serving-room incarnation need not emit an update
             // on the detached old document. Currency only schedules a fresh
@@ -555,9 +561,10 @@ export class NotificationObservationRuntime {
             if (!entry.handle) {
                 const authorizeObservation = async () => {
                     const current = await this.recipients(entry);
-                    return this.live(entry, generation) && CHANNELS.some(channel =>
-                        current[channel]?.uid === observer.uid && current[channel]?.isCurrent()
-                    );
+                    return this.live(entry, generation)
+                        && CHANNELS.some(channel =>
+                            current[channel]?.uid === observer.uid && current[channel]?.isCurrent()
+                        );
                 };
                 const handle = await this.observations.openViewObservation({
                     uid: observer.uid,
@@ -576,8 +583,12 @@ export class NotificationObservationRuntime {
             }
             const beforeRead = await this.recipients(entry);
             if (!this.live(entry, generation)) return [];
-            if (!CHANNELS.some(channel => beforeRead[channel]?.uid === observer.uid
-                && beforeRead[channel]?.isCurrent())) {
+            if (
+                !CHANNELS.some(channel =>
+                    beforeRead[channel]?.uid === observer.uid
+                    && beforeRead[channel]?.isCurrent()
+                )
+            ) {
                 this.retry(entry);
                 return [];
             }
@@ -779,8 +790,10 @@ export class NotificationObservationRuntime {
                         }
                     }
                     this.updateRecipients(entry, recipients);
-                    return this.authorized(attempt) && CHANNELS.some(channel =>
-                        recipients[channel]?.uid === entry.observerUid && recipients[channel]?.isCurrent());
+                    return this.authorized(attempt)
+                        && CHANNELS.some(channel =>
+                            recipients[channel]?.uid === entry.observerUid && recipients[channel]?.isCurrent()
+                        );
                 };
                 if (!await refresh() || !entry.handle) return this.refusal(attempt);
                 const result = await entry.handle.readSnapshot({ observedAtUtcMs: this.clock.now() });

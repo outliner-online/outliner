@@ -205,7 +205,15 @@ export function createMcpRouter(
         const uidFingerprint = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 12);
         if (notificationEvents?.ready()) {
             notificationEvents.register(mcp, res.locals.mcpActor, (tool, applied, outcome) =>
-                recordMcpAudit({ requestId, uidFingerprint, tool, applied, outcome, dryRun: false, replayed: false }));
+                recordMcpAudit({
+                    requestId,
+                    uidFingerprint,
+                    tool,
+                    applied,
+                    outcome,
+                    dryRun: false,
+                    replayed: false,
+                }));
         }
         /**
          * Every tool registered below, keyed by name, filled in as each
@@ -391,7 +399,7 @@ export function createMcpRouter(
                         } catch {
                             const message =
                                 !protectedCall && (options.prepareDisclosure || name === "get_notification_status"
-                                    || name === "get_notification_delivery_status")
+                                        || name === "get_notification_delivery_status")
                                     ? "Authority is unavailable"
                                     : "Project is inaccessible";
                             error = effect
@@ -479,9 +487,9 @@ export function createMcpRouter(
             tool("get_notification_delivery_status",
                 "Read your account callback lease and latest process-local attempt category.", {},
                 async () => notificationEvents.status(agent?.agentGrant.ownerUid ?? uid), {
-                    strict: true,
-                    authorizeDisclosure: authority ? () => authority.authorize() : undefined,
-                });
+                strict: true,
+                authorizeDisclosure: authority ? () => authority.authorize() : undefined,
+            });
         }
         if (notificationSettings) {
             const settingsCall = async <T>(operation: () => T | Promise<T>): Promise<T> => {
