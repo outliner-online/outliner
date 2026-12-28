@@ -37,30 +37,31 @@ export class NotificationEventsService {
                 void operation.finally(() => this.operations.delete(operation)).catch(() => undefined);
                 return operation;
             });
-            runtime.setMcpRecipient(async (uid, projectId, canAccess) => {
-                if (this.closed) return undefined;
-                const lease = store.capture(uid);
-                if (!lease || !await this.eligible(lease, projectId, canAccess)) return undefined;
-                return {
-                    uid: lease.agentGrant?.agentId ?? uid,
-                    key: JSON.stringify([lease.subscriptionId, lease.generation]),
-                    isCurrent: () => !this.closed && store.isCurrent(lease),
-                    lease,
-                };
-            });
         }
+        runtime.setMcpRecipient(async (uid, projectId, canAccess) => {
+            if (!store || this.closed) return undefined;
+            const lease = store.capture(uid);
+            if (!lease || !await this.eligible(lease, projectId, canAccess)) return undefined;
+            return {
+                uid: lease.agentGrant?.agentId ?? uid,
+                key: JSON.stringify([lease.subscriptionId, lease.generation]),
+                isCurrent: () => !this.closed && store.isCurrent(lease),
+                lease,
+            };
+        });
         this.schedule();
     }
     static create(
         database: () => Database.Database | undefined,
         key: string | undefined,
         runtime: NotificationObservationRuntime,
+        sender?: typeof sendNotificationHttps,
     ) {
         let store: McpLeaseStore | undefined;
         try {
             if (key) store = new McpLeaseStore(database, new CredentialEnvelope(key));
         } catch { /* fail closed */ }
-        return new NotificationEventsService(store, runtime);
+        return new NotificationEventsService(store, runtime, sender);
     }
     ready(): boolean {
         return !this.closed && !this.runtime.isClosed() && !!this.detach && !!this.store?.ready();

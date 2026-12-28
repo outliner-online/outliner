@@ -73,9 +73,22 @@ const ENV_KEYS = ["ALLOW_TEST_ACCESS", "DISABLE_JOB_SCHEDULER", "DISABLE_PERSIST
 let savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string>> | undefined;
 let runningServers = 0;
 
-export async function startTestServer(dir: string, acl: AclStore) {
+export async function startTestServer(
+    dir: string,
+    acl: AclStore,
+    events?: {
+        key: string;
+        sender: NonNullable<Parameters<typeof startServer>[2]>["notificationEventsSender"];
+    },
+) {
     return startFixture(() =>
-        startServer(loadConfig({ PORT: "0", LOG_LEVEL: "silent", DATABASE_PATH: dir }), undefined, {
+        startServer(loadConfig({
+            PORT: "0",
+            LOG_LEVEL: "silent",
+            DATABASE_PATH: dir,
+            NOTIFICATION_CREDENTIAL_KEY: events?.key,
+        }), undefined, {
+            notificationEventsSender: events?.sender,
             checkContainerAccess: acl.checkAccess,
             verifyIdTokenCached: async () => {
                 throw new Error("websocket auth is not used by these tests");
