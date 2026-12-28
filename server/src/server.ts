@@ -76,6 +76,7 @@ interface ServerOverrides {
     verifyIdTokenCached?: typeof defaultVerifyToken;
     directory?: ProjectDirectoryProvider;
     isolatedAgentMcp?: boolean;
+    notificationEventsSender?: Parameters<typeof NotificationEventsService.create>[3];
 }
 
 export interface ConnectionContext {
@@ -589,6 +590,7 @@ export async function startServer(
         () => persistence?.db,
         config.NOTIFICATION_CREDENTIAL_KEY,
         notificationRuntime,
+        overrides.notificationEventsSender,
     );
     notificationRuntime.start();
     app.use(createMcpRouter(

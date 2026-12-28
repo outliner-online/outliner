@@ -64,6 +64,7 @@ export interface ViewChangeAttemptOutcome {
 }
 
 export interface PreparedViewChange extends ViewChangePayload {
+    readonly mcpLease?: import("./mcp-lease-store.js").Lease;
     /** A different semantic payload is deferred and offered under a separate event ID. */
     revalidate(): Promise<ViewChangeRevalidation>;
     /** Report the aggregate opportunity once; provider acceptance is not delivery evidence. */

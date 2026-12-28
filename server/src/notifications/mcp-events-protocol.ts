@@ -22,7 +22,7 @@ export const subscribeEventsParams = z.strictObject({
     delivery: delivery.extend({ secret: z.string().max(256).regex(/^whsec_[A-Za-z0-9+/=_-]{16,}$/u) }),
     ttlMs: z.number().int().positive().safe().optional(),
 });
-export const unsubscribeEventsParams = z.strictObject({ ...tuple, delivery });
+export const unsubscribeEventsParams = z.strictObject({ ...tuple, delivery, id: z.string().min(1).optional() });
 export const changedEvent = Object.freeze({
     name: "outliner.changed",
     description: "Selected current view changes across the authenticated Outliner account. Best effort; no replay.",
