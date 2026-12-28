@@ -254,12 +254,22 @@ export class NotificationObservationRuntime {
         const owners = new Set([...this.admissions.values()].filter(entry => entry.alive).map(entry => entry.uid));
         for (const uid of owners) this.refreshOwner(uid);
         for (const entry of this.admissions.values()) {
-            if (this.mcpRecipient && entry.alive && !entry.inFlight && entry.dirtySince === undefined) {
+            if (
+                entry.alive && !entry.inFlight && entry.dirtySince === undefined
+                && (entry.rule.channels.mobile || (entry.rule.channels.mcp && this.mcpRecipient))
+            ) {
+                const channels = CHANNELS.filter(channel =>
+                    entry.rule.channels[channel] && (channel === "mobile" || this.mcpRecipient)
+                );
                 const generation = entry.generation;
-                const recipients = await this.recipients(entry);
+                const recipients = await Promise.all(
+                    channels.map(channel => this.recipient(entry, channel).catch(() => undefined)),
+                );
                 if (
                     this.live(entry, generation)
-                    && CHANNELS.some(channel => recipients[channel]?.key !== entry.channels[channel].recipient?.key)
+                    && channels.some((channel, index) =>
+                        recipients[index]?.key !== entry.channels[channel].recipient?.key
+                    )
                 ) this.dirty(entry, true);
             }
             // A replacement serving-room incarnation need not emit an update
@@ -522,7 +532,8 @@ export class NotificationObservationRuntime {
             this.evaluating--;
             this.finalizeRetirement(entry);
             for (const offer of offers) this.offer(offer);
-            this.pump();
+            // Let queued adapters start before another evaluation takes the slot.
+            this.schedule();
         }, () => {
             entry.inFlight = false;
             this.evaluating--;
@@ -836,7 +847,8 @@ export class NotificationObservationRuntime {
             entry.inFlight = false;
             this.evaluating--;
             this.finalizeRetirement(entry);
-            this.pump();
+            // Return the authorization result before starting queued source work.
+            this.schedule();
         }
     }
 

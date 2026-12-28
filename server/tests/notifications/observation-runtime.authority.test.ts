@@ -18,6 +18,29 @@ describe("notification runtime rule and access authority", function() {
         await f?.close();
     });
 
+    it("rechecks idle mobile access without an MCP recipient resolver", async () => {
+        f = await runtimeFixture();
+        await f.seed();
+        const mobileOnly = { ...rule(), channels: { mcp: false, mobile: true } };
+        f.runtime.start();
+        await f.update([mobileOnly]);
+        await f.watching(["watch-grid"]);
+
+        f.acl.revokeAll(PROJECT);
+        await waitFor(
+            () =>
+                f.runtime.status(UID).some(status =>
+                    status.channel === "mobile" && status.state === "blocked" && status.reason === "forbidden"
+                ),
+            15_000,
+        );
+        expect(f.runtime.diagnostics().handles).to.equal(0);
+
+        f.acl.grant("projectUsers", PROJECT, UID);
+        await f.watching(["watch-grid"]);
+        expect(f.offered).to.have.length(0);
+    });
+
     it("honors a mobile-only MCP disable during a real held evaluation while MCP keeps progressing", async () => {
         const reached = deferred(), resume = deferred();
         let hold = false;
