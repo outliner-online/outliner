@@ -9,3 +9,7 @@ components:
 - client/src/components/Toolbar.svelte
 tests:
 - client/e2e/core/sbd-search-dropdown-focus-116cc703-d78d-4b4d-9e89-bdd868061898.spec.ts
+- client/e2e/core/toolbar-search-box-display.spec.ts
+acceptance:
+- On desktop and narrow screens, the No results found status spans the field below the input without shifting the toolbar, input or icons.
+- Blurring dismisses the status, refocusing restores it, and clearing the query dismisses it. Matching results still open the selected page.
