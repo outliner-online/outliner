@@ -444,27 +444,51 @@ function measureTextWidthCanvas(itemId: string, text: string): number {
     return m.width || 0;
 }
 
-// Compensation for the .outliner-item's padding-top, shared by caret and selection geometry
+// Compensation used by selection geometry and legacy cursor positioning.
 const SELECTION_TOP_ADJUST = 4;
+
+function measureCollapsedRange(textElement: HTMLElement, offset: number): DOMRect | undefined {
+    const position = findTextPositionInElement(textElement, offset);
+    if (!position) return;
+    const range = document.createRange();
+    const safeOffset = Math.max(0, Math.min(position.offset, position.node.textContent?.length || 0));
+    range.setStart(position.node, safeOffset);
+    range.collapse(true);
+    return range.getClientRects()[0] ?? range.getBoundingClientRect();
+}
 
 /**
  * Viewport top of the line box that holds the caret at `offset`, or null without text layout.
  *
  * A collapsed Range reports the caret's own font box; with CSS half-leading that box sits
- * (lineHeight - height) / 2 below the top of its line. Unlike the drawn caret, the hidden
- * textarea takes no SELECTION_TOP_ADJUST nudge: it carries the same font and line height as
- * the item, so its caret box matches the displayed text only when the two lines coincide.
+ * (lineHeight - height) / 2 below the top of its line. The hidden textarea
+ * uses the item's font and line height, so it needs the same line origin.
  */
 function caretLineTop(itemInfo: { textElement: HTMLElement; lineHeight: number }, offset: number): number | null {
-    const position = findTextPositionInElement(itemInfo.textElement, offset);
-    if (!position || !Number.isFinite(itemInfo.lineHeight)) return null;
-    const range = document.createRange();
-    const safeOffset = Math.max(0, Math.min(position.offset, position.node.textContent?.length || 0));
-    range.setStart(position.node, safeOffset);
-    range.setEnd(position.node, safeOffset);
-    const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    if (!Number.isFinite(itemInfo.lineHeight)) return null;
+    const rect = measureCollapsedRange(itemInfo.textElement, offset);
     if (!rect || rect.height <= 0) return null;
     return rect.top - (itemInfo.lineHeight - rect.height) / 2;
+}
+
+function measureLocalTextCaret(cursor: CursorPosition) {
+    const itemInfo = positionMap[cursor.itemId];
+    if ((cursor.userId ?? 'local') !== 'local' || !overlayRef || !itemInfo) return;
+    const { textElement } = itemInfo;
+    if (!textElement.closest('.outliner-item[data-node-kind="text"]:not(.page-title)')) return;
+
+    const lineHeight = parseFloat(getComputedStyle(textElement).lineHeight);
+    if (!Number.isFinite(lineHeight) || lineHeight <= 0) return;
+    const isEmpty = !textElement.textContent;
+    // An empty editing span reserves its first line with min-height: 1lh.
+    const rect = isEmpty ? textElement.getBoundingClientRect() : measureCollapsedRange(textElement, cursor.offset);
+    if (!rect || rect.height <= 0) return;
+    const overlayRect = overlayRef.getBoundingClientRect();
+    return {
+        left: rect.left - overlayRect.left,
+        top: rect.top - overlayRect.top - (isEmpty ? 0 : (lineHeight - rect.height) / 2),
+        height: `${lineHeight}px`,
+    };
 }
 
 // Function to calculate pixel position of selection range
@@ -508,15 +532,8 @@ function calculateCursorPixelPosition(itemId: string, offset: number): { left: n
 
         // Word wrap support: Prioritize Range API.
         // The same offset -> DOM position mapping is used by the selection fragments below.
-        const textPosition = findTextPositionInElement(textElement, offset);
-        if (textPosition) {
-            const range = document.createRange();
-            const safeOffset = Math.max(0, Math.min(textPosition.offset, textPosition.node.textContent?.length || 0));
-            range.setStart(textPosition.node, safeOffset);
-            range.setEnd(textPosition.node, safeOffset);
-            const rects = range.getClientRects();
-            // Use the first rect or fallback to getBoundingClientRect
-            const caretRect = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+        const caretRect = measureCollapsedRange(textElement, offset);
+        if (caretRect) {
             // Calculate position relative to the tree container (not viewport)
             const relativeLeft = caretRect.left - treeContainerRect.left;
             // Compensate for the .outliner-item's padding-top
@@ -1759,9 +1776,10 @@ function handlePaste(event: ClipboardEvent) {
     <!-- Rendering cursor. Keyed on the blink epoch so the caret remounts and the CSS blink restarts "on". -->
     {#each renderedCursors as cursor (cursor.cursorId)}
         {#key `${cursor.cursorId}:${blinkEpoch}`}
+            {@const textCaret = measureLocalTextCaret(cursor)}
             {@const cursorPos = (function() {
                 try {
-                    return calculateCursorPixelPosition(cursor.itemId, cursor.offset) || { left: 0, top: 0 };
+                    return textCaret || calculateCursorPixelPosition(cursor.itemId, cursor.offset) || { left: 0, top: 0 };
                 } catch (e) {
                     logger.warn('Error calculating cursor position:', e);
                     return { left: 0, top: 0 };
@@ -1782,7 +1800,7 @@ function handlePaste(event: ClipboardEvent) {
                     position: absolute;
                     left: {cursorPos.left}px;
                     top: {cursorPos.top}px;
-                    height: {isPageTitle ? '1.5em' : (positionMap[cursor.itemId]?.lineHeight || '1.2em')};
+                    height: {textCaret?.height ?? (isPageTitle ? '1.5em' : (positionMap[cursor.itemId]?.lineHeight || '1.2em'))};
                     background-color: {cursor.color || presenceStore.users[cursor.userId || '']?.color || '#0078d7'};
                     pointer-events: none;
                 "
