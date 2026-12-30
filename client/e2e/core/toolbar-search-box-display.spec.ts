@@ -7,6 +7,7 @@ registerCoverageHooks();
  */
 import { expect, test } from "@playwright/test";
 import { TestHelpers } from "../utils/testHelpers";
+import { expectSearchLayouts, measureSearchLayout, seedDestination } from "../utils/toolbarSearchLayout";
 
 test.describe("TOO-0001: Toolbar SearchBox Display Feature", () => {
     test.beforeEach(async ({ page }, testInfo) => {
@@ -68,13 +69,7 @@ test.describe("TOO-0001: Toolbar SearchBox Display Feature", () => {
     });
 
     test("Search pages navigates to a different page without opening Find and Replace", async ({ page }) => {
-        const projectName = await page.getByTestId("toolbar-project-name").innerText();
-        await TestHelpers.seedProjectDataOnly(page, null, ["Destination body"], {
-            projectName,
-            pageName: "Destination",
-        });
-        await page.reload();
-        await TestHelpers.waitForAppReady(page);
+        await seedDestination(page);
         const input = page.getByTestId("main-toolbar").getByRole("combobox", { name: "Search pages" });
         await input.fill("Destination");
         await expect(input).toHaveValue("Destination");
@@ -83,4 +78,77 @@ test.describe("TOO-0001: Toolbar SearchBox Display Feature", () => {
         await expect(page.locator(".outliner-item.page-title")).toContainText("Destination");
         await expect(page.getByTestId("search-panel")).toBeHidden();
     });
+
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+        test.describe(`Search at ${viewport.width}px`, () => {
+            test.use({ viewport, deviceScaleFactor: 1 });
+
+            test("The no-results dropdown keeps toolbar geometry stable", async ({ page }, testInfo) => {
+                await seedDestination(page);
+                const toolbar = page.getByTestId("main-toolbar").last();
+                const project = toolbar.getByTestId("toolbar-project-name");
+                const search = toolbar.getByRole("search");
+                const input = search.getByRole("combobox", { name: "Search pages" });
+                const clear = search.getByRole("button", { name: "Clear search" });
+                const list = search.getByRole("listbox");
+                const destination = list.getByRole("option").filter({ hasText: "Destination" });
+                const status = search.getByRole("status");
+                const absent = "Destination-missing-6298";
+                await expect(project).toBeVisible();
+                await expect(input).toBeVisible();
+
+                async function match() {
+                    await input.fill("Destination");
+                    await expect(input).toHaveValue("Destination");
+                    await expect(destination).toBeVisible();
+                    await expect(destination).toHaveText("Destination");
+                    await expect(status).toBeHidden();
+                    return measureSearchLayout(toolbar);
+                }
+
+                // Start each miss from a confirmed hit so the old list must disappear after debounce.
+                async function noResults() {
+                    await expect(input).toBeFocused();
+                    await expect(input).toHaveValue(absent);
+                    await expect(list).toBeHidden();
+                    await expect(status).toHaveText("No results found");
+                    await expect(status).toBeVisible();
+                    await expect(status).toBeInViewport({ ratio: 1 });
+                    const layout = await measureSearchLayout(toolbar);
+                    expect(layout.status).toBeDefined();
+                    return layout;
+                }
+
+                const matching = await match();
+                expect(matching.viewport).toEqual(viewport);
+                await input.fill(absent);
+                const missing = await noResults();
+                const recovered = await match();
+                await input.fill(absent);
+                const repeated = await noResults();
+                await project.focus();
+                await expect(project).toBeFocused();
+                await expect(input).toHaveValue(absent);
+                await expect(status).toBeHidden();
+                const blurred = await measureSearchLayout(toolbar);
+                await input.focus();
+                const refocused = await noResults();
+                await clear.click();
+                await expect(input).toBeFocused();
+                await expect(input).toHaveValue("");
+                await expect(clear).toBeHidden();
+                await expect(status).toBeHidden();
+                await expect(list).toBeHidden();
+                const cleared = await measureSearchLayout(toolbar);
+
+                const states = { matching, missing, recovered, repeated, blurred, refocused, cleared };
+                await expectSearchLayouts(testInfo, states);
+
+                await match();
+                await destination.getByRole("button").click();
+                await expect(page).toHaveURL(/\/Destination(?:\?|$)/);
+                await expect(page.locator(".outliner-item.page-title")).toContainText("Destination");
+            });
+        });
+    }
 });
