@@ -15,6 +15,19 @@ JOB = ROOT / "scripts/run-schedule-page-hosting-job.sh"
 UNAVAILABLE_BIN = ROOT / "scripts/tests/fixtures/schedule-browser-unavailable-bin"
 
 
+def workflow_script(workflow, name):
+    step = f"      - name: {name}\n        shell: bash\n        run: |\n"
+    if workflow.count(step) != 1:
+        raise AssertionError(f"Expected exactly one Bash step named {name}")
+    lines = []
+    for line in workflow.split(step, 1)[1].splitlines():
+        if line.startswith("          ") or not line:
+            lines.append(line)
+        else:
+            break
+    return textwrap.dedent("\n".join(lines))
+
+
 class ScheduleHostingBrowserRuntime(unittest.TestCase):
     def dependency_failure(self, directory):
         marker = Path(directory) / "resolver-ran"
@@ -36,24 +49,12 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         self.assertEqual(steps, [
             "uses:actions/checkout@v7",
             "uses:actions/setup-node@v7",
-            "uses:actions/setup-java@v6",
+            "name:Verify image Java with cold caches and Temurin sources unavailable",
             "name:Install locked dependencies and emulator tools",
             "name:Verify browser preparation and failure propagation",
             "name:Verify real private Hosting and Functions boundary",
+            "name:Check Java and real contract failure propagation",
         ])
-
-    def workflow_install_script(self, workflow):
-        step = "      - name: Install locked dependencies and emulator tools\n"
-        self.assertIn(step, workflow)
-        remainder = workflow.split(step, 1)[1]
-        run_block = remainder.split("        run: |\n", 1)[1]
-        lines = []
-        for line in run_block.splitlines():
-            if line.startswith("          ") or not line:
-                lines.append(line)
-            else:
-                break
-        return textwrap.dedent("\n".join(lines))
 
     def run_workflow_install_script(self, workflow, directory):
         directory = Path(directory)
@@ -107,7 +108,7 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
         env["SCHEDULE_INSTALLER_MARKER"] = str(installer_marker)
         env["SCHEDULE_UNEXPECTED_COMMAND_MARKER"] = str(unexpected_marker)
         result = subprocess.run(
-            ["/bin/bash", "-c", self.workflow_install_script(workflow)],
+            ["/bin/bash", "-c", workflow_script(workflow, "Install locked dependencies and emulator tools")],
             cwd=ROOT, env=env, capture_output=True, text=True,
         )
         return result, installer_marker, unexpected_marker
@@ -228,18 +229,36 @@ class ScheduleHostingBrowserRuntime(unittest.TestCase):
             self.assertGreaterEqual(len(observed), 2, "expected preparation and contract browser launches")
             self.assertEqual(set(observed), {str(verified_executable)})
 
-    def test_workflow_uses_public_pinned_runtime_without_new_permissions(self):
+    def test_workflow_pulls_only_the_verified_digest_with_read_permissions(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
-        permissions = workflow.split("permissions:\n", 1)[1].split("\njobs:", 1)[0]
-        self.assertEqual(permissions.strip(), "contents: read")
-        self.assertEqual(len(re.findall(r"^\s*permissions:", workflow, re.MULTILINE)), 1)
-        self.assertNotIn("credentials:", workflow)
-        self.assertRegex(workflow, re.compile(
-            r"^      image: mcr\.microsoft\.com/playwright/python:v[0-9]+\.[0-9]+\.[0-9]+-jammy"
-            r"@sha256:[a-f0-9]{64}$", re.MULTILINE))
+        self.assertTrue(workflow.startswith("name: Schedule standalone Hosting contract\n"))
+        self.assertIn("on:\n  pull_request:\n  push:\n    branches: [main]\n", workflow)
+        self.assertIn("permissions:\n  contents: read\n\njobs:\n  schedule-hosting-page:\n", workflow)
+        self.assertEqual(len(re.findall(r"^\s*permissions:", workflow, re.MULTILINE)), 2)
+        self.assertIn(
+            "    permissions:\n      contents: read\n      packages: read\n"
+            "    container:\n      image: ghcr.io/outliner-online/outliner@sha256:"
+            "db596c814ffc7e4ac1fcee88f0582bc46ee6a452019f0b8ab7caed2d28eda104\n"
+            "      credentials:\n        username: ${{ github.actor }}\n        password: ${{ github.token }}\n",
+            workflow,
+        )
+        self.assertEqual(workflow.count("github.token"), 1)
+        self.assertNotIn("secrets.", workflow)
+        self.assertIn("persist-credentials: false", workflow)
         self.assertIn("node-version: '22'", workflow)
-        self.assertIn("distribution: temurin", workflow)
-        self.assertIn("java-version: '21'", workflow)
+        self.assertNotIn("setup-java", workflow)
+        self.assertNotIn("continue-on-error", workflow)
+        self.assertNotRegex(workflow, r"(?m)^\s*if:")
+        self.assertIn("--add-host=api.adoptium.net:127.0.0.1", workflow)
+        gate = workflow_script(workflow, "Verify image Java with cold caches and Temurin sources unavailable")
+        self.assertIn("release-assets.githubusercontent.com", gate)
+        self.assertIn("bash /usr/local/bin/verify-schedule-hosting-java\n", gate)
+        self.assertIn('test "$JAVA_HOME" = /opt/java/openjdk', gate)
+        contract = workflow_script(workflow, "Verify real private Hosting and Functions boundary")
+        self.assertIn('RUNNER_TOOL_CACHE="$(mktemp -d', contract)
+        self.assertIn('FIREBASE_EMULATORS_PATH="$(mktemp -d', contract)
+        self.assertIn("SCHEDULE_HOSTING_REAL_CONTRACT=1", contract)
+        self.assertIn("scripts.tests.test_schedule_hosting_consumer -v", workflow)
 
     def test_workflow_never_installs_ubuntu_browser_dependencies(self):
         workflow = (ROOT / ".github/workflows/ci-schedule-hosting-page.yml").read_text()
