@@ -57,7 +57,7 @@
     }
 
     function currentSnapshot() {
-        return loadProjectSnapshot(projectName, yjsStore.currentProjectId, userManager.getCurrentUser()?.id);
+        return loadProjectSnapshot(projectName, yjsStore.currentProjectId ?? undefined, userManager.getCurrentUser()?.id);
     }
 
     function hydrateFromSnapshotIfNeeded() {
