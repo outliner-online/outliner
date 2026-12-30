@@ -37,14 +37,21 @@ function measure(text: Locator, offset: number) {
         const contents = element.textContent ?? "";
         let range: DOMRect | undefined;
         if (contents.length) {
-            // Ordinary active text renders as a single plain text node.
-            const node = element.firstChild;
-            if (!(node instanceof Text) || node.length !== contents.length) {
-                throw new Error("Expected plain editable text");
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            let remaining = offset;
+            while (walker.nextNode()) {
+                const node = walker.currentNode as Text;
+                if (remaining <= node.length && node.length > 0) {
+                    layoutRange.setStart(node, remaining);
+                    layoutRange.collapse(true);
+                    range = layoutRange.getBoundingClientRect();
+                    break;
+                }
+                remaining -= node.length;
             }
-            layoutRange.setStart(node, offset);
-            layoutRange.collapse(true);
-            range = layoutRange.getBoundingClientRect();
+            if (!range) {
+                throw new Error("Expected a rendered text position");
+            }
         }
         // The editable inline-block starts at its first line's top. Use the
         // glyph center only to identify the row, then use the block's line grid.
