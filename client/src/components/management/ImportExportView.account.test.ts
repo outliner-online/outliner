@@ -2,10 +2,14 @@ import { goto } from "$app/navigation";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { sessionRevocationKey } from "../../auth/accountScope";
+import { Doc } from "yjs";
+import { bindRoomScope, roomScope, sessionRevocationKey } from "../../auth/accountScope";
+import { saveProjectSnapshot } from "../../lib/projectSnapshot";
+import { projectRoomPath } from "../../lib/yjs/roomPath";
 import { Project } from "../../schema/app-schema";
 import { store } from "../../stores/store.svelte";
 import { yjsStore } from "../../stores/yjsStore.svelte";
+import { YjsClient } from "../../yjs/YjsClient";
 import ImportExportView from "./ImportExportView.svelte";
 
 // Synthetic auth store and delayed client acquisition. The session generation,
@@ -58,6 +62,28 @@ afterEach(() => {
     yjsStore.yjsClient = undefined;
     store.project = undefined;
     vi.useRealTimers();
+});
+
+// Even when the route title happens to be a room ID, it cannot replace a missing client.
+it.each(["Shared", "room-42"])("requires the current client to identify snapshot room %s", async projectId => {
+    const project = Project.fromDoc(new Doc({ guid: projectId }));
+    project.title = "Shared";
+    bindRoomScope(project.ydoc, roomScope("alice", projectRoomPath(projectId)));
+    project.addPage(`Saved in ${projectId}`, "alice");
+    saveProjectSnapshot(project);
+    project.items.removeAt(0);
+    store.project = project;
+
+    mountView();
+    const exportButton = screen.getByRole("button", { name: "Export Markdown" });
+    await fireEvent.click(exportButton);
+    expect(yjsStore.currentProjectId).toBeNull();
+    expect(store.project).toBe(project);
+    expect(screen.getByTestId("export-output")).toHaveValue("");
+
+    yjsStore.yjsClient = new YjsClient({ projectId, clientId: "client", project });
+    await fireEvent.click(exportButton);
+    expect(screen.getByTestId("export-output")).toHaveValue(`- Saved in ${projectId}`);
 });
 
 it("clears retained text and rejects a pending import after switching away and back", async () => {
