@@ -39,7 +39,9 @@ function measure(text: Locator, offset: number) {
         if (contents.length) {
             // Ordinary active text renders as a single plain text node.
             const node = element.firstChild;
-            if (!(node instanceof Text) || node.length !== contents.length) throw new Error("Expected plain editable text");
+            if (!(node instanceof Text) || node.length !== contents.length) {
+                throw new Error("Expected plain editable text");
+            }
             layoutRange.setStart(node, offset);
             layoutRange.collapse(true);
             range = layoutRange.getBoundingClientRect();
@@ -124,7 +126,9 @@ test("Wrapped Text caret follows keyboard movement and viewport reflow at the sa
     await page.setViewportSize({ width: 520, height: 900 });
     await expect.poll(async () => (await measure(text, offset)).textBox.width).toBeLessThan(later.textBox.width);
     const resized = await checkAlignment(page, text, offset, "wrapped after viewport resize");
-    expect(Math.abs(resized.range.left - later.range.left) + Math.abs(resized.lineTop - later.lineTop)).toBeGreaterThan(2);
+    expect(Math.abs(resized.range.left - later.range.left) + Math.abs(resized.lineTop - later.lineTop)).toBeGreaterThan(
+        2,
+    );
     await CursorValidator.assertCursorData(page, { activeItemId: id, cursorInstances: [{ itemId: id, offset }] });
     await expect(text).toHaveText(wrapped);
 });
