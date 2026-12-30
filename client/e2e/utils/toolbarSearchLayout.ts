@@ -24,12 +24,13 @@ export async function measureSearchLayout(toolbar: Locator) {
         }
 
         function measure() {
+            const view = header.ownerDocument.defaultView!;
             const wrapper = header.querySelector(".page-search-box")!;
             const input = wrapper.querySelector("input")!;
             const clear = wrapper.querySelector(".clear-button");
             const status = wrapper.querySelector('[role="status"]');
             return {
-                viewport: { width: window.innerWidth, height: window.innerHeight },
+                viewport: { width: view.innerWidth, height: view.innerHeight },
                 toolbar: rect(header),
                 wrapper: rect(wrapper),
                 query: input.value,
