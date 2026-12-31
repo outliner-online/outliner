@@ -4,8 +4,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { userManager } from "../../auth/UserManager";
 import { createCalendar, updateCalendar } from "../../services/calendar/calendarService";
 import { createGrid, getGridHandles, setGridQuery } from "../../services/yjstable/gridDocs";
-import { bindItemToGrid } from "../../services/yjstable/itemBinding";
 import { appendGridPlacement } from "../../services/yjstable/gridPlacement";
+import { bindItemToGrid } from "../../services/yjstable/itemBinding";
 import { createKanban, updateKanban } from "../../services/yjstable/kanbanDocs";
 import { store } from "../../stores/store.svelte";
 
@@ -32,11 +32,21 @@ const probe = globalThis.refreshProbe = {
             change = query => setGridQuery(getGridHandles(doc, id), query);
             if (embedded) this.item = appendGridPlacement(doc, store.currentPage.id, id, author);
         } else if (kind === "kanban") {
-            id = createKanban(doc, { name: "Clock", query, groupField: writable ? "page_id" : "lane", titleField: writable ? "text" : "title" });
+            id = createKanban(doc, {
+                name: "Clock",
+                query,
+                groupField: writable ? "page_id" : "lane",
+                titleField: writable ? "text" : "title",
+            });
             change = query => updateKanban(doc, id, { query });
         } else {
             id = createCalendar(project, {
-                name: "Clock", query, roleStart: "start_at", roleTitle: "title", roleAllDay: "all_day", viewType: "week",
+                name: "Clock",
+                query,
+                roleStart: "start_at",
+                roleTitle: "title",
+                roleAllDay: "all_day",
+                viewType: "week",
             });
             change = query => updateCalendar(project, id, { query });
         }
@@ -47,7 +57,7 @@ const probe = globalThis.refreshProbe = {
             if (kind === "calendar") item.calendarId = id;
             else item.kanbanId = id;
         }
-        this.entry = doc.getMap({grid:"yjsGrids", kanban:"yjsKanbans", calendar:"calendars"}[kind]).get(id);
+        this.entry = doc.getMap({ grid: "yjsGrids", kanban: "yjsKanbans", calendar: "calendars" }[kind]).get(id);
         doc.on("update", () => this.writes++);
         return id;
     },

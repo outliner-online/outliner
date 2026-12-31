@@ -80,5 +80,6 @@ export class SelectRefresh {
 // Interval edits are independent of SQL, configuration drafts and row authority.
 export function intervalOnly(events: readonly Y.YEvent<Y.AbstractType<unknown>>[]) {
     const event = events[0];
-    return events.length === 1 && event.path.length === 0 && event.changes.keys.size === 1 && event.changes.keys.has(refreshKey);
+    return events.length === 1 && event.path.length === 0 && event.changes.keys.size === 1
+        && event.changes.keys.has(refreshKey);
 }

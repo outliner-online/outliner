@@ -36,7 +36,9 @@ for (const kind of ["grid", "calendar", "kanban"]) {
         }, [projectName, kind]);
         const controls = page.getByTestId("select-refresh");
         await expect(controls.locator("time")).toBeVisible({ timeout: 30000 });
-        if (kind === "grid") await expect.poll(() => page.evaluate(() => (globalThis as any).refreshProbe.runs.length)).toBe(2);
+        if (kind === "grid") {
+            await expect.poll(() => page.evaluate(() => (globalThis as any).refreshProbe.runs.length)).toBe(2);
+        }
         await controls.getByRole("spinbutton").fill("10");
         await controls.getByText("Save interval").click();
         await page.evaluate(() => (globalThis as any).refreshProbe.hold = true);
@@ -50,30 +52,30 @@ for (const kind of ["grid", "calendar", "kanban"]) {
             return probe.runs.at(-1);
         });
         await expect(page.locator(".email-login-form")).toBeVisible();
-        await expect(page.getByText(held, {exact:true})).toHaveCount(0);
+        await expect(page.getByText(held, { exact: true })).toHaveCount(0);
         await page.locator("#email").fill("test@example.com");
         await page.locator("#password").fill("password");
         await page.locator("button.email-login-btn").click();
         await expect(controls.locator("time")).toBeVisible({ timeout: 30000 });
         await expect(controls.getByRole("spinbutton")).toHaveValue("10");
         await expect(page.getByText(/^refresh-initial-/).first()).toBeVisible();
-        await expect(page.getByText(held, {exact:true})).toHaveCount(0);
+        await expect(page.getByText(held, { exact: true })).toHaveCount(0);
     });
 }
 
-test("live Grid placements replace both deadlines but manual refresh stays local", async ({page}, info) => {
+test("live Grid placements replace both deadlines but manual refresh stays local", async ({ page }, info) => {
     await TestHelpers.seedProjectAndNavigate(page, info, ["Two clocks"]);
     await page.clock.install();
-    await page.addScriptTag({type:"module",url:"/src/tests/fixtures/select-refresh.mjs"});
+    await page.addScriptTag({ type: "module", url: "/src/tests/fixtures/select-refresh.mjs" });
     await page.waitForFunction(() => Boolean((globalThis as any).refreshProbe));
     await page.evaluate(() => {
         const probe = (globalThis as any).refreshProbe;
-        probe.placeGrid(probe.seed("grid",true));
+        probe.placeGrid(probe.seed("grid", true));
     });
     const controls = page.getByTestId("select-refresh");
     const first = controls.first();
     const second = controls.last();
-    await expect(controls.locator("time")).toHaveCount(2,{timeout:30000});
+    await expect(controls.locator("time")).toHaveCount(2, { timeout: 30000 });
     const count = () => page.evaluate(() => (globalThis as any).refreshProbe.runs.length);
     await expect.poll(count).toBe(4);
     async function save(seconds: string) {
@@ -87,15 +89,15 @@ test("live Grid placements replace both deadlines but manual refresh stays local
     await page.clock.fastForward(11000);
     expect(await count()).toBe(4);
     const previous = await second.locator("time").getAttribute("datetime");
-    await first.getByRole("button",{name:"Refresh now"}).click();
+    await first.getByRole("button", { name: "Refresh now" }).click();
     await expect.poll(count).toBe(5);
-    await expect(second.locator("time")).toHaveAttribute("datetime",previous!);
+    await expect(second.locator("time")).toHaveAttribute("datetime", previous!);
     await expect(second.getByRole("spinbutton")).toHaveValue("86400");
     await save("10");
     await page.clock.fastForward(10100);
     await expect.poll(count).toBe(7);
-    await expect(second.locator("time")).not.toHaveAttribute("datetime",previous!);
-    await second.getByRole("button",{name:"Off",exact:true}).click();
+    await expect(second.locator("time")).not.toHaveAttribute("datetime", previous!);
+    await second.getByRole("button", { name: "Off", exact: true }).click();
     await expect(first).toContainText("Auto refresh off");
     await page.clock.fastForward(21000);
     expect(await count()).toBe(7);
