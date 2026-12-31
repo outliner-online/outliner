@@ -67,8 +67,10 @@ let clipboardRef: HTMLTextAreaElement;
 let localActiveItemId = $state<string | null>(null);
 // Blinking is CSS-driven; the epoch only restarts the animation phase (see .cursor.active below)
 let blinkEpoch = $derived(store.cursorBlinkEpoch);
-// The caret must not blink while the alias picker is open (it stays solid instead of hidden)
-let blinkPaused = $derived(store.animationPaused || aliasPickerStore.isVisible);
+// Picker visibility is a plain class field. Track its events independently because
+// a blink restart while the picker is open can already have cleared animationPaused.
+let aliasPickerOpen = $state(aliasPickerStore.isVisible);
+let blinkPaused = $derived(store.animationPaused || aliasPickerOpen);
 
 // Capture both element and window focus transitions. Read the current DOM state
 // on invalidation, including when an already-focused proxy is registered.
@@ -958,6 +960,7 @@ onMount(() => {
 onMount(() => {
     const handler = (e: CustomEvent) => {
         const open = !!(e?.detail as { visible?: boolean })?.visible;
+        aliasPickerOpen = open;
         try {
             if (open) {
                 // stop observing DOM changes to avoid feedback loops
