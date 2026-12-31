@@ -4,10 +4,10 @@
 // the role-assignment editor, and renders the day/multi-day/week/month grid
 // views over the query result (#4347; Gantt is #4350, still a later piece).
 //
-// This component is always mounted under {#key calendarId} (see
-// CalendarBlock/the standalone route) — a calendar has no subdoc to key on
-// the way a table does, so the id itself is the remount key.
+// CalendarPlacement keys the session by its registry entry, including same-ID replacements.
 
+import SelectRefreshControls from "../yjstable/SelectRefreshControls.svelte";
+import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefresh.svelte";
 import { onDestroy, onMount, untrack } from "svelte";
 import type { Project } from "$shared/app-schema";
 import type { CalendarObservationContextV1, CalendarProjectionResult } from "$shared/notifications/calendarProjection";
@@ -90,6 +90,7 @@ import CalendarRoleEditor from "./CalendarRoleEditor.svelte";
 import CalendarTimeGrid from "./CalendarTimeGrid.svelte";
 
 interface Props {
+    isReadOnly?: boolean;
     project: Project;
     projectId?: string;
     calendarId: string;
@@ -97,8 +98,11 @@ interface Props {
     onVisibleProjection?: (result: CalendarProjectionResult) => void;
 }
 
-let { project, projectId, calendarId, observationContext, onVisibleProjection }: Props = $props();
+let { isReadOnly = false, project, projectId, calendarId, observationContext, onVisibleProjection }: Props = $props();
 
+const refreshPolicy = new SelectRefresh();
+// svelte-ignore state_referenced_locally
+const mountedEntry = getCalendarMap(project, calendarId);
 const EMPTY_SETTINGS: CalendarSettings = {
     name: "",
     query: "",
@@ -378,7 +382,16 @@ function invalidateObservation(publishNonReady = hasAcceptedProjection(effective
     }
 }
 
+function refreshNow() {
+    catalogResultCurrent = false;
+    invalidateObservation();
+    void runQuery();
+}
+
 async function runQuery() {
+    clearTimeout(requeryTimer);
+    requeryTimer = undefined;
+    refreshPolicy.begin();
     const generation = ++queryGeneration;
 
     // Extract derived variables to local variables before the await call to avoid
@@ -413,7 +426,8 @@ async function runQuery() {
         currentTimeZone,
         calendarRequiresExplicitAliases(project, calendarId),
     );
-    if (generation !== queryGeneration) return;
+    if (generation !== queryGeneration || mountedEntry !== getCalendarMap(project, calendarId)) return;
+    refreshPolicy.settle(outcome.result && currentQuery.trim() ? undefined : outcome.error || "No current SELECT");
     if (outcome.result) {
         result = outcome.result;
         queryError = undefined;
@@ -443,10 +457,11 @@ function scheduleRequery(
     invalidateComparable = false,
     publishNonReady = hasAcceptedProjection(effectiveViewType),
 ) {
+    refreshPolicy.begin();
+    queryGeneration++;
     if (invalidateComparable) {
         // Cancel an in-flight generation before the debounce. Its captured
         // range must never be paired with labels from the new navigation.
-        queryGeneration++;
         invalidateObservation(publishNonReady);
     }
     if (invalidateCurrentResult) {
@@ -503,7 +518,7 @@ function commitTimezone(e: Event) {
     updateCalendar(project, calendarId, { timezone: (e.target as HTMLSelectElement).value });
 }
 
-const mirrorObserver = () => refreshMirror();
+const mirrorObserver = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => { if (!intervalOnly(events)) refreshMirror(); };
 
 function commitQuery(e: Event) {
     const value = (e.target as HTMLInputElement).value;
@@ -704,8 +719,7 @@ onMount(() => {
     ensureCalendarUndoManager(project);
     refreshMirror();
     void runQuery();
-    const map = getCalendarMap(project, calendarId);
-    map?.observeDeep(mirrorObserver);
+    mountedEntry?.observeDeep(mirrorObserver);
     let initialCatalogState = true;
     unsubscribeCatalog = session.subscribeCatalog(state => {
         // The first replay is already covered by the initial run above.
@@ -713,15 +727,19 @@ onMount(() => {
             initialCatalogState = false;
             return;
         }
+        clearTimeout(requeryTimer);
+        requeryTimer = undefined;
         queryGeneration++;
         catalogResultCurrent = false;
         // Retain the intentionally stale rendered rows, but revoke the
         // comparable observation as soon as its catalog authority is lost.
         invalidateObservation();
         if (state.status === "building") {
+            refreshPolicy.begin();
             queryError = "SQL catalog is rebuilding";
         } else if (state.status === "error") {
             queryError = state.message;
+            refreshPolicy.settle(state.message);
         } else {
             scheduleRequery(true);
         }
@@ -730,8 +748,8 @@ onMount(() => {
 
 onDestroy(() => {
     if (requeryTimer !== undefined) clearTimeout(requeryTimer);
-    const map = getCalendarMap(project, calendarId);
-    map?.unobserveDeep(mirrorObserver);
+    queryGeneration++;
+    mountedEntry?.unobserveDeep(mirrorObserver);
     unsubscribeCatalog?.();
     session.dispose();
     destroyCalendarUndoManager(project.ydoc);
@@ -739,6 +757,10 @@ onDestroy(() => {
 </script>
 
 <div class="calendar-view" data-testid="calendar-view">
+    {#if mountedEntry}
+        <SelectRefreshControls policy={refreshPolicy} entry={mountedEntry} writable={!isReadOnly}
+            run={refreshNow} />
+    {/if}
     <div class="view-toolbar">
         <span class="calendar-name" data-testid="calendar-name">{settings.name}</span>
         <div class="nav-controls">

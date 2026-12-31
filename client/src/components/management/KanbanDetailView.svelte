@@ -32,5 +32,11 @@ onMount(()=>{authenticated=userManager.getCurrentUser()!==null;return()=>{destro
 <svelte:head><title>{name} | Outliner</title></svelte:head>
 <main class="w-full max-w-7xl mx-auto px-4 py-8"><Breadcrumb items={[{label:"Home",href:resolve("/")},{label:projectName,href:projectRoute(projectName)},{label:"Kanbans",href:projectKanbansRoute(projectName)},{label:name}]} /><div class="heading"><h1>{name}</h1></div>
 {#if demo}<p>Public demo / Guest access</p>{:else}<AuthComponent onAuthSuccess={()=>authenticated=true} onAuthLogout={handleLogout}/>{/if}
-{#if contextError}<p role="alert" data-testid="kanban-context-error">{contextError}</p>{:else if loading}<Loader/>{:else if error}<p role="alert">{error}</p>{:else if notFound}<p data-testid="kanban-not-found">Kanban not found.</p>{:else if canAccess&&handles&&projectDoc}{#key `${handles.kanbanId}:${bindingRevision}`}<KanbanBoard kanban={handles} {projectDoc} projectId={yjsStore.currentProjectId??undefined} isReadOnly={demo} context={observationContext}/>{/key}{/if}</main>
+{#if contextError}<p role="alert" data-testid="kanban-context-error">{contextError}</p>{:else if loading}<Loader/>{:else if error}<p role="alert">{error}</p>{:else if notFound}<p data-testid="kanban-not-found">Kanban not found.</p>{:else if canAccess && handles && projectDoc && yjsStore.syncError !== "denied"}
+    {#key `${handles.kanbanId}:${bindingRevision}:${yjsStore.currentProjectId}`}
+        <KanbanBoard kanban={handles} {projectDoc} projectId={yjsStore.currentProjectId ?? undefined}
+            isReadOnly={demo} context={observationContext} />
+    {/key}
+{/if}
+</main>
 <style>.heading{display:flex;gap:1rem;align-items:baseline;margin:1rem 0}.heading h1{font-size:1.5rem;font-weight:700}</style>

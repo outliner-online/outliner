@@ -61,7 +61,9 @@ const selectionSurfaceAttributes = $derived({ [VISUAL_NODE_SELECTION_SURFACE_ATT
     {#await import("./calendar/CalendarBlock.svelte") then { default: CalendarBlock }}
         <div class="component-wrapper" class:outline-row={outlineRow} {...rootAttributes}>
             {@render selectionSurface()}
-            <CalendarBlock item={item} {isReadOnly} />
+            {#key `${item.ydoc.guid}:${item.key}`}
+                <CalendarBlock item={item} {isReadOnly} />
+            {/key}
         </div>
     {/await}
 {:else if componentType === LAYOUT_COMPONENT_TYPE}

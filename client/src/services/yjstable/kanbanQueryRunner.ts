@@ -19,6 +19,7 @@ import {
     type ProjectSelectState,
 } from "./projectSelectSession";
 import type { ParsedTableSchema } from "./schemaIntrospection";
+import { intervalOnly } from "./selectRefresh.svelte";
 import type { TableDocConnector } from "./tableEngine";
 import type { RelationRegistryPort } from "./tableEngine";
 import type { TableQueryExecution } from "./tableQueryRunner";
@@ -142,13 +143,16 @@ export class KanbanQueryRunner {
     isEvidenceCurrent(e: ProjectSelectEvidence) {
         return this.session.isEvidenceCurrent(e);
     }
-    private definitionObserver = () => {
+    private definitionObserver = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+        if (intervalOnly(events)) return;
         const definitionGeneration = ++this.definitionGeneration;
         const s = getKanban(this.options.projectDoc, this.options.kanbanId);
         if (!s) return this.publish(this.fail("unavailable", "Kanban definition is missing"));
         this.markStale();
         this.session.setQuery(s.query);
-        if (!s.query.trim() || !s.groupField) {
+        if (this.session.state.status === "loading") {
+            this.markStale(true);
+        } else if (!s.query.trim() || !s.groupField) {
             this.publish(this.fail("incomplete", "Kanban query and grouping column are required"));
         } else if (this.selectEvidence && this.session.isEvidenceCurrent(this.selectEvidence)) {
             this.pendingProjection = this.project(this.selectEvidence, definitionGeneration);
@@ -184,6 +188,14 @@ export class KanbanQueryRunner {
         }
     }
     private async project(e: ProjectSelectEvidence, definitionGeneration = this.definitionGeneration) {
+        try {
+            await this.buildProjection(e, definitionGeneration);
+        } catch (error) {
+            if (!this.session.isEvidenceCurrent(e) || definitionGeneration !== this.definitionGeneration) return;
+            this.publish(this.fail("error", error instanceof Error ? error.message : String(error)));
+        }
+    }
+    private async buildProjection(e: ProjectSelectEvidence, definitionGeneration: number) {
         if (definitionGeneration !== this.definitionGeneration) return;
         const s = getKanban(this.options.projectDoc, this.options.kanbanId);
         if (!s) return this.publish(this.fail("unavailable", "Kanban definition is missing"));
@@ -311,9 +323,9 @@ export class KanbanQueryRunner {
                 current: false,
                 visible: nonReadyKanbanProjection("Kanban query result is not current"),
             });
-        } else if (loading && this.projection.status === "loading") this.publish(this.projection);
+        } else if (loading) this.publish({ ...this.projection, status: "loading", message: undefined });
     }
-    private fail(status: "incomplete" | "invalid" | "unavailable", message: string): KanbanProjection {
+    private fail(status: "error" | "incomplete" | "invalid" | "unavailable", message: string): KanbanProjection {
         return {
             status,
             message,

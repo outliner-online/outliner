@@ -9,7 +9,7 @@
     import { yjsStore } from "../../stores/yjsStore.svelte";
     import { resolve } from "$app/paths";
     import Breadcrumb from "../Breadcrumb.svelte";
-    import CalendarView from "../calendar/CalendarView.svelte";
+    import CalendarPlacement from "../calendar/CalendarPlacement.svelte";
     import { listCalendars } from "../../services/calendar/calendarService";
     import { isPublicProject, projectRoute } from "../../lib/publicProject";
     import { projectCalendarsRoute, projectObjectsSelectedRoute } from "../../lib/managementPaths";
@@ -263,8 +263,8 @@
         </div>
     {:else if calendarId && calendarProject}
         <div class="flex-grow min-h-0 relative border border-gray-200 rounded-md overflow-hidden bg-white p-2">
-            {#key calendarId}
-                <CalendarView project={calendarProject} projectId={calendarProjectId} {calendarId} {observationContext} />
+            {#key JSON.stringify([calendarProject.ydoc.guid, calendarId])}
+                <CalendarPlacement isReadOnly={!hasWriteAccess} project={calendarProject} projectId={calendarProjectId} {calendarId} {observationContext} />
             {/key}
         </div>
     {/if}

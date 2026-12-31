@@ -1,5 +1,7 @@
 <script lang="ts">
 // One Grid lifetime, independent of the Y.Docs of its SQL suppliers.
+import SelectRefreshControls from "../yjstable/SelectRefreshControls.svelte";
+import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefresh.svelte";
 import { describeViewSources, unavailableViewSources, type ViewSourceDiagnostics } from "../../../../shared/src/services/viewSourceDiagnostics";
 import { resolveInsertTarget } from "../../services/yjstable/insertTargetResolver";
 import { resolve } from "$app/paths";
@@ -108,6 +110,7 @@ let guardedAuthority = $state.raw<
 >();
 let selectState = $state.raw<ProjectSelectState>({ status: "loading" });
 let clientRevision = $state(0);
+const refreshPolicy = new SelectRefresh();
 let publication = 0;
 let destroyed = false;
 let showUiDef = $state(false);
@@ -228,7 +231,7 @@ function refreshGridMirror() {
     insertController.setQuery(gridQuery);
     if (preferenceChanged) void publish(guardedSelect.state);
 }
-const gridMirrorObserver = () => refreshGridMirror();
+const gridMirrorObserver = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => { if (!intervalOnly(events)) refreshGridMirror(); };
 async function publish(next: ProjectSelectState) {
     const request = ++publication;
     selectState = next.status === "success" ? { status: "loading" } : next;
@@ -237,7 +240,11 @@ async function publish(next: ProjectSelectState) {
     sourceDiagnostics = unavailableViewSources(next.status === "error" ? "error" : next.status === "loading" ? "loading" : "unavailable");
     clientRevision++;
     queryError = next.status === "error" || next.status === "unavailable" ? next.message : undefined;
-    if (next.status !== "success") return;
+    if (next.status !== "success") {
+        if (next.status === "loading") refreshPolicy.begin();
+        else refreshPolicy.settle(queryError || "No current SELECT");
+        return;
+    }
     const evidence = next.evidence;
     const preference = getGridInsertTargetTableId(mountedGrid);
     const provenance = analyzeProjectQueryProvenance(evidence);
@@ -249,6 +256,7 @@ async function publish(next: ProjectSelectState) {
         publishResult: () => {
             result = { columns: evidence.columns.map(column => column.name), rows: evidence.rows };
             selectState = next;
+            refreshPolicy.settle(undefined, evidence.queryId);
             queryExecution = {
                 queryId: `${evidence.queryId}:${evidence.executionGeneration}`,
                 generation: evidence.executionGeneration,
@@ -376,6 +384,8 @@ onDestroy(() => {
         }
     }}
 >
+    <SelectRefreshControls policy={refreshPolicy} entry={mountedGrid.entry}
+        writable={!isReadOnly && (canWrite?.() ?? true)} run={() => void guardedSelect.runNow()} />
     <div class="view-toolbar">
         <span class="table-name" data-testid="yjs-table-name">{gridName}</span>
         {#if sqlName}<code class="table-sql-name" data-testid="yjs-table-sql-name">{sqlName}</code>{/if}
@@ -492,6 +502,9 @@ onDestroy(() => {
         {/if}
     </section>
 
+    {#if selectState.status !== "success" && result.rows.length}
+        <p role="status">Showing previous Grid results. Editing is unavailable.</p>
+    {/if}
     {#if queryError}
         <p class="error" data-testid="yjs-table-query-error">{queryError}</p>
     {/if}

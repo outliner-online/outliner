@@ -13,7 +13,7 @@ import { getTableRegistry, listTables } from "../../services/yjstable/tableDocs"
 import type { TableCreationInput } from "../yjstable/TableCreationForm.svelte";
 import TableCreationForm from "../yjstable/TableCreationForm.svelte";
 import { yjsStore } from "../../stores/yjsStore.svelte";
-import CalendarView from "./CalendarView.svelte";
+import CalendarPlacement from "./CalendarPlacement.svelte";
 
 interface ItemLike { ydoc: import("yjs").Doc; tree: { getNodeValueFromKey: (key: string) => unknown; }; key: string; }
 interface Props { item: ItemLike; isReadOnly?: boolean; }
@@ -86,7 +86,7 @@ function createFromPreset(input: TableCreationInput): string | undefined {
 
 <div class="calendar-block" data-testid="calendar-block" onclick={e => e.stopPropagation()} onmousedown={e => e.stopPropagation()} role="presentation">
 {#if calendarId}
-    {#key calendarId}<CalendarView {project} {projectId} {calendarId} />{/key}
+    <CalendarPlacement {project} {projectId} {calendarId} {isReadOnly} />
 {:else}
     <div class="create-panel" data-testid="calendar-create-panel">
         <div class="mode-tabs">
