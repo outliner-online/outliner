@@ -1,3 +1,4 @@
+import { SvelteDate } from "svelte/reactivity";
 import type * as Y from "yjs";
 export const refreshKey = "refreshIntervalSeconds";
 
@@ -10,7 +11,7 @@ export class SelectRefresh {
     seconds = $state<number>();
     loading = $state(true);
     error = $state<string>();
-    lastSuccess = $state<Date>();
+    lastSuccess = $state<SvelteDate>();
     private lastExecution?: string;
     private deadline?: number;
     private timer?: ReturnType<typeof setTimeout>;
@@ -44,7 +45,7 @@ export class SelectRefresh {
         // A settings-only reprojection may reuse the same completed SELECT.
         if (!error && (!execution || execution !== this.lastExecution)) {
             this.lastExecution = execution;
-            this.lastSuccess = new Date();
+            this.lastSuccess = new SvelteDate();
         }
         this.arm();
     }
