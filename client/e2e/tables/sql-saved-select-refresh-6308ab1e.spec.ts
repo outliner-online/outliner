@@ -29,6 +29,7 @@ for (const kind of ["grid", "kanban", "calendar"]) {
                 const button = controls.getByRole("button", { name: "Refresh now" });
                 const interval = controls.getByRole("spinbutton");
                 const count = () => page.evaluate(() => (globalThis as any).refreshProbe.runs.length);
+                const hasHeldRun = () => page.evaluate(() => Boolean((globalThis as any).refreshProbe.release));
                 const visible = async (label: string) => {
                     await expect(button).toBeEnabled({ timeout: 30000 });
                     const title = page.getByText(new RegExp("^refresh-" + label + "-[0-9.]+$")).first();
@@ -78,17 +79,22 @@ for (const kind of ["grid", "kanban", "calendar"]) {
                 const slow = await count();
                 await page.evaluate(() => (globalThis as any).refreshProbe.hold = true);
                 await tick();
-                await page.waitForFunction(() => Boolean((globalThis as any).refreshProbe.release));
+                await expect.poll(hasHeldRun).toBe(true);
                 await page.clock.fastForward(31000);
+                await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
                 const accepted = await page.evaluate(() => {
                     const p = (globalThis as any).refreshProbe;
                     p.release();
                     return p.runs.at(-1);
                 });
-                await expect(page.getByText(accepted, { exact: true }).first()).toBeVisible();
-                await page.clock.fastForward(5000);
-                const runs = await count();
-                expect(runs).toBe(slow + 1);
+                await expect.poll(() => page.getByText(accepted, { exact: true }).first().isVisible()).toBe(true);
+                await expect.poll(() => button.isEnabled()).toBe(true);
+                await page.clock.fastForward(9999);
+                expect(await count()).toBe(slow + 1);
+                await page.clock.fastForward(1);
+                const runs = slow + 2;
+                await expect.poll(count).toBe(runs);
+                await expect.poll(() => button.isEnabled()).toBe(true);
                 await page.evaluate(() => (globalThis as any).refreshProbe.hidden(true));
                 await page.clock.fastForward(31000);
                 expect(await count()).toBe(runs);
@@ -97,14 +103,17 @@ for (const kind of ["grid", "kanban", "calendar"]) {
                     p.hold = true;
                     p.hidden(false);
                 });
-                await page.waitForFunction(() => Boolean((globalThis as any).refreshProbe.release));
-                await expect(controls).toContainText("Loading");
+                // Poll from Node while the browser deadline clock is stopped.
+                await expect.poll(hasHeldRun).toBe(true);
+                await expect.poll(() => controls.textContent()).toContain("Loading");
+                expect(await count()).toBe(runs + 1);
                 await page.clock.fastForward(31000);
                 await page.evaluate(() => (globalThis as any).refreshProbe.hidden(true));
                 await tick();
                 await page.evaluate(() => (globalThis as any).refreshProbe.hidden(false));
                 expect(await count()).toBe(runs + 1);
                 expect(await writes()).toBe(baseline);
+                await page.clock.resume();
                 const held = await page.evaluate(() => {
                     const p = (globalThis as any).refreshProbe;
                     const held = p.runs.at(-1);

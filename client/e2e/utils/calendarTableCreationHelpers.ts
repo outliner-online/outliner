@@ -2,7 +2,10 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createBlockFromItem } from "./nodeKindHelpers";
 
 export async function createCalendarBlockForLabel(page: Page, label: string): Promise<Locator> {
-    const row = page.locator(".outliner-item").filter({ hasText: label }).first();
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const row = page.locator('.outliner-item[data-node-kind="text"][data-item-id]').filter({
+        has: page.locator(".item-text", { hasText: new RegExp(`^${escapedLabel}$`) }),
+    });
     const itemId = await row.getAttribute("data-item-id");
     expect(itemId).toBeTruthy();
     const createdRow = await createBlockFromItem(page, page.locator(`[data-item-id="${itemId}"]`), "Calendar");

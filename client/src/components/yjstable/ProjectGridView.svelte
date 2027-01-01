@@ -23,7 +23,7 @@ const mountedGrid = grid;
 </script>
 
 {#if yjsStore.syncError !== "denied"}
-    {#key JSON.stringify([projectId, placementId, isReadOnly, canWrite?.()])}
+    {#key JSON.stringify([projectId, placementId, canWrite?.()])}
         <YjsTableView grid={mountedGrid} {projectDoc} {projectId} {projectName} {placementId}
             {pageId} {pageTitle} {isReadOnly} {canWrite} {observationContext} />
     {/key}

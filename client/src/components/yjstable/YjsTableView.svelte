@@ -5,7 +5,7 @@ import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefre
 import { describeViewSources, unavailableViewSources, type ViewSourceDiagnostics } from "../../../../shared/src/services/viewSourceDiagnostics";
 import { resolveInsertTarget } from "../../services/yjstable/insertTargetResolver";
 import { resolve } from "$app/paths";
-import { onDestroy, onMount, tick } from "svelte";
+import { onDestroy, onMount, tick, untrack } from "svelte";
 import * as Y from "yjs";
 import { isForeignInput } from "../../lib/KeyEventHandler";
 import { projectTablePath } from "../../lib/managementPaths";
@@ -213,6 +213,15 @@ const insertController = createGridInsertController({
     onPreferenceChange: tableId => setGridInsertTargetTableId(mountedGrid, tableId),
 });
 
+let previousReadOnly = untrack(() => isReadOnly);
+$effect.pre(() => {
+    if (previousReadOnly === isReadOnly) return;
+    previousReadOnly = isReadOnly;
+    // This prop changes independently of SQL and placement identity.
+    insertController.invalidateWriteAuthority();
+    untrack(() => void guardedSelect.runNow());
+});
+
 function refreshGridMirror() {
     const preferenceChanged = explicitPreference !== getGridInsertTargetTableId(mountedGrid);
     explicitPreference = getGridInsertTargetTableId(mountedGrid);
@@ -384,8 +393,6 @@ onDestroy(() => {
         }
     }}
 >
-    <SelectRefreshControls policy={refreshPolicy} entry={mountedGrid.entry}
-        writable={!isReadOnly && (canWrite?.() ?? true)} run={() => void guardedSelect.runNow()} />
     <div class="view-toolbar">
         <span class="table-name" data-testid="yjs-table-name">{gridName}</span>
         {#if sqlName}<code class="table-sql-name" data-testid="yjs-table-sql-name">{sqlName}</code>{/if}
@@ -502,9 +509,6 @@ onDestroy(() => {
         {/if}
     </section>
 
-    {#if selectState.status !== "success" && result.rows.length}
-        <p role="status">Showing previous Grid results. Editing is unavailable.</p>
-    {/if}
     {#if queryError}
         <p class="error" data-testid="yjs-table-query-error">{queryError}</p>
     {/if}
@@ -574,6 +578,13 @@ onDestroy(() => {
                 <TableChartPanel bind:this={chartPanel} initial={result} />
             {/key}
         </section>
+    {/if}
+
+    <!-- Refresh feedback can wrap or appear during a pointer gesture on a result cell. -->
+    <SelectRefreshControls policy={refreshPolicy} entry={mountedGrid.entry}
+        writable={!isReadOnly && (canWrite?.() ?? true)} run={() => void guardedSelect.runNow()} />
+    {#if selectState.status !== "success" && result.rows.length}
+        <p role="status">Showing previous Grid results. Editing is unavailable.</p>
     {/if}
 </div>
 

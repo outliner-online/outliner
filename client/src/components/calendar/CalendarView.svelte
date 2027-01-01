@@ -67,7 +67,6 @@ import {
     type CalendarSettings,
     DEFAULT_CALENDAR_VIEW_TYPE,
     calendarRequiresExplicitAliases,
-    destroyCalendarUndoManager,
     ensureCalendarUndoManager,
     getCalendarMap,
     updateCalendar,
@@ -382,9 +381,16 @@ function invalidateObservation(publishNonReady = hasAcceptedProjection(effective
     }
 }
 
-function refreshNow() {
+function invalidateResultAuthority() {
     catalogResultCurrent = false;
+    deletingEntry = undefined;
+    contextEntry = undefined;
+    contextReturnFocus = undefined;
     invalidateObservation();
+}
+
+function refreshNow() {
+    invalidateResultAuthority();
     void runQuery();
 }
 
@@ -465,8 +471,7 @@ function scheduleRequery(
         invalidateObservation(publishNonReady);
     }
     if (invalidateCurrentResult) {
-        catalogResultCurrent = false;
-        invalidateObservation();
+        invalidateResultAuthority();
     }
     if (requeryTimer !== undefined) clearTimeout(requeryTimer);
     requeryTimer = setTimeout(() => {
@@ -648,8 +653,11 @@ function onCreateCancelled() {
 }
 
 function requestDelete(entry: CalendarEntry) {
-    if (!catalogResultCurrent) return;
+    if (!isDeletable(entry)) return;
     deletingEntry = entry;
+}
+function requestContextDelete() {
+    if (contextEntry) requestDelete(contextEntry);
 }
 function openEntryContextMenu(entry: CalendarEntry, event: MouseEvent | KeyboardEvent) {
     // Shift+right-click always yields to the browser's native context menu
@@ -730,10 +738,9 @@ onMount(() => {
         clearTimeout(requeryTimer);
         requeryTimer = undefined;
         queryGeneration++;
-        catalogResultCurrent = false;
         // Retain the intentionally stale rendered rows, but revoke the
         // comparable observation as soon as its catalog authority is lost.
-        invalidateObservation();
+        invalidateResultAuthority();
         if (state.status === "building") {
             refreshPolicy.begin();
             queryError = "SQL catalog is rebuilding";
@@ -752,7 +759,6 @@ onDestroy(() => {
     mountedEntry?.unobserveDeep(mirrorObserver);
     unsubscribeCatalog?.();
     session.dispose();
-    destroyCalendarUndoManager(project.ydoc);
 });
 </script>
 
@@ -1003,7 +1009,7 @@ onDestroy(() => {
         y={contextMenuY}
         entryTitle={contextEntry.title}
         returnFocus={contextReturnFocus}
-        onDelete={() => requestDelete(contextEntry!)}
+        onDelete={requestContextDelete}
         onClose={closeEntryContextMenu}
     />
 {/if}

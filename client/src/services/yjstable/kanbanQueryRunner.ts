@@ -316,6 +316,7 @@ export class KanbanQueryRunner {
             },
         });
     }
+    // Repeated loading signals keep a successful projection stale until a new result settles.
     private markStale(loading = false) {
         if (this.projection.current) {
             this.publish({
@@ -323,7 +324,9 @@ export class KanbanQueryRunner {
                 current: false,
                 visible: nonReadyKanbanProjection("Kanban query result is not current"),
             });
-        } else if (loading) this.publish({ ...this.projection, status: "loading", message: undefined });
+        } else if (loading && this.projection.status !== "success" && this.projection.status !== "loading") {
+            this.publish({ ...this.projection, status: "loading", message: undefined });
+        }
     }
     private fail(status: "error" | "incomplete" | "invalid" | "unavailable", message: string): KanbanProjection {
         return {

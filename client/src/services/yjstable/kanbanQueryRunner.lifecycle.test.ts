@@ -58,15 +58,44 @@ describe("Kanban lifecycle invalidation", { timeout: 30000 }, () => {
 
     it("invalidates current evidence synchronously when the primary schema changes", async () => {
         const context = await setup();
-        expect(context.published.at(-1)).toMatchObject({ status: "success", current: true });
+        try {
+            const initial = context.published.at(-1)!;
+            expect(initial).toMatchObject({ status: "success", current: true });
+            expect(context.runner.isEvidenceCurrent(initial.evidence!)).toBe(true);
+            const schema = context.table.schemaText.toString();
 
-        setSchemaText(context.table, "");
-        expect(context.published.at(-1)).toMatchObject({ status: "success", current: false });
+            setSchemaText(context.table, "");
+            const stale = context.published.at(-1)!;
+            expect(stale).toMatchObject({
+                status: "success",
+                current: false,
+                visible: { status: "non-ready" },
+            });
+            expect(stale.evidence).toBe(initial.evidence);
+            expect(context.runner.isEvidenceCurrent(initial.evidence!)).toBe(false);
 
-        const replayed: KanbanProjection[] = [];
-        context.runner.subscribeProjection(value => replayed.push(value));
-        expect(replayed[0]).toMatchObject({ status: "success", current: false });
-        context.runner.dispose();
-        context.session.dispose();
+            const replayed: KanbanProjection[] = [];
+            context.runner.subscribeProjection(value => replayed.push(value));
+            expect(replayed).toEqual([stale]);
+
+            await expect.poll(() => replayed.at(-1), { timeout: 10000 }).toMatchObject({
+                status: "error",
+                current: false,
+                visible: { status: "non-ready" },
+            });
+            setSchemaText(context.table, schema);
+            await expect.poll(() => replayed.at(-1), { timeout: 10000 }).toMatchObject({
+                status: "success",
+                current: true,
+                visible: { status: "ready" },
+            });
+            const recovered = replayed.at(-1)!;
+            expect(recovered.evidence).not.toBe(initial.evidence);
+            expect(context.runner.isEvidenceCurrent(recovered.evidence!)).toBe(true);
+            expect(context.runner.isEvidenceCurrent(initial.evidence!)).toBe(false);
+        } finally {
+            context.runner.dispose();
+            context.session.dispose();
+        }
     });
 });
