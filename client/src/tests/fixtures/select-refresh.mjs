@@ -51,7 +51,9 @@ const probe = globalThis.refreshProbe = {
                 roleStart: "start_at",
                 roleTitle: "title",
                 roleAllDay: "all_day",
-                ...(queryOverride ? { viewType: "day", timezone: "UTC", roleDuration: "duration" } : { viewType: "week" }),
+                ...(queryOverride
+                    ? { viewType: "day", timezone: "UTC", roleDuration: "duration" }
+                    : { viewType: "week" }),
             });
             change = query => updateCalendar(project, id, { query });
         }
@@ -126,7 +128,11 @@ const probe = globalThis.refreshProbe = {
         }
         return {
             ...snapshot,
-            sources: this.sources.map(item => ({ text: item.text.toString(), start: item.start, duration: item.duration })),
+            sources: this.sources.map(item => ({
+                text: item.text.toString(),
+                start: item.start,
+                duration: item.duration,
+            })),
         };
     },
     placeGrid(id) {
