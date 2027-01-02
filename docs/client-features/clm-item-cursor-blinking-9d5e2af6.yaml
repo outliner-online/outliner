@@ -5,6 +5,8 @@ description: The local active item cursor blinks continuously (1.06s period) via
 category: cursor-movement
 status: implemented
 tests:
+- client/e2e/core/clm-continuous-caret-blink-1ef5c830.spec.ts
+- client/e2e/new/prs-cursor-sync-4d2e1b6a.spec.ts
 - client/e2e/core/clm-caret-focus-0a6182bf.spec.ts
 - client/e2e/core/clm-cursor-blink-61a641e7.spec.ts
 - client/e2e/core/clm-item-cursor-blinking-9d5e2af6.spec.ts
@@ -16,3 +18,4 @@ acceptance:
 - Multiple cursors blink in phase
 - Remote cursors stay solid
 - The blink phase restarts "on" whenever the caret moves or the user types
+- Reduced motion and the alias picker keep focused carets solid until suppression ends
