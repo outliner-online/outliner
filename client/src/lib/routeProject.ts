@@ -1,3 +1,4 @@
+import { resolveProjectById } from "../services/projectDirectoryService";
 import { store } from "../stores/store.svelte";
 import { yjsStore } from "../stores/yjsStore.svelte";
 import { initializeDemoProject, releaseDemoProject } from "./demoInit";
@@ -55,6 +56,8 @@ export async function openRouteProjectById(
     // Public demo ids are stable slugs, but still require the seeded,
     // anonymous demo initialization performed by the ordinary route opener.
     if (isPublicProject(projectId)) return openRouteProject(projectId, isDestroyed);
+    // A missing grant is a resource denial, not a failed login to the room.
+    if (!(await resolveProjectById(projectId)) || isDestroyed()) return undefined;
     const acquired = await acquireClientByProjectId(projectId);
     if (!acquired) return undefined;
     if (isDestroyed()) {

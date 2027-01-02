@@ -53,6 +53,12 @@ export async function resolveProject(titleOrId: string): Promise<ProjectDescript
     return descriptor(response);
 }
 
+export async function resolveProjectById(projectId: string): Promise<ProjectDescriptor | undefined> {
+    const response = await request(`/projects/${encodeURIComponent(projectId)}`);
+    if (response.status === 403 || response.status === 404) return undefined;
+    return descriptor(response);
+}
+
 export async function createProjectDescriptor(projectId: string, title: string): Promise<ProjectDescriptor> {
     return descriptor(
         await request("/projects", {

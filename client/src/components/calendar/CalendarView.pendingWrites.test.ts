@@ -193,6 +193,70 @@ describe("Calendar refresh fences submitted writes", { timeout: 30000 }, () => {
         }
     });
 
+    it("allows a pending move to finish when Today keeps the same period", async () => {
+        const f = await fixture();
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const originalMaterialize = f.provider.materialize;
+        try {
+            await waitFor(() => expect(f.refresh).toBeEnabled(), { timeout: 15000 });
+            const start = f.old.start!;
+            f.provider.materialize = async () => {
+                f.provider.materialize = originalMaterialize;
+                entered.resolve();
+                await release.promise;
+                return originalMaterialize.call(f.provider);
+            };
+            await submit(f, "move", f.old.key);
+            await entered.promise;
+            expect(f.old.start).toBe(start);
+
+            await fireEvent.click(f.view.getByTestId("calendar-nav-today"));
+            expect(f.refresh).toBeEnabled();
+            release.resolve();
+            await waitFor(() => expect(f.old.start).toBe(new Date(Date.parse(start) + 15 * 60000).toISOString()));
+        } finally {
+            release.resolve();
+            f.provider.materialize = originalMaterialize;
+            f.dispose();
+        }
+    });
+
+    it("keeps an applied move when a new period loads before its writer settles", async () => {
+        const f = await fixture();
+        const applied = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const originalWrite = f.provider.applyWrite;
+        try {
+            await waitFor(() => expect(f.refresh).toBeEnabled(), { timeout: 15000 });
+            const movedStart = new Date(Date.parse(f.old.start!) + 15 * 60000).toISOString();
+            f.provider.applyWrite = async operation => {
+                const result = await originalWrite.call(f.provider, operation);
+                applied.resolve();
+                await release.promise;
+                return result;
+            };
+            await submit(f, "move", f.old.key);
+            await applied.promise;
+            expect(f.old.start).toBe(movedStart);
+            const afterWrite = Y.encodeStateAsUpdate(f.doc);
+
+            await fireEvent.click(f.view.getByTestId("calendar-nav-next"));
+            await waitFor(() => expect(f.refresh).toBeEnabled());
+            expect(f.view.queryByTestId(`calendar-entry-outline_items:${f.old.key}`)).toBeNull();
+            release.resolve();
+            await fireEvent.click(f.view.getByTestId("calendar-nav-prev"));
+            await waitFor(() => expect(f.refresh).toBeEnabled());
+            expect(f.entry(f.old.key)).toBeVisible();
+            expect(f.old.start).toBe(movedStart);
+            expect(Y.encodeStateAsUpdate(f.doc)).toEqual(afterWrite);
+        } finally {
+            release.resolve();
+            f.provider.applyWrite = originalWrite;
+            f.dispose();
+        }
+    });
+
     it("refuses a drag started before a refresh even when that row is still writable", async () => {
         const f = await fixture();
         try {

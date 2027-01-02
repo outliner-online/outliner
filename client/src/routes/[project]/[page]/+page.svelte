@@ -2,7 +2,7 @@
     import Loader from "../../../components/Loader.svelte";
     import { page } from "$app/state";
 import { goto } from "$app/navigation";
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, untrack } from "svelte";
 
     import { userManager } from "../../../auth/UserManager";
     import AuthComponent from "../../../components/AuthComponent.svelte";
@@ -40,19 +40,45 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     let error: string | undefined = $state(undefined);
     let _isLoading = $state(true);
     let isAuthenticated = $state(false);
-    let pageNotFound = $state(false);
+    let missingPageRoute = $state.raw<{ project: string; page: string }>();
+    const pageNotFound = $derived(missingPageRoute?.project === projectName && missingPageRoute.page === pageName);
     let lastReset = $state(0);
     let loadGeneration = 0;
     let loadController: AbortController | undefined;
-    let admission = $state.raw<{ route: string; projectId: string; doc: AppProject["ydoc"] }>();
-    let directoryDenied = $derived(admission !== undefined && projectStore.hasDirectorySnapshot
-        && !projectStore.projects.some(project => project.id === admission?.projectId));
+    type RouteAdmission = {
+        route: string;
+        projectId: string;
+        doc: AppProject["ydoc"];
+        snapshotBeforeLookup: number;
+        omissionsBeforeLookup: number;
+        requestsAtLookupEnd: number;
+    };
+    let admission = $state.raw<RouteAdmission>();
+    let deniedProject = $state.raw<{ route: string; projectId: string; snapshot: number }>();
+
+    function directoryDecision(grant: RouteAdmission): "conflict" | "denied" | undefined {
+        const snapshot = projectStore.directorySnapshotOrder;
+        if (projectStore.hasDirectorySnapshot && snapshot > grant.snapshotBeforeLookup
+            && !projectStore.projects.some(project => project.id === grant.projectId)) {
+            // Only a list started after the grant completed can revoke it directly.
+            return snapshot <= grant.requestsAtLookupEnd ? "conflict" : "denied";
+        }
+        if (projectStore.hasConflictingOmissionSince(grant.projectId, grant.omissionsBeforeLookup)) return "conflict";
+    }
+
+    const accessDecision = $derived(admission && directoryDecision(admission));
+    const directoryDenied = $derived(admission?.route === projectName && accessDecision === "denied");
+    const directoryConflict = $derived(admission?.route === projectName && accessDecision === "conflict");
+    const admittedDoc = $derived(isAuthenticated && !accessDecision && admission?.route === projectName
+        && admission.doc === store.project?.ydoc ? admission.doc : undefined);
+    let routedPage = $state.raw<{ key: string; segment: string; renamedTitle?: string }>();
     const admittedPage = $derived.by(() => {
-        if (!isAuthenticated || directoryDenied) return undefined;
-        // The global page can still belong to the previous project while its replacement loads.
-        const candidate = store.currentPage;
-        const doc = admission?.doc;
-        return doc && doc === store.project?.ydoc && doc === candidate?.ydoc ? candidate : undefined;
+        const current = store.currentPage;
+        if (!pageNotFound && admittedDoc && current?.ydoc === admittedDoc && routedPage?.key === current.key
+            && (routedPage.segment === pageName || namesEqual(routedPage.renamedTitle ?? "", pageName))) {
+            return current;
+        }
+        return undefined;
     });
 
     $effect(() => {
@@ -78,16 +104,14 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     // Key to avoid multiple executions under the same conditions and prevent Svelte update depth exceeded
     // Note: Using $state causes a loop where $effect reads/writes its own dependency, so use a normal variable
     let lastLoadKey: string | null = null;
-    let __loadingInProgress = false; // Re-entry prevention
+    let __loadingInProgress = false;
 
     // Identity of the page the current URL addresses.
     // A title rename mutates this very item, so the URL has to follow the item
     // instead of the route being resolved by the old name again. Keeping the key
     // and the title the route was resolved with makes a rename ("same item, new
     // title") distinguishable from a navigation ("different item").
-    // Plain variables on purpose: these are written from within $effect and must
-    // not feed back into reactivity.
-    let routedPageKey: string | undefined;
+    // Keep the last observed title separate from the reactive route binding.
     let routedPageTitle: string | undefined;
 
     /** The title stored on an item, trimmed. */
@@ -117,8 +141,8 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     }
 
     /** Remember which item the URL currently stands for. */
-    function markRoutedPage(item: import("../../../schema/app-schema").Item | undefined) {
-        routedPageKey = item?.key;
+    function markRoutedPage(item: import("../../../schema/app-schema").Item | undefined, segment = pageName) {
+        routedPage = item ? { key: item.key, segment } : undefined;
         routedPageTitle = titleOf(item);
     }
 
@@ -128,7 +152,8 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
      */
     function routeMatchesActivePage(pj: string, pg: string): boolean {
         const cp = store.currentPage;
-        if (!cp || !store.project || routedPageKey === undefined || cp.key !== routedPageKey) {
+        if (!cp || !store.project || cp.ydoc !== admission?.doc || cp.ydoc !== store.project.ydoc
+            || accessDecision || cp.key !== routedPage?.key) {
             return false;
         }
         if (!namesEqual(String(store.project.title ?? ""), pj)) return false;
@@ -148,7 +173,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         const auth = opts?.authenticated ?? isAuthenticated;
 
         // Conditions not met
-        if (!pj || !pg || !auth || (directoryDenied && admission?.route === pj)) {
+        if (!pj || !pg || !auth || directoryDenied) {
             logger.info(
                 `scheduleLoadIfNeeded: skip (project="${pj}", page="${pg}", auth=${auth})`,
             );
@@ -156,9 +181,13 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         }
 
         const key = `${pj}::${pg}`;
-        if (__loadingInProgress || lastLoadKey === key) {
+        if (lastLoadKey === key) {
             return;
         }
+        lastLoadKey = key;
+        const scheduledGeneration = ++loadGeneration;
+        missingPageRoute = undefined;
+        error = undefined;
 
         if (routeMatchesActivePage(pj, pg)) {
             // The renamed page is already the open one. Reloading here would drop
@@ -167,17 +196,21 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             logger.info(
                 `scheduleLoadIfNeeded: route followed a rename to "${pg}", keeping the open page`,
             );
-            lastLoadKey = key;
-            routedPageTitle = titleOf(store.currentPage);
-            pageNotFound = false;
+            markRoutedPage(store.currentPage, pg);
+            if (admission && admission.route !== pj) admission = { ...admission, route: pj };
+            _isLoading = false;
+            __loadingInProgress = false;
             return;
         }
 
-        lastLoadKey = key;
+        _isLoading = true;
+        __loadingInProgress = true;
 
         // Defer to event loop to avoid reactivity depth issues
         setTimeout(() => {
-            if (!__loadingInProgress) loadProjectAndPage();
+            if (scheduledGeneration === loadGeneration && pj === projectName && pg === pageName) {
+                void loadProjectAndPage();
+            }
         }, 0);
     }
 
@@ -192,57 +225,72 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     function handleAuthLogout() {
         logger.info("Logged out");
         isAuthenticated = false;
+        lastLoadKey = null;
+        admission = undefined;
+        deniedProject = undefined;
         ++loadGeneration;
         loadController?.abort();
         loadController = undefined;
     }
 
     // Load project and page
-    async function loadProjectAndPage() {
+    async function loadProjectAndPage(recheckingProjectId?: string) {
         const requestedProject = projectName;
-        if (directoryDenied && admission?.route === requestedProject) return;
+        const requestedPage = pageName;
+        if (!isAuthenticated || directoryDenied) return;
+        if (deniedProject?.route === requestedProject) {
+            recheckingProjectId ??= deniedProject.projectId;
+            deniedProject = undefined;
+        }
+        lastLoadKey = `${requestedProject}::${requestedPage}`;
         const generation = ++loadGeneration;
-        loadController?.abort();
-        const controller = new AbortController();
-        loadController = controller;
+        // Route changes discard the result. A connection may be shared with the next route.
+        const controller = loadController ??= new AbortController();
+        const isCurrentLoad = () => generation === loadGeneration && !controller.signal.aborted
+            && requestedProject === projectName && requestedPage === pageName;
         logger.info(
-            `loadProjectAndPage: Starting for project="${projectName}", page="${pageName}"`,
+            `loadProjectAndPage: Starting for project="${requestedProject}", page="${requestedPage}"`,
         );
         __loadingInProgress = true;
         _isLoading = true;
         error = undefined;
-        pageNotFound = false;
+        missingPageRoute = undefined;
 
+        let snapshotBeforeLookup: number | undefined;
         try {
-            // 1. Get client
-            logger.info(
-                `loadProjectAndPage: Getting Yjs client for "${projectName}"`,
-            );
-            const client = await getAuthorizedClientByProjectTitle(requestedProject, controller.signal);
-            if (generation !== loadGeneration || controller.signal.aborted || !userManager.getCurrentUser()) {
-                client?.dispose?.();
-                return;
-            }
-
-            if (!client) {
-                // User requested NOT to create new project here.
-                logger.warn(
-                    `loadProjectAndPage: Project client not found for "${projectName}"`,
-                );
-                throw new Error(
-                    `Project "${projectName}" could not be loaded.`,
-                );
-            }
-
-            if (!client) {
-                throw new Error("Failed to load or create project client");
-            }
-
-            const project = client.getProject?.();
-            if (!project) {
-                throw new Error("Project data not found in client");
-            }
-            admission = { route: requestedProject, projectId: client.containerId, doc: project.ydoc };
+            let client;
+            let project;
+            let grant: RouteAdmission;
+            let needsRecheck: boolean;
+            do {
+                snapshotBeforeLookup = projectStore.directorySnapshotOrder;
+                const omissionsBeforeLookup = projectStore.directoryOmissionRevision;
+                client = await getAuthorizedClientByProjectTitle(requestedProject, controller.signal);
+                if (!isCurrentLoad() || !userManager.getCurrentUser()) return;
+                if (!client) {
+                    throw new Error(recheckingProjectId ? "Project access unavailable." : `Project "${requestedProject}" could not be loaded.`);
+                }
+                project = client.getProject?.();
+                if (!project) throw new Error("Project data not found in client");
+                grant = {
+                    route: requestedProject,
+                    projectId: client.containerId,
+                    doc: project.ydoc,
+                    snapshotBeforeLookup,
+                    omissionsBeforeLookup,
+                    requestsAtLookupEnd: projectStore.directoryRequestOrder,
+                };
+                // A recheck supersedes the snapshot that prompted it. Only a new overlapping omission can prompt another.
+                needsRecheck = directoryDecision(grant) === "conflict";
+                if (needsRecheck) {
+                    recheckingProjectId = grant.projectId;
+                    if (admission?.route === requestedProject) {
+                        admission = undefined;
+                        markRoutedPage(undefined);
+                    }
+                }
+            } while (needsRecheck);
+            admission = grant;
             if (directoryDenied) return;
 
             // 2. Update store
@@ -259,7 +307,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             // Helper to find page by name
             const findPage = () => {
                 if (!project?.items) return null;
-                const found = sharedFindPageByName(project.items as unknown as Iterable<import("../../../schema/app-schema").Item>, pageName);
+                const found = sharedFindPageByName(project.items as unknown as Iterable<import("../../../schema/app-schema").Item>, requestedPage);
 
                 if (!found) {
                     const titles: string[] = [];
@@ -272,7 +320,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                         }
                     }
                     if (titles.length > 0) {
-                        logger.info(`loadProjectAndPage: findPage did not find "${pageName}". Found ${titles.length} items: ${titles.slice(0, 5).join(", ")}${titles.length > 5 ? '...' : ''}`);
+                        logger.info(`loadProjectAndPage: findPage did not find "${requestedPage}". Found ${titles.length} items: ${titles.slice(0, 5).join(", ")}${titles.length > 5 ? '...' : ''}`);
                     }
                 }
                 return found as import("../../../schema/app-schema").Item | null;
@@ -283,17 +331,17 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             // Retry for eventual consistency (especially in tests where data is seeded via API)
             if (!targetPage) {
                 logger.info(
-                    `loadProjectAndPage: Page "${pageName}" not found initially. Retrying...`,
+                    `loadProjectAndPage: Page "${requestedPage}" not found initially. Retrying...`,
                 );
                 // Wait up to 15 seconds (150 * 100ms) for Yjs to sync in tests, or 0.5s otherwise
                 const maxRetries = import.meta.env.MODE === 'test' ? 150 : 5;
                 for (let i = 0; i < maxRetries; i++) {
                     await new Promise((r) => setTimeout(r, 100));
-                    if (generation !== loadGeneration || directoryDenied || !userManager.getCurrentUser()) return;
+                    if (!isCurrentLoad() || directoryDenied || directoryConflict || !userManager.getCurrentUser()) return;
                     targetPage = findPage();
                     if (targetPage) {
                         logger.info(
-                            `loadProjectAndPage: Found page "${pageName}" after retry ${i + 1}`,
+                            `loadProjectAndPage: Found page "${requestedPage}" after retry ${i + 1}`,
                         );
                         break;
                     }
@@ -301,7 +349,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                         const items = project?.items;
                         const len = items?.length ?? 0;
                         logger.info(
-                            `loadProjectAndPage: Retry ${i + 1}/${maxRetries}, items.length=${len}, pageName="${pageName}"`,
+                            `loadProjectAndPage: Retry ${i + 1}/${maxRetries}, items.length=${len}, pageName="${requestedPage}"`,
                         );
                     }
                 }
@@ -313,14 +361,14 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             // This ensures tests fail if seeding was missed, and avoids accidental creation in production.
             if (!targetPage) {
                 logger.info(
-                    `loadProjectAndPage: Page "${pageName}" not found. skipping auto-creation.`,
+                    `loadProjectAndPage: Page "${requestedPage}" not found. skipping auto-creation.`,
                 );
             }
 
             // 5. Set current page and hydration
             if (targetPage) {
                 store.currentPage = targetPage;
-                markRoutedPage(store.currentPage);
+                markRoutedPage(store.currentPage, requestedPage);
 
                 // Wait for page list store update (optional)
                 if (!store.pages) {
@@ -329,36 +377,44 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                 }
             } else {
                 // If creation failed, etc.
-                routedPageKey = undefined;
-                routedPageTitle = undefined;
-                pageNotFound = true;
-                logger.info(`loadProjectAndPage: Page "${pageName}" not found or failed to create`);
+                markRoutedPage(undefined);
+                missingPageRoute = { project: requestedProject, page: requestedPage };
+                logger.info(`loadProjectAndPage: Page "${requestedPage}" not found or failed to create`);
             }
         } catch (err) {
+            if (!isCurrentLoad()) return;
+            if (recheckingProjectId && snapshotBeforeLookup !== undefined) {
+                deniedProject = { route: requestedProject, projectId: recheckingProjectId, snapshot: snapshotBeforeLookup };
+            }
+            if (admission?.route === requestedProject) {
+                admission = undefined;
+                markRoutedPage(undefined);
+                isSearchPanelVisible = false;
+            }
             logger.error({ error: err }, "Failed to load project and page:");
             error =
                 err instanceof Error
                     ? err.message
                     : "An error occurred while loading the project and page.";
         } finally {
-            _isLoading = false;
-            __loadingInProgress = false;
-            if (typeof window !== "undefined") {
-                if (import.meta.env.MODE === "test" || window.__E2E__) {
+            if (isCurrentLoad()) {
+                _isLoading = false;
+                __loadingInProgress = false;
+                if (typeof window !== "undefined" && (import.meta.env.MODE === "test" || window.__E2E__)) {
                     window.__PAGE_STATE__ = {
                         loaded: true,
-                        projectName,
-                        pageName,
+                        projectName: requestedProject,
+                        pageName: requestedPage,
                         hasProject: !!store.project,
                         hasCurrentPage: !!store.currentPage,
                         pageNotFound,
                         error,
                     };
                 }
+                try {
+                    capturePageIdForSchedule();
+                } catch (_e) { logger.error(_e); }
             }
-            try {
-                capturePageIdForSchedule();
-            } catch (_e) { logger.error(_e); }
         }
     }
 
@@ -381,9 +437,9 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     $effect(() => {
         void store.pagesVersion;
 
-        const cp = store.currentPage;
+        const cp = admittedPage;
         if (!cp || !pageName || __loadingInProgress) return;
-        if (routedPageKey === undefined || cp.key !== routedPageKey) return;
+        if (cp.key !== routedPage?.key) return;
 
         let title = titleOf(cp);
         if (!title) title = "Untitled";
@@ -393,6 +449,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         routedPageTitle = title;
         if (namesEqual(title, pageName)) return;
 
+        routedPage = { ...routedPage, renamedTitle: title };
         const newRoute = projectPageRoute(projectName, title);
         logger.info(`Title changed from "${previousTitle}" to "${title}", updating URL to ${newRoute}`);
         if (previousTitle) {
@@ -407,9 +464,24 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
     // Monitor route parameter changes reactively
     $effect(() => {
-        if (directoryDenied && admission?.route === projectName) {
+        if (directoryDenied) {
             lastLoadKey = null;
             markRoutedPage(undefined);
+            return;
+        }
+        const grant = admission;
+        if (directoryConflict && grant) {
+            untrack(() => {
+                admission = undefined;
+                markRoutedPage(undefined);
+                void loadProjectAndPage(grant.projectId);
+            });
+            return;
+        }
+        const denied = deniedProject;
+        if (denied?.route === projectName && projectStore.directorySnapshotOrder > denied.snapshot
+            && projectStore.projects.some(project => project.id === denied.projectId)) {
+            untrack(() => void loadProjectAndPage(denied.projectId));
             return;
         }
         scheduleLoadIfNeeded({ project: projectName, page: pageName });
@@ -421,18 +493,15 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
         try { capturePageIdForSchedule(); } catch (_e) { logger.error(_e); }
 
-        if (!__loadingInProgress && !error && store.currentPage && store.project) {
-            const findPageEffect = () => {
-                const items = store.project?.items;
-                if (!items) return null;
-                return sharedFindPageByName(items as unknown as Iterable<import("../../../schema/app-schema").Item>, pageName) as import("../../../schema/app-schema").Item | null;
-            };
-            const latestPage = findPageEffect();
-            if (latestPage && latestPage.key !== store.currentPage.key) {
-                logger.info(`Page instance changed for "${pageName}", updating currentPage`);
-                store.currentPage = latestPage;
-                markRoutedPage(store.currentPage);
-            }
+        const project = store.project;
+        if (__loadingInProgress || error || !admittedDoc || project?.ydoc !== admittedDoc || !pageName) return;
+        const latestPage = sharedFindPageByName(project.items, pageName);
+        const current = store.currentPage;
+        if (latestPage && (pageNotFound || latestPage.key !== current?.key || current?.ydoc !== admittedDoc)) {
+            logger.info(`Page instance changed for "${pageName}", updating currentPage`);
+            store.currentPage = latestPage;
+            markRoutedPage(store.currentPage);
+            missingPageRoute = undefined;
         }
     });
     // For schedule integration: Save pageId candidate from current page to session
@@ -462,15 +531,16 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     // Return to Project Page
 
     function createPage() {
-        if (!store.project || !pageName) return;
+        const project = store.project;
+        const currentUserId = userManager.getCurrentUser()?.id;
+        if (!pageNotFound || !admittedDoc || project?.ydoc !== admittedDoc || !currentUserId) return;
         try {
-            const currentUserId = userManager.getCurrentUser()?.id || "anonymous";
             if (store.pageExists(pageName)) return;
-            const created = store.project.addPage(pageName, currentUserId);
+            const created = project.addPage(pageName, currentUserId);
             if (created) {
                 store.currentPage = created;
                 markRoutedPage(store.currentPage);
-                pageNotFound = false;
+                missingPageRoute = undefined;
                 scheduleLoadIfNeeded({ project: projectName, page: pageName });
             }
         } catch (e) {
@@ -630,11 +700,11 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         <p role="status">Project access unavailable.</p>
     {:else if _isLoading && !admittedPage}
         <div class="py-8"><Loader message="Loading Page..." /></div>
-    {:else if !error && admittedPage}
+    {:else if !error && (admittedPage || (admittedDoc && pageNotFound))}
         {#key lastReset}
             <OutlinerBase
                 pageActions={{ demo: false, searching: isSearchPanelVisible, toggleSearch: toggleSearchPanel }}
-                pageItem={admittedPage}
+                pageItem={admittedPage ?? null}
                 projectName={projectName || ""}
                 pageName={pageName || ""}
                 isReadOnly={false}
@@ -674,7 +744,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                     </div>
                     <div class="mt-4">
                         <button type="button"
-                            onclick={loadProjectAndPage}
+                            onclick={() => void loadProjectAndPage()}
                             class="rounded-md bg-red-100 px-2 py-1.5 text-sm font-medium text-red-800 hover:bg-red-200 focus:outline-none focus:ring-2 focus:ring-red-600 focus:ring-offset-2"
                         >
                             Retry
@@ -683,7 +753,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                 </div>
             </div>
         </div>
-    {:else if !directoryDenied && pageNotFound}
+    {:else if admittedDoc && pageNotFound}
         <div class="rounded-md bg-yellow-50 p-4">
             <div class="flex">
                 <div class="flex-shrink-0">

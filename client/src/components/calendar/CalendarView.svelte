@@ -133,6 +133,7 @@ let result = $state<TableQueryResult>({ columns: [], rows: [] });
 let queryError = $state<string | undefined>(undefined);
 let writeError = $state<string | undefined>(undefined);
 let catalogResultCurrent = $state(false);
+let awaitingViewResult = $state(false);
 let acceptedDayModel = $state<CalendarDayVisibleModel | undefined>(undefined);
 let acceptedHoursModel = $state<CalendarHoursVisibleModel | undefined>(undefined);
 let acceptedDaysModel = $state<CalendarDaysVisibleModel | undefined>(undefined);
@@ -405,12 +406,12 @@ function invalidateObservation(publishNonReady = hasAcceptedProjection(effective
     }
 }
 
-function invalidateResultAuthority() {
+function invalidateResultAuthority(publishNonReady?: boolean) {
     catalogResultCurrent = false;
     deleteTarget = undefined;
     contextEntry = undefined;
     contextReturnFocus = undefined;
-    invalidateObservation();
+    invalidateObservation(publishNonReady);
 }
 
 function refreshNow() {
@@ -461,6 +462,7 @@ async function runQuery() {
         projectsOutlineItemId ? [ITEMS_RELATION_NAME] : undefined,
     );
     if (isStale()) return;
+    awaitingViewResult = false;
     refreshPolicy.settle(outcome.result && currentQuery.trim() ? undefined : outcome.error || "No current SELECT");
     if (outcome.result) {
         result = outcome.result;
@@ -492,13 +494,12 @@ function scheduleRequery(
     if (disposed) return;
     refreshPolicy.begin();
     advanceQueryGeneration();
-    if (invalidateComparable) {
+    if (invalidateCurrentResult) {
+        invalidateResultAuthority(publishNonReady);
+    } else if (invalidateComparable) {
         // Cancel an in-flight generation before the debounce. Its captured
         // range must never be paired with labels from the new navigation.
         invalidateObservation(publishNonReady);
-    }
-    if (invalidateCurrentResult) {
-        invalidateResultAuthority();
     }
     if (requeryTimer !== undefined) clearTimeout(requeryTimer);
     requeryTimer = setTimeout(() => {
@@ -507,10 +508,15 @@ function scheduleRequery(
     }, REQUERY_DEBOUNCE_MS);
 }
 
+function rangeChangedSince(previous: { start: number; end: number }): boolean {
+    return range.start !== previous.start || range.end !== previous.end;
+}
+
 function refreshMirror() {
     const next = readSettingsFromMap();
     if (!next) return;
     const previousViewType = effectiveViewType;
+    const previousRange = range;
     const queryChanged = next.query !== settings.query;
     const viewTypeChanged = next.viewType !== settings.viewType;
     const timezoneChanged = next.timezone !== settings.timezone;
@@ -519,12 +525,12 @@ function refreshMirror() {
     const weekStartChanged = (effectiveViewType === "week" || effectiveViewType === "month") && !observationContext && next.weekStart !== settings.weekStart;
     settings = next;
     queryInput = next.query;
+    const replacingView = isInitialSyncDone && previousViewType !== effectiveViewType;
+    if (replacingView) awaitingViewResult = true;
     if (queryChanged || timezoneChanged) {
         scheduleRequery(true, true, [previousViewType, next.viewType].some(hasAcceptedProjection));
     } else if (viewTypeChanged || ganttScaleChanged || weekStartChanged) {
-        // Range/mode changes recapture SQL evidence while keeping existing
-        // drag/write authority until the debounced query refreshes it.
-        scheduleRequery(false, true, [previousViewType, next.viewType].some(hasAcceptedProjection));
+        scheduleRequery(replacingView || rangeChangedSince(previousRange), true, [previousViewType, next.viewType].some(hasAcceptedProjection));
     } else if (catalogResultCurrent && acceptedEvidence) {
         // Role/grouping/lane presentation changes reuse the accepted rows but
         // must rebuild both the production model and its projection.
@@ -565,21 +571,25 @@ function commitGanttScale(scale: GanttScale) {
     updateCalendar(project, calendarId, { ganttScale: scale });
 }
 
+function navigatePeriod(nextAnchorUtcMs: number) {
+    const previousRange = range;
+    anchorUtcMs = nextAnchorUtcMs;
+    if (rangeChangedSince(previousRange)) {
+        scheduleRequery(true);
+    }
+}
 function goToday() {
-    anchorUtcMs = todayAnchor(timeZone, Date.now());
-    scheduleRequery(false, true);
+    navigatePeriod(todayAnchor(timeZone, Date.now()));
 }
 function goPrev() {
-    anchorUtcMs = isGantt
+    navigatePeriod(isGantt
         ? shiftGanttAnchor(anchorUtcMs, ganttScale, timeZone, -1)
-        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, -1);
-    scheduleRequery(false, true);
+        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, -1));
 }
 function goNext() {
-    anchorUtcMs = isGantt
+    navigatePeriod(isGantt
         ? shiftGanttAnchor(anchorUtcMs, ganttScale, timeZone, 1)
-        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, 1);
-    scheduleRequery(false, true);
+        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, 1));
 }
 
 // The range boundaries are instants at the *calendar zone's* midnight, so
@@ -816,6 +826,7 @@ onMount(() => {
             refreshPolicy.begin();
             queryError = "SQL catalog is rebuilding";
         } else if (state.status === "error") {
+            awaitingViewResult = false;
             queryError = state.message;
             refreshPolicy.settle(state.message);
         } else {
@@ -929,7 +940,9 @@ onDestroy(() => {
         <p class="hint read-only-banner" data-testid="calendar-read-only-banner">{editability.readOnlyReason}</p>
     {/if}
 
-    {#if isGantt}
+    {#if awaitingViewResult}
+        <p role="status">Loading calendar view…</p>
+    {:else if isGantt}
         <CalendarGanttChart
             entries={placedEntries}
             {getQueryGeneration}

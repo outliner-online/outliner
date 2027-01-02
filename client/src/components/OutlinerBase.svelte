@@ -20,7 +20,7 @@ const logger = getLogger("OutlinerBase");
 
     interface Props {
         pageActions?: PageActions;
-        pageItem?: Item; // Allow undefined to enable constant mounting
+        pageItem?: Item | null; // Null explicitly renders an empty outliner.
         projectName: string;
         pageName: string;
         isReadOnly?: boolean;
@@ -44,11 +44,7 @@ const logger = getLogger("OutlinerBase");
     // Automatically adopt currentPage from the global store while props.pageItem is missing
     let isServerResetting = $state(false);
 
-    let effectivePageItem: Item | undefined = $derived.by(() => {
-        const byProp = pageItem as Item | undefined;
-        if (byProp) return byProp;
-        return (generalStore.currentPage as Item | undefined) ?? undefined;
-    });
+    const effectivePageItem = $derived(pageItem === null ? undefined : pageItem ?? generalStore.currentPage);
 
     $effect(() => {
         if (!effectivePageItem) return;
