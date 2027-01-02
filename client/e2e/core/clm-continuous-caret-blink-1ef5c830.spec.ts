@@ -86,6 +86,13 @@ test("alias picker holds a solid focused caret until Escape", async ({ page }) =
     await expect(page.locator(".alias-picker")).toBeVisible();
     await page.locator(".global-textarea").focus();
     await observe(page, "alias");
+
+    // A real caret movement must restart the blink epoch while the picker still owns suppression.
+    const readEpoch = () => page.evaluate(() => globalThis.editorOverlayStore.cursorBlinkEpoch);
+    const beforeMove = await readEpoch();
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(readEpoch).toBeGreaterThan(beforeMove);
+    await observe(page, "alias");
     await page.keyboard.press("Escape");
     await expect(page.locator(".alias-picker")).toBeHidden();
     await observe(page);
