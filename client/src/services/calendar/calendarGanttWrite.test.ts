@@ -1,7 +1,7 @@
 import { Project } from "$shared/app-schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { CalendarEntry } from "./calendarEntries";
+import { buildCalendarEntries, type CalendarEntry } from "./calendarEntries";
 import { layoutGantt } from "./calendarGanttLayout";
 import { analyzeGanttSubtreeShift, applyGanttSubtreeShift } from "./calendarGanttWrite";
 
@@ -46,10 +46,13 @@ describe("analyzeGanttSubtreeShift", () => {
 
         const analysis = analyzeGanttSubtreeShift(parentRow, entryByKey, ROLES, WRITABLE_COLUMNS);
         expect(analysis.shiftable).toBe(true);
-        expect(analysis.members).toEqual([{ key: "c", allDay: false, startMs: T0 }]);
+        expect(analysis.members).toEqual([{ key: "c", itemId: "c", allDay: false, startMs: T0 }]);
     });
 
-    it("is not shiftable when any start-bearing descendant is unaddressable", () => {
+    it.each([
+        ["unaddressable", {}],
+        ["a table row", { sourceKind: "tasks", sourceId: "c" }],
+    ])("is not shiftable when a start-bearing descendant is %s", (_name, source) => {
         const parentEntry: CalendarEntry = {
             key: "p",
             sourceKind: "outline_items",
@@ -64,7 +67,7 @@ describe("analyzeGanttSubtreeShift", () => {
             startMs: T0,
             allDay: false,
             raw: {},
-            // no source_kind/source_id
+            ...source,
         };
         const entryByKey = new Map([[parentEntry.key, parentEntry], [unaddressableChild.key, unaddressableChild]]);
         const { rows } = layoutGantt([parentEntry, unaddressableChild], []);
@@ -100,14 +103,17 @@ describe("analyzeGanttSubtreeShift", () => {
         expect(analysis.shiftable).toBe(false);
     });
 
-    it("includes the root's own start when it carries one, alongside descendants", () => {
+    it.each([
+        ["start_at", false],
+        ["start_on", true],
+    ] as const)("includes the root's own %s when it carries one, alongside descendants", (column, allDay) => {
         const parentEntry: CalendarEntry = {
             key: "p",
             sourceKind: "outline_items",
             sourceId: "p",
             title: "Parent",
             startMs: T0 - DAY,
-            allDay: false,
+            allDay,
             raw: {},
         };
         const childEntry: CalendarEntry = {
@@ -117,20 +123,56 @@ describe("analyzeGanttSubtreeShift", () => {
             parentId: "p",
             title: "Child",
             startMs: T0,
-            allDay: false,
+            allDay,
             raw: {},
         };
         const entryByKey = new Map([[parentEntry.key, parentEntry], [childEntry.key, childEntry]]);
         const { rows } = layoutGantt([parentEntry, childEntry], []);
         const parentRow = rows!.find((r) => r.key === "p")!;
 
-        const analysis = analyzeGanttSubtreeShift(parentRow, entryByKey, ROLES, WRITABLE_COLUMNS);
-        expect(analysis.members).toContainEqual({ key: "p", allDay: false, startMs: T0 - DAY });
-        expect(analysis.members).toContainEqual({ key: "c", allDay: false, startMs: T0 });
+        const analysis = analyzeGanttSubtreeShift(parentRow, entryByKey, ROLES, new Map([["start", column]]));
+        expect(analysis.shiftable).toBe(true);
+        expect(analysis.members).toContainEqual({ key: "p", itemId: "p", allDay, startMs: T0 - DAY });
+        expect(analysis.members).toContainEqual({ key: "c", itemId: "c", allDay, startMs: T0 });
     });
 });
 
 describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag", () => {
+    it("writes the outline items addressed by a projected roll-up and its child", () => {
+        const project = Project.createInstance("Test");
+        const parent = project.items.addNode("tester");
+        const child = parent.items.addNode("tester");
+        parent.start = new Date(T0).toISOString();
+        child.start = new Date(T0 + DAY).toISOString();
+        const roles = { roleStart: "start_at", roleDuration: "duration" };
+        const rows = [parent, child].map(item => ({
+            source_kind: "outline_items",
+            source_id: item.key,
+            parent_id: item === child ? parent.key : undefined,
+            start_at: item.start,
+            duration: "P1D",
+        }));
+        const entries = buildCalendarEntries({ columns: Object.keys(rows[0]), rows }, roles, "UTC");
+        const parentRow = layoutGantt(entries, []).rows!.find(row => row.key === `outline_items:${parent.key}`)!;
+        expect(parentRow.isRollup).toBe(true);
+        const analysis = analyzeGanttSubtreeShift(
+            parentRow,
+            new Map(entries.map(entry => [entry.key, entry])),
+            roles,
+            new Map([["start_at", "start_at"]]),
+        );
+        expect(analysis.shiftable).toBe(true);
+        expect(analysis.members.map(member => member.key)).toEqual([
+            `outline_items:${parent.key}`,
+            `outline_items:${child.key}`,
+        ]);
+
+        applyGanttSubtreeShift(project, analysis.members, DAY, "UTC");
+
+        expect(parent.start).toBe(new Date(T0 + DAY).toISOString());
+        expect(child.start).toBe(new Date(T0 + 2 * DAY).toISOString());
+    });
+
     it("shifts every member's start by the delta, preserving relative offsets", () => {
         const project = Project.createInstance("Test");
         const child1 = project.items.addNode("tester");
@@ -143,8 +185,8 @@ describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag",
         applyGanttSubtreeShift(
             project,
             [
-                { key: child1.key, allDay: false, startMs: T0 },
-                { key: child2.key, allDay: true, startMs: Date.parse("2026-03-05T00:00:00Z") },
+                { key: child1.key, itemId: child1.key, allDay: false, startMs: T0 },
+                { key: child2.key, itemId: child2.key, allDay: true, startMs: Date.parse("2026-03-05T00:00:00Z") },
             ],
             2 * DAY,
             "UTC",
@@ -167,7 +209,7 @@ describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag",
             project,
             [
                 // Midnight of 2026-03-05 in Asia/Tokyo.
-                { key: child.key, allDay: true, startMs: Date.parse("2026-03-04T15:00:00Z") },
+                { key: child.key, itemId: child.key, allDay: true, startMs: Date.parse("2026-03-04T15:00:00Z") },
             ],
             2 * DAY,
             "Asia/Tokyo",
@@ -184,7 +226,7 @@ describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag",
         applyGanttSubtreeShift(project, [], 5 * DAY, "UTC");
         expect(item.start).toBe(new Date(T0).toISOString());
 
-        applyGanttSubtreeShift(project, [{ key: item.key, allDay: false, startMs: T0 }], 0, "UTC");
+        applyGanttSubtreeShift(project, [{ key: item.key, itemId: item.key, allDay: false, startMs: T0 }], 0, "UTC");
         expect(item.start).toBe(new Date(T0).toISOString());
     });
 
@@ -198,8 +240,8 @@ describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag",
             applyGanttSubtreeShift(
                 project,
                 [
-                    { key: deletedKey, allDay: false, startMs: T0 },
-                    { key: survivor.key, allDay: false, startMs: T0 },
+                    { key: deletedKey, itemId: deletedKey, allDay: false, startMs: T0 },
+                    { key: survivor.key, itemId: survivor.key, allDay: false, startMs: T0 },
                 ],
                 DAY,
                 "UTC",
@@ -223,8 +265,8 @@ describe("applyGanttSubtreeShift — real Yjs project, one undo entry per drag",
             applyGanttSubtreeShift(
                 project,
                 [
-                    { key: child1.key, allDay: false, startMs: T0 },
-                    { key: child2.key, allDay: false, startMs: T0 + DAY },
+                    { key: child1.key, itemId: child1.key, allDay: false, startMs: T0 },
+                    { key: child2.key, itemId: child2.key, allDay: false, startMs: T0 + DAY },
                 ],
                 3 * DAY,
                 "UTC",

@@ -7,8 +7,10 @@ const routeState = vi.hoisted(() => ({
     docsByTitle: new Map<string, unknown>(),
     openById: vi.fn<(key: string) => void>(),
     openByTitle: vi.fn<(key: string) => void>(),
+    directory: [] as { projectId: string; title: string; }[],
 }));
 
+vi.mock("../../services/projectDirectoryService", () => ({ listAccessibleProjects: async () => routeState.directory }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn() }));
 vi.mock("../AuthComponent.svelte", () => import("../../tests/fixtures/AuthComponentProbe.svelte"));
 vi.mock("../../auth/UserManager", () => ({
@@ -45,6 +47,7 @@ vi.mock("../../lib/routeProject", async () => {
 vi.mock("../kanban/KanbanBoard.svelte", () => import("../../tests/fixtures/KanbanBoardProbe.svelte"));
 
 import { createKanban } from "../../services/yjstable/kanbanDocs";
+import { projectStore } from "../../stores/projectStore.svelte";
 import { store } from "../../stores/store.svelte";
 import KanbanDetailView from "./KanbanDetailView.svelte";
 
@@ -54,9 +57,29 @@ describe("Kanban observation route navigation", () => {
         routeState.docsByTitle.clear();
         routeState.openById.mockClear();
         routeState.openByTitle.mockClear();
+        routeState.directory = [{ projectId: "saved-project-id", title: "Saved Project" }];
         store.project = undefined;
     });
     afterEach(cleanup);
+
+    it("withdraws a mounted board when its admitted project leaves the directory", async () => {
+        const doc = new Y.Doc({ guid: "saved-project-id" });
+        const kanbanId = createKanban(doc, { name: "Board", query: "SELECT 1 AS status", groupField: "status" });
+        routeState.docsByTitle.set("saved-project-id", doc);
+        await projectStore.refresh();
+        render(KanbanDetailView, { projectName: "saved-project-id", kanbanId });
+        await waitFor(() => expect(screen.getByTestId("kanban-board-probe")).toBeVisible());
+
+        routeState.directory = [];
+        await projectStore.refresh();
+        await waitFor(() => expect(screen.queryByTestId("kanban-board-probe")).toBeNull());
+        expect(screen.getByText("Project access unavailable.")).toBeVisible();
+
+        routeState.directory = [{ projectId: "saved-project-id", title: "Saved Project" }];
+        await projectStore.refresh();
+        await waitFor(() => expect(screen.getByTestId("kanban-board-probe")).toBeVisible());
+        expect(routeState.openByTitle).toHaveBeenCalledTimes(2);
+    });
 
     it("opens a non-UUID observation project strictly by ID despite a title collision", async () => {
         const projectId = "saved-project-id";

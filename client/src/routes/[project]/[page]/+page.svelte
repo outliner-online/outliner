@@ -23,6 +23,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     const logger = getLogger("+page");
 
     import { yjsStore } from "../../../stores/yjsStore.svelte";
+    import { projectStore } from "../../../stores/projectStore.svelte";
     import { searchHistoryStore } from "../../../stores/SearchHistoryStore.svelte";
     import { pageViewStore } from "../../../stores/PageViewStore.svelte";
     import { store } from "../../../stores/store.svelte";
@@ -43,6 +44,16 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     let lastReset = $state(0);
     let loadGeneration = 0;
     let loadController: AbortController | undefined;
+    let admission = $state.raw<{ route: string; projectId: string; doc: AppProject["ydoc"] }>();
+    let directoryDenied = $derived(admission !== undefined && projectStore.hasDirectorySnapshot
+        && !projectStore.projects.some(project => project.id === admission?.projectId));
+    const admittedPage = $derived.by(() => {
+        if (!isAuthenticated || directoryDenied) return undefined;
+        // The global page can still belong to the previous project while its replacement loads.
+        const candidate = store.currentPage;
+        const doc = admission?.doc;
+        return doc && doc === store.project?.ydoc && doc === candidate?.ydoc ? candidate : undefined;
+    });
 
     $effect(() => {
         if (store.project) {
@@ -137,7 +148,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         const auth = opts?.authenticated ?? isAuthenticated;
 
         // Conditions not met
-        if (!pj || !pg || !auth) {
+        if (!pj || !pg || !auth || (directoryDenied && admission?.route === pj)) {
             logger.info(
                 `scheduleLoadIfNeeded: skip (project="${pj}", page="${pg}", auth=${auth})`,
             );
@@ -188,6 +199,8 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
     // Load project and page
     async function loadProjectAndPage() {
+        const requestedProject = projectName;
+        if (directoryDenied && admission?.route === requestedProject) return;
         const generation = ++loadGeneration;
         loadController?.abort();
         const controller = new AbortController();
@@ -205,7 +218,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
             logger.info(
                 `loadProjectAndPage: Getting Yjs client for "${projectName}"`,
             );
-            let client = await getAuthorizedClientByProjectTitle(projectName, controller.signal);
+            const client = await getAuthorizedClientByProjectTitle(requestedProject, controller.signal);
             if (generation !== loadGeneration || controller.signal.aborted || !userManager.getCurrentUser()) {
                 client?.dispose?.();
                 return;
@@ -225,13 +238,15 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                 throw new Error("Failed to load or create project client");
             }
 
-            // 2. Update store
-            yjsStore.yjsClient = client as unknown as import("../../../yjs/YjsClient").YjsClient;
             const project = client.getProject?.();
-
             if (!project) {
                 throw new Error("Project data not found in client");
             }
+            admission = { route: requestedProject, projectId: client.containerId, doc: project.ydoc };
+            if (directoryDenied) return;
+
+            // 2. Update store
+            yjsStore.yjsClient = client as unknown as import("../../../yjs/YjsClient").YjsClient;
             store.project = project as unknown as AppProject;
             logger.info(
                 `loadProjectAndPage: Project loaded: "${project.title}"`,
@@ -274,7 +289,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                 const maxRetries = import.meta.env.MODE === 'test' ? 150 : 5;
                 for (let i = 0; i < maxRetries; i++) {
                     await new Promise((r) => setTimeout(r, 100));
-                    if (generation !== loadGeneration || !userManager.getCurrentUser()) return;
+                    if (generation !== loadGeneration || directoryDenied || !userManager.getCurrentUser()) return;
                     targetPage = findPage();
                     if (targetPage) {
                         logger.info(
@@ -392,7 +407,11 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
 
     // Monitor route parameter changes reactively
     $effect(() => {
-        // Track projectName and pageName changes
+        if (directoryDenied && admission?.route === projectName) {
+            lastLoadKey = null;
+            markRoutedPage(undefined);
+            return;
+        }
         scheduleLoadIfNeeded({ project: projectName, page: pageName });
     });
 
@@ -420,7 +439,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     function capturePageIdForSchedule() {
         try {
             if (typeof window === "undefined") return;
-            const pg = store.currentPage;
+            const pg = admittedPage;
             if (!pg) return;
 
             // Always use the page ID itself, not its children
@@ -607,14 +626,15 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
         />
     </div>
 
-    {#if _isLoading && !store.currentPage}
+    {#if directoryDenied}
+        <p role="status">Project access unavailable.</p>
+    {:else if _isLoading && !admittedPage}
         <div class="py-8"><Loader message="Loading Page..." /></div>
-    {:else if !error && isAuthenticated}
-        <!-- Always mount OutlinerBase, switch display internally based on pageItem presence -->
+    {:else if !error && admittedPage}
         {#key lastReset}
             <OutlinerBase
                 pageActions={{ demo: false, searching: isSearchPanelVisible, toggleSearch: toggleSearchPanel }}
-                pageItem={store.currentPage}
+                pageItem={admittedPage}
                 projectName={projectName || ""}
                 pageName={pageName || ""}
                 isReadOnly={false}
@@ -624,20 +644,22 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
     {/if}
 
     <!-- Backlink Panel (Hidden when temporary page) -->
-    {#if store.currentPage && !store.currentPage.id.startsWith("temp-")}
+    {#if admittedPage && !admittedPage.id.startsWith("temp-")}
         {#key lastReset}
             <BacklinkPanel {pageName} {projectName} />
         {/key}
     {/if}
 
     <!-- Search Panel -->
-    <SearchPanel
-        isVisible={isSearchPanelVisible}
-        pageItem={store.currentPage}
-        project={store.project}
-        onclose={() => { if (isSearchPanelVisible) toggleSearchPanel(); }}
-    />
-    {#if error}
+    {#if admittedPage}
+        <SearchPanel
+            isVisible={isSearchPanelVisible}
+            pageItem={admittedPage}
+            project={store.project}
+            onclose={() => { if (isSearchPanelVisible) toggleSearchPanel(); }}
+        />
+    {/if}
+    {#if !directoryDenied && error}
         <div class="rounded-md bg-red-50 p-4">
             <div class="flex">
                 <div class="flex-shrink-0">
@@ -661,7 +683,7 @@ import { safeDecodeURIComponent } from "../../../utils/urlUtils";
                 </div>
             </div>
         </div>
-    {:else if pageNotFound}
+    {:else if !directoryDenied && pageNotFound}
         <div class="rounded-md bg-yellow-50 p-4">
             <div class="flex">
                 <div class="flex-shrink-0">

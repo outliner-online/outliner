@@ -63,6 +63,7 @@ export async function writeCalendarLaneDrop(
     writableColumn: string,
     laneValue: string | undefined,
     mode: LaneDropMode,
+    beforeWrite?: () => void,
 ): Promise<void> {
     const { sourceKind, sourceId } = requireOrigin(entry);
     const multiValued = isMultiValuedAxis(entry, groupAxis);
@@ -72,10 +73,10 @@ export async function writeCalendarLaneDrop(
             throw new Error(`Column "${writableColumn}" is not multi-valued; "add" only applies to a tags-like axis`);
         }
         if (laneValue === undefined) return; // Nothing to add to the NULL/empty lane.
-        await applyUnionedRowAppend(resolver, sourceKind, sourceId, writableColumn, laneValue);
+        await applyUnionedRowAppend(resolver, sourceKind, sourceId, writableColumn, laneValue, beforeWrite);
         return;
     }
 
     const value = multiValued ? JSON.stringify(laneValue === undefined ? [] : [laneValue]) : laneValue ?? null;
-    await applyUnionedRowEdit(resolver, sourceKind, sourceId, writableColumn, value);
+    await applyUnionedRowEdit(resolver, sourceKind, sourceId, writableColumn, value, beforeWrite);
 }

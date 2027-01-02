@@ -62,7 +62,7 @@ let {
     dayHeaders,
     todayUtcMs,
     timeZone,
-    getQueryGeneration,
+    getQueryGeneration = () => 0,
     isStartWritable,
     isDurationWritable,
     isLaneWritable,
@@ -87,17 +87,29 @@ function laneTestId(value: string | undefined): string {
     return value ?? "none";
 }
 
-let draggingEntry: CalendarEntry | undefined;
+let laneDrag = $state.raw<{ entry: CalendarEntry; generation: number }>();
+const dragIsCurrent = $derived(
+    laneDrag !== undefined && laneDrag.generation === getQueryGeneration() && isLaneWritable(laneDrag.entry),
+);
 let hoveredLane = $state<string | undefined>(undefined);
 let hoveredMode = $state<"replace" | "add">("replace");
 
 function onHandleDragStart(entry: CalendarEntry, e: DragEvent) {
-    draggingEntry = entry;
+    if (!isLaneWritable(entry)) {
+        e.preventDefault();
+        return;
+    }
+    laneDrag = { entry, generation: getQueryGeneration() };
     e.dataTransfer?.setData("text/plain", entry.key);
 }
 
+function endLaneDrag() {
+    laneDrag = undefined;
+    hoveredLane = undefined;
+}
+
 function onBandDragOver(lane: CalendarLane, e: DragEvent) {
-    if (!draggingEntry) return;
+    if (!dragIsCurrent) return;
     e.preventDefault();
     hoveredLane = laneTestId(lane.value);
     hoveredMode = e.ctrlKey || e.metaKey ? "add" : "replace";
@@ -110,17 +122,11 @@ function onBandDragLeave(lane: CalendarLane) {
 function onBandDrop(lane: CalendarLane, e: DragEvent) {
     e.preventDefault();
     e.stopPropagation();
-    hoveredLane = undefined;
-    // `draggingEntry` is the fast path. Recover from the standard
-    // DataTransfer payload as well: a reactive redraw between dragover and
-    // drop must not turn a valid browser drag into a no-op.
-    const draggedKey = e.dataTransfer?.getData("text/plain");
-    const entry = draggingEntry
-        ?? (draggedKey ? lanes.flatMap((candidate) => candidate.entries).find(({ key }) => key === draggedKey) : undefined);
+    const entry = dragIsCurrent ? laneDrag?.entry : undefined;
+    endLaneDrag();
     if (!entry) return;
     const mode = e.ctrlKey || e.metaKey ? "add" : "replace";
     onLaneDrop(entry, lane.value, mode);
-    draggingEntry = undefined;
 }
 </script>
 
@@ -148,8 +154,8 @@ function onBandDrop(lane: CalendarLane, e: DragEvent) {
         <div
             role="group"
             class="lane-band"
-            class:lane-drop-target={hoveredLane === laneTestId(lane.value)}
-            class:lane-drop-add={hoveredLane === laneTestId(lane.value) && hoveredMode === "add"}
+            class:lane-drop-target={dragIsCurrent && hoveredLane === laneTestId(lane.value)}
+            class:lane-drop-add={dragIsCurrent && hoveredLane === laneTestId(lane.value) && hoveredMode === "add"}
             data-testid={`calendar-lane-${laneTestId(lane.value)}`}
             ondragover={(e) => onBandDragOver(lane, e)}
             ondragleave={() => onBandDragLeave(lane)}
@@ -169,7 +175,7 @@ function onBandDrop(lane: CalendarLane, e: DragEvent) {
                 }}
             >
                 {label}
-                {#if hoveredLane === laneTestId(lane.value)}
+                {#if dragIsCurrent && hoveredLane === laneTestId(lane.value)}
                     <span class="lane-drop-hint">{hoveredMode === "add" ? "add" : "move here"}</span>
                 {/if}
             </div>
@@ -196,6 +202,7 @@ function onBandDrop(lane: CalendarLane, e: DragEvent) {
                 {onEntryContextMenu}
                 isLaneWritable={(entry) => isLaneWritable(entry)}
                 onLaneDragStart={onHandleDragStart}
+                onLaneDragEnd={endLaneDrag}
             />
         </div>
     {/each}

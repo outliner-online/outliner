@@ -21,11 +21,12 @@ interface Props {
     resolver: RelationResolver;
     entry: CalendarEntry;
     writable?: boolean;
+    beforeWrite?: () => void;
     onDeleted: () => void;
     onCancel: () => void;
 }
 
-let { project, resolver, entry, writable = true, onDeleted, onCancel }: Props = $props();
+let { project, resolver, entry, writable = true, beforeWrite, onDeleted, onCancel }: Props = $props();
 
 let error = $state<string | undefined>(undefined);
 let busy = $state(false);
@@ -42,7 +43,7 @@ $effect(() => {
 // svelte-ignore state_referenced_locally
 const isOccurrence = isRecurrenceOverrideEntry(entry);
 
-async function run(action: () => Promise<void> | void) {
+async function run(action: (guard?: () => void) => Promise<void> | void) {
     if (!writable) {
         error = "Calendar data is stale; wait for the current catalog generation";
         return;
@@ -50,8 +51,11 @@ async function run(action: () => Promise<void> | void) {
     busy = true;
     error = undefined;
     try {
-        await action();
-        onDeleted();
+        const guard = beforeWrite;
+        const notifyDeleted = onDeleted;
+        guard?.();
+        await action(guard);
+        notifyDeleted();
     } catch (err) {
         error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -95,7 +99,7 @@ async function run(action: () => Promise<void> | void) {
                     type="button"
                     data-testid="calendar-delete-clear-field"
                     disabled={busy || !writable}
-                    onclick={() => run(() => deleteCalendarEntry(resolver, entry, "clear-projected-field"))}
+                    onclick={() => run(guard => deleteCalendarEntry(resolver, entry, "clear-projected-field", guard))}
                 >
                     Clear date only
                 </button>
@@ -104,7 +108,7 @@ async function run(action: () => Promise<void> | void) {
                     class="destructive"
                     data-testid="calendar-delete-source"
                     disabled={busy || !writable}
-                    onclick={() => run(() => deleteCalendarEntry(resolver, entry, "delete-source"))}
+                    onclick={() => run(guard => deleteCalendarEntry(resolver, entry, "delete-source", guard))}
                 >
                     Delete item
                 </button>

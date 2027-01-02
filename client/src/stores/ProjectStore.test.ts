@@ -9,6 +9,26 @@ import { projectStore } from "./projectStore.svelte";
 describe("ProjectStore", () => {
     beforeEach(() => projectStore.reset());
 
+    it("retains an empty confirmed directory through reload failure but discards it on reset", async () => {
+        listAccessibleProjects.mockRejectedValue(new Error("Directory unavailable"));
+        await expect(projectStore.refresh()).rejects.toThrow("Directory unavailable");
+        expect(projectStore.isLoaded).toBe(false);
+        expect(projectStore.hasDirectorySnapshot).toBe(false);
+
+        listAccessibleProjects.mockResolvedValueOnce([]);
+        await projectStore.refresh();
+        expect(projectStore.isLoaded).toBe(true);
+        expect(projectStore.hasDirectorySnapshot).toBe(true);
+
+        await expect(projectStore.refresh()).rejects.toThrow("Directory unavailable");
+        expect(projectStore.isLoaded).toBe(false);
+        expect(projectStore.hasDirectorySnapshot).toBe(true);
+        expect(projectStore.projects).toEqual([]);
+
+        projectStore.reset();
+        expect(projectStore.hasDirectorySnapshot).toBe(false);
+    });
+
     it("uses canonical resource-side descriptors", async () => {
         listAccessibleProjects.mockResolvedValue([
             { projectId: "p1", title: "Test Project 1" },

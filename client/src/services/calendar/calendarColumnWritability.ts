@@ -6,6 +6,6 @@ import { analyzeDirectSelectProjection } from "$shared/services/directSelectProj
  * read-only. PostgreSQL parsing preserves quoted identifiers and makes lexical
  * noise irrelevant to this classification.
  */
-export function analyzeCalendarColumnWritability(query: string): Map<string, string> {
-    return analyzeDirectSelectProjection(query);
+export function analyzeCalendarColumnWritability(query: string, requiredRelation?: string): Map<string, string> {
+    return analyzeDirectSelectProjection(query, [], requiredRelation);
 }

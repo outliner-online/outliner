@@ -1,7 +1,7 @@
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Items, Project } from "../../schema/app-schema";
-import { enqueueWrite, resetPgliteForTests } from "./pgliteService";
+import { enqueueWrite, getPglite, resetPgliteForTests } from "./pgliteService";
 import { createProjectSelectSession, type ProjectSelectState } from "./projectSelectSession";
 import { addRecord, createTable, getTableHandles, setSchemaText } from "./tableDocs";
 import { resetTableEngineForTests, type TableDocConnector } from "./tableEngine";
@@ -67,33 +67,60 @@ describe("Project SELECT session lifecycle", { timeout: 30_000 }, () => {
 
     it("fences a held A completion across A-to-B-to-A and disposal", async () => {
         const doc = new Y.Doc({ guid: "project-select-stale-query" });
-        const session = createProjectSelectSession({ projectDoc: doc, query: "SELECT 'A' AS value" });
+        const sql = "SELECT 'A' AS value";
+        const session = createProjectSelectSession({ projectDoc: doc, query: sql });
         const initial = await session.runNow();
         const published: ProjectSelectState[] = [];
         session.subscribe(state => published.push(state));
 
+        const db = await getPglite();
+        const nativeQuery = vi.spyOn(db, "query");
+        const nativeExec = vi.spyOn(db, "exec");
+        const starts = () => nativeQuery.mock.calls.filter(([statement]) => statement === sql).length;
+        const setups = () =>
+            nativeExec.mock.calls.filter(([statement]) => statement.startsWith("BEGIN; SET LOCAL search_path TO"))
+                .length;
         const held = holdPgliteQueue();
-        const oldA = session.runNow();
-        session.setQuery("SELECT 'B' AS value");
-        session.setQuery("SELECT 'A' AS value");
-        const newA = session.runNow();
-        held.release();
-        await held.blocker;
+        try {
+            const oldA = session.runNow();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(starts()).toBe(0);
+            session.setQuery("SELECT 'B' AS value");
+            session.setQuery(sql);
+            const newA = session.runNow();
+            held.release();
 
-        await expect(oldA).resolves.toBeUndefined();
-        const current = await newA;
-        expect(current?.rows).toEqual([{ value: "A" }]);
-        expect(current!.executionGeneration).toBeGreaterThan(initial!.executionGeneration);
-        expect(published.filter(state => state.status === "success").at(-1))
-            .toMatchObject({ status: "success", evidence: { queryId: current!.queryId } });
+            await expect(oldA).resolves.toBeUndefined();
+            const current = await newA;
+            expect(setups()).toBe(1);
+            expect(starts()).toBe(1);
+            expect(current?.rows).toEqual([{ value: "A" }]);
+            expect(current!.executionGeneration).toBeGreaterThan(initial!.executionGeneration);
+            expect(published.filter(state => state.status === "success").at(-1))
+                .toMatchObject({ status: "success", evidence: { queryId: current!.queryId } });
 
-        const disposedHeld = holdPgliteQueue();
-        const late = session.runNow();
-        session.dispose();
-        disposedHeld.release();
-        await disposedHeld.blocker;
-        await expect(late).resolves.toBeUndefined();
-        expect(session.state).toEqual({ status: "disposed" });
+            const disposedHeld = holdPgliteQueue();
+            try {
+                const late = session.runNow();
+                await new Promise(resolve => setTimeout(resolve, 0));
+                expect(starts()).toBe(1);
+                const disposed = session.dispose();
+                disposedHeld.release();
+                await expect(late).resolves.toBeUndefined();
+                await disposed;
+                expect(setups()).toBe(1);
+                expect(starts()).toBe(1);
+                expect(session.state).toEqual({ status: "disposed" });
+            } finally {
+                disposedHeld.release();
+            }
+        } finally {
+            held.release();
+            nativeQuery.mockRestore();
+            nativeExec.mockRestore();
+            await session.dispose();
+            doc.destroy();
+        }
     });
 
     it("fences a held completion when a used Table schema changes", async () => {

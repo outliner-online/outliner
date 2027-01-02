@@ -73,6 +73,8 @@ export interface ProjectSelectSession {
     setQuery(query: string): void;
     runNow(): Promise<ProjectSelectEvidence | undefined>;
     resolveRelation(sqlName: string): Promise<RelationProvider | undefined>;
+    /** Resolve metadata for a SELECT supplier without acquiring an additional engine hold. */
+    resolveProjectionRelation(sqlName: string): Promise<RelationProvider | undefined>;
     dispose(): Promise<void>;
 }
 
@@ -184,6 +186,10 @@ class ProjectSelectSessionImpl implements ProjectSelectSession {
 
     resolveRelation(sqlName: string): Promise<RelationProvider | undefined> {
         return this.registry?.resolveRelation?.(sqlName) ?? this.engine.resolveRelation(sqlName);
+    }
+
+    async resolveProjectionRelation(sqlName: string): Promise<RelationProvider | undefined> {
+        return this.registry?.resolveRelation?.(sqlName) ?? this.dependencyProviders.get(sqlName);
     }
 
     runNow(): Promise<ProjectSelectEvidence | undefined> {

@@ -238,9 +238,9 @@ export class KanbanQueryRunner {
         }
         const supplier = analysis.bareIdSource;
         const schemas = new Map<string, ParsedTableSchema>();
-        const providers = new Map<string, Awaited<ReturnType<ProjectSelectSession["resolveRelation"]>>>();
+        const providers = new Map<string, Awaited<ReturnType<ProjectSelectSession["resolveProjectionRelation"]>>>();
         await Promise.all(analysis.suppliers.map(async source => {
-            const provider = await this.session.resolveRelation(source.sqlName);
+            const provider = await this.session.resolveProjectionRelation(source.sqlName);
             providers.set(source.sqlName, provider);
             const schema = provider?.schema;
             if (schema) schemas.set(source.sqlName, schema);

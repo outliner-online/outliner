@@ -58,6 +58,7 @@ interface Props {
     /** Present only when this grid is one lane band of `CalendarLaneTimeGrid.svelte` (#4348). */
     isLaneWritable?: (entry: CalendarEntry) => boolean;
     onLaneDragStart?: (entry: CalendarEntry, e: DragEvent) => void;
+    onLaneDragEnd?: () => void;
     /** True when double-clicking `entry` would reach an outline item (#4982). */
     isSourceNavigable?: (entry: CalendarEntry) => boolean;
     /** Open the outline item behind `entry`; the parent owns page resolution and routing. */
@@ -87,6 +88,7 @@ let {
     isDeletable = () => false,
     isLaneWritable,
     onLaneDragStart,
+    onLaneDragEnd,
     isSourceNavigable = () => false,
     onOpenSource,
     onEntryContextMenu,
@@ -536,6 +538,7 @@ onMount(() => {
                             draggable="true"
                             data-testid={`calendar-entry-lane-handle-${p.entry.key}`}
                             ondragstart={(e) => onLaneDragStart?.(p.entry, e)}
+                            ondragend={onLaneDragEnd}
                         >⠿</div>
                     {/if}
                 </div>

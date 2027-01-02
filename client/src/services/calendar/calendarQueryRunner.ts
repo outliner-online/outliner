@@ -31,7 +31,11 @@ import { assertSelectQuery, missingRelationName } from "../yjstable/queryAnalysi
 import { formatQueryDateFields } from "../yjstable/queryResultFormatting";
 import { quoteIdent } from "../yjstable/sqlNames";
 import type { TableEngineSession } from "../yjstable/tableEngine";
-import { MAX_RELATION_RESOLUTION_ROUNDS, type TableQueryResult } from "../yjstable/tableSyncAdapter";
+import {
+    MAX_RELATION_RESOLUTION_ROUNDS,
+    readNativeProjectRelationBindings,
+    type TableQueryResult,
+} from "../yjstable/tableSyncAdapter";
 import type { CalendarRange } from "./calendarViewRange";
 import { VIEW_RANGE_END_SETTING, VIEW_RANGE_START_SETTING } from "./calendarViewRange";
 
@@ -47,27 +51,34 @@ export async function runCalendarQuery(
     range?: CalendarRange,
     timeZone?: string,
     requireExplicitAliases = true,
+    isStale = () => false,
+    bindingNames?: readonly string[],
 ): Promise<CalendarQueryOutcome> {
+    if (isStale()) return {};
     const trimmed = query.trim();
     if (!trimmed) return { result: { columns: [], rows: [] } };
 
     try {
         await session.catalogReady?.();
+        if (isStale()) return {};
         const selectSql = assertSelectQuery(trimmed, requireExplicitAliases);
         let result: TableQueryResult | undefined;
         for (let round = 0;; round++) {
             try {
-                result = await executeQuery(pgSchema, selectSql, range, timeZone);
+                result = await executeQuery(pgSchema, selectSql, range, timeZone, isStale, bindingNames);
                 break;
             } catch (err) {
+                if (isStale()) return {};
                 const relation = missingRelationName(err);
                 if (!relation || round >= MAX_RELATION_RESOLUTION_ROUNDS) throw err;
                 const provider = await session.resolveRelation(relation);
+                if (isStale()) return {};
                 if (!provider) throw err;
             }
         }
-        return { result };
+        return isStale() ? {} : { result };
     } catch (err) {
+        if (isStale()) return {};
         const e = err instanceof TableSqlError ? err : toTableSqlError("query", err);
         return { error: e.message };
     }
@@ -76,10 +87,13 @@ export async function runCalendarQuery(
 async function executeQuery(
     pgSchema: string,
     selectSql: string,
-    range?: CalendarRange,
-    timeZone?: string,
-): Promise<TableQueryResult> {
+    range: CalendarRange | undefined,
+    timeZone: string | undefined,
+    isStale: () => boolean,
+    bindingNames: readonly string[] | undefined,
+): Promise<TableQueryResult | undefined> {
     return await enqueueWrite(async (db) => {
+        if (isStale()) return undefined;
         try {
             await db.exec(`BEGIN; SET LOCAL search_path TO ${quoteIdent(pgSchema)};`);
             if (timeZone) {
@@ -93,11 +107,19 @@ async function executeQuery(
                     range.end.toISOString(),
                 ]);
             }
+            const bindings = bindingNames === undefined
+                ? undefined
+                : await readNativeProjectRelationBindings(db, pgSchema, bindingNames);
+            if (isStale()) {
+                await db.exec("ROLLBACK");
+                return undefined;
+            }
             const res = await db.query<Record<string, unknown>>(selectSql);
             await db.exec("COMMIT");
             return {
                 columns: res.fields.map((f) => f.name),
                 rows: formatQueryDateFields(res.fields, res.rows),
+                ...(bindings === undefined ? {} : { relationBindings: bindings }),
             };
         } catch (err) {
             await db.exec("ROLLBACK").catch((err) => logger.warn({ err }, "Rollback failed"));

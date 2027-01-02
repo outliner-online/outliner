@@ -12,6 +12,7 @@ interface LeafProjection {
 export function analyzeDirectSelectProjection(
     query: string,
     expandedStarColumns: readonly string[] = [],
+    requiredRelation?: string,
 ): Map<string, string> {
     try {
         const parsed = parseSync(query) as unknown;
@@ -21,7 +22,7 @@ export function analyzeDirectSelectProjection(
         if (!isNode(root) || containsWithClause(root)) return new Map();
         const leaves: Node[] = [];
         if (!collectUnionLeaves(root, leaves)) return new Map();
-        const projections = leaves.map(leaf => leafProjection(leaf, expandedStarColumns));
+        const projections = leaves.map(leaf => leafProjection(leaf, expandedStarColumns, requiredRelation));
         if (projections.some(projection => projection === undefined)) return new Map();
         const shapes = projections as LeafProjection[];
         const first = shapes[0];
@@ -47,7 +48,11 @@ export function analyzeDirectSelectProjection(
     }
 }
 
-function leafProjection(select: Node, starColumns: readonly string[]): LeafProjection | undefined {
+function leafProjection(
+    select: Node,
+    starColumns: readonly string[],
+    requiredRelation?: string,
+): LeafProjection | undefined {
     if (select.distinctClause || select.groupClause || select.havingClause || select.windowClause) return undefined;
     const from = Array.isArray(select.fromClause) ? select.fromClause : [];
     if (from.length !== 1 || !isNode(from[0]) || !isNode(from[0].RangeVar)) return undefined;
@@ -56,7 +61,7 @@ function leafProjection(select: Node, starColumns: readonly string[]): LeafProje
     if (isNode(range.alias) && Array.isArray(range.alias.colnames) && range.alias.colnames.length) return undefined;
     const relation = typeof range.relname === "string" ? range.relname : undefined;
     const alias = isNode(range.alias) && typeof range.alias.aliasname === "string" ? range.alias.aliasname : undefined;
-    if (!relation) return undefined;
+    if (!relation || (requiredRelation !== undefined && relation !== requiredRelation)) return undefined;
     const columns: Array<string | undefined> = [];
     const outputNames: Array<string | undefined> = [];
     for (const wrapped of select.targetList) {

@@ -6,6 +6,7 @@
     import AuthComponent from "../AuthComponent.svelte";
     import { getLogger } from "../../lib/logger";
     import { store } from "../../stores/store.svelte";
+    import { projectStore } from "../../stores/projectStore.svelte";
     import { yjsStore } from "../../stores/yjsStore.svelte";
     import { resolve } from "$app/paths";
     import Breadcrumb from "../Breadcrumb.svelte";
@@ -36,6 +37,7 @@
     let calendarId: string | undefined = $state(undefined);
     let calendarProject: Project | undefined = $state(undefined);
     let calendarProjectId: string | undefined = $state(undefined);
+    let admission = $state<{ route: string; byId: boolean; projectId: string }>();
     // The route param doubles as a lookup key (name, or an id as a fallback —
     // see `loadCalendar`) and is not fit to display once it resolves through
     // that id fallback: an id-addressed link (e.g. right after duplicating a
@@ -51,10 +53,13 @@
     // instead of folding the demo case into `isAuthenticated` keeps the auth
     // callbacks below from clobbering it once Firebase resolves to no user.
     let isPublicDemo = $derived(isPublicProject(projectName));
-    let canAccess = $derived(isAuthenticated || isPublicDemo);
+    let directoryDenied = $derived(!isPublicDemo && projectStore.hasDirectorySnapshot && admission?.route === projectName
+        && admission.byId === Boolean(observationContext)
+        && !projectStore.projects.some(project => project.id === admission?.projectId));
+    let canAccess = $derived(isPublicDemo || (isAuthenticated && !directoryDenied));
     // Demo projects stay writable for everyone (AGENTS.md §2/§6), mirroring
     // the write-access rule the Grid/Table/Object Manager pages already use.
-    let hasWriteAccess = $derived(isAuthenticated || isPublicDemo);
+    let hasWriteAccess = $derived(canAccess);
     let displayName = $derived(calendarDisplayName ?? calendarName ?? "Calendar");
 
     async function handleAuthSuccess() {
@@ -81,7 +86,7 @@
         const requestedProjectName = projectName;
         const requestedCalendarName = calendarName;
         const requestedContext = observationContext;
-        const isStale = () => isDestroyed || generation !== loadGeneration;
+        const isStale = () => isDestroyed || generation !== loadGeneration || !canAccess;
 
         logger.info(`Loading standalone calendar: project="${requestedProjectName}", calendar="${requestedCalendarName}"`);
         isLoading = true;
@@ -106,6 +111,8 @@
                 notFound = true;
                 return;
             }
+            admission = { route: requestedProjectName, byId: Boolean(requestedContext), projectId: openedHandle.projectId };
+            if (isStale()) return;
 
             if (!store.project?.ydoc) {
                 error = "Failed to load project document.";
@@ -146,7 +153,17 @@
             // must not subscribe this route to its own connection changes.
             untrack(() => loadCalendar());
         } else {
-            isLoading = false;
+            untrack(() => {
+                loadGeneration++;
+                projectHandle?.release();
+                projectHandle = undefined;
+                calendarProject = undefined;
+                calendarId = undefined;
+                calendarDisplayName = undefined;
+                error = undefined;
+                notFound = false;
+                isLoading = false;
+            });
         }
     });
 
@@ -251,11 +268,11 @@
                 </div>
                 <div class="ml-3">
                     <h3 class="text-sm font-medium text-blue-800">
-                        Login required
+                        {directoryDenied ? "Project access unavailable" : "Login required"}
                     </h3>
                     <div class="mt-2 text-sm text-blue-700">
                         <p>
-                            Please log in to view this calendar.
+                            {directoryDenied ? "This project is no longer available to your account." : "Please log in to view this calendar."}
                         </p>
                     </div>
                 </div>

@@ -51,11 +51,13 @@ export async function applyUnionedRowDelete(
     sourceKind: string,
     sourceId: string,
     disposition?: RelationDeleteDisposition,
+    beforeWrite?: (provider: RelationProvider) => void,
 ): Promise<void> {
     const provider = await resolver.resolveRelation(sourceKind);
     if (!provider) {
         throw new RelationWriteError(`Unknown relation "${sourceKind}" for a unioned row delete`);
     }
+    beforeWrite?.(provider);
     await provider.applyWrite({ op: "DELETE", rowId: sourceId, disposition });
 }
 
@@ -71,10 +73,12 @@ export async function applyUnionedRowAppend(
     sourceId: string,
     column: string,
     value: string,
+    beforeWrite?: (provider: RelationProvider) => void,
 ): Promise<void> {
     const provider = await resolver.resolveRelation(sourceKind);
     if (!provider) {
         throw new RelationWriteError(`Unknown relation "${sourceKind}" for a unioned row edit`);
     }
+    beforeWrite?.(provider);
     await provider.applyWrite({ op: "UPDATE_APPEND", rowId: sourceId, column, value });
 }

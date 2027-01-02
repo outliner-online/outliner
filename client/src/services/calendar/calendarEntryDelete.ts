@@ -53,9 +53,10 @@ export async function deleteCalendarEntry(
     resolver: RelationResolver,
     entry: Pick<CalendarEntry, "sourceKind" | "sourceId">,
     disposition: RelationDeleteDisposition,
+    beforeWrite?: () => void,
 ): Promise<void> {
     const { sourceKind, sourceId } = requireOrigin(entry);
-    await applyUnionedRowDelete(resolver, sourceKind, sourceId, disposition);
+    await applyUnionedRowDelete(resolver, sourceKind, sourceId, disposition, beforeWrite);
 }
 
 function findItemById(project: Project, id: string): Item | undefined {

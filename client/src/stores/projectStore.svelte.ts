@@ -13,6 +13,8 @@ export interface ProjectInfo {
 export class ProjectStore {
     projects = $state<Array<ProjectInfo>>([]);
     isLoaded = $state(false);
+    // The retained directory still records the last successful access decision after a fetch fails.
+    hasDirectorySnapshot = $state(false);
     error = $state<string | undefined>(undefined);
     private generation = 0;
 
@@ -28,7 +30,10 @@ export class ProjectStore {
                 name: project.title,
                 isDefault: project.projectId === defaultProjectId,
             }));
-            if (generation === this.generation) this.projects = projects;
+            if (generation === this.generation) {
+                this.projects = projects;
+                this.hasDirectorySnapshot = true;
+            }
         } catch (error) {
             if (generation === this.generation) {
                 this.error = error instanceof Error ? error.message : "Project directory unavailable";
@@ -49,6 +54,7 @@ export class ProjectStore {
         ++this.generation;
         this.projects = [];
         this.isLoaded = false;
+        this.hasDirectorySnapshot = false;
         this.error = undefined;
     }
 

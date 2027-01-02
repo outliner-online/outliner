@@ -3,9 +3,11 @@ import { expect as playwrightExpect, test } from "@playwright/test";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import {
     enableRefresh,
+    holdGridEdit,
     mountRefreshProbe,
     readRefreshSources,
     startCalendarGesture,
+    startKanbanLaneDrag,
 } from "../utils/selectRefreshAuthority";
 
 registerCoverageHooks();
@@ -51,15 +53,14 @@ for (const kind of ["grid", "kanban", "calendar"] as const) {
                 if (kind === "kanban") expect(beforeHold.tableDoc?.length).toBeGreaterThan(0);
                 let gesture = kind === "calendar" ? await startCalendarGesture(page, title(old)) : undefined;
                 try {
-                    const staleEditor = await (async () => {
+                    const finishStaleAction = await (async () => {
                         if (gesture) {
                             await expect(tooltip).toBeVisible();
                             return undefined;
                         }
+                        if (kind === "kanban") return startKanbanLaneDrag(page, view);
                         await textCell("Source A").click();
-                        await textEditor.fill("Stale edit");
-                        await expect(textEditor).toBeFocused();
-                        return (await textEditor.elementHandle())!;
+                        return holdGridEdit(page, textEditor);
                     })();
                     await page.evaluate(() => (globalThis as any).refreshProbe.hold = true);
                     await page.clock.fastForward(10100);
@@ -102,8 +103,7 @@ for (const kind of ["grid", "kanban", "calendar"] as const) {
                         await page.mouse.move(gesture.x, gesture.y + 24);
                         await expect(tooltip).toHaveCount(0);
                     } else {
-                        // Deliver the pending Enter to its original editor, even if the view has detached it.
-                        await staleEditor!.dispatchEvent("keydown", { key: "Enter", code: "Enter", bubbles: true });
+                        await finishStaleAction!();
                     }
                     await expect(view.getByText(oldMarker, { exact: true })).toHaveCount(0);
                     expect(await mounted.evaluate(node => node.isConnected)).toBe(true);

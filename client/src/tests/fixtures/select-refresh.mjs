@@ -21,7 +21,7 @@ const probe = globalThis.refreshProbe = {
     runs: [],
     writes: 0,
     goto,
-    seed(kind, embedded, writable = false, queryOverride) {
+    seed(kind, embedded, writable = false, queryOverride, calendarSettings) {
         const project = store.project;
         const doc = project.ydoc;
         const author = userManager.auth.currentUser.uid;
@@ -54,6 +54,7 @@ const probe = globalThis.refreshProbe = {
                 ...(queryOverride
                     ? { viewType: "day", timezone: "UTC", roleDuration: "duration" }
                     : { viewType: "week" }),
+                ...calendarSettings,
             });
             change = query => updateCalendar(project, id, { query });
         }
@@ -88,8 +89,8 @@ const probe = globalThis.refreshProbe = {
         });
         const table = getTableHandles(projectDoc, tableId);
         const day = new Date().toISOString().slice(0, 10);
-        const ids = [["Source A", "10"], ["Source B", "12"]].map(([text, hour]) =>
-            addRecord(table, { text, page_id: "open", start: `${day}T${hour}:00:00.000Z`, duration: "PT40M" })
+        const ids = [["Source A", "10", "open"], ["Source B", "12", "done"]].map(([text, hour, lane]) =>
+            addRecord(table, { text, page_id: lane, start: `${day}T${hour}:00:00.000Z`, duration: "PT40M" })
         );
         this.sourceTable = { tableId, ids };
         table.doc.on("update", () => this.writes++);
@@ -109,6 +110,35 @@ const probe = globalThis.refreshProbe = {
             FROM outline_items WHERE id = '${current}' OR (id = '${old}' AND clock_timestamp() < TIMESTAMPTZ '${cutoff}')`;
         const id = this.seed("calendar", true, true, query);
         return { id, old, current };
+    },
+    seedCalendarLaneDrag() {
+        const [old, current] = this.dateSources();
+        this.sources[0].tags = ["open"];
+        this.sources[1].tags = ["done"];
+        const query = label =>
+            `SELECT ${calendarColumns}, tags, 'refresh-${label}-' || text AS title FROM outline_items`;
+        this.seed("calendar", true, true, query("original"), { groupAxes: ["tags"] });
+        this.switchLaneQuery = () => change(query("current"));
+        return { old, current };
+    },
+    seedCalendarRollup() {
+        const [old, current] = this.dateSources();
+        const children = this.sources.map((item, index) => {
+            const child = item.items.addNode(userManager.auth.currentUser.uid);
+            child.text = `Child ${index}`;
+            child.start = new Date(Date.parse(item.start) + 3600000).toISOString();
+            child.duration = "P1D";
+            return child;
+        });
+        this.sources.push(...children);
+        const expiring = children[0].key;
+        const cutoff = new Date(Date.now() + 60000).toISOString();
+        this.seed("calendar", true, true, `SELECT ${calendarColumns}, parent_id, 'refresh-' || text AS title
+            FROM outline_items WHERE id <> '${expiring}' OR clock_timestamp() < TIMESTAMPTZ '${cutoff}'`, {
+            viewType: "gantt",
+            ganttScale: "day",
+        });
+        return { old, current, expiring };
     },
     sourceState() {
         const projectDoc = store.project.ydoc;
@@ -132,6 +162,7 @@ const probe = globalThis.refreshProbe = {
                 text: item.text.toString(),
                 start: item.start,
                 duration: item.duration,
+                tags: item.tags,
             })),
         };
     },
