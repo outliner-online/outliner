@@ -58,8 +58,8 @@ jobs:
       - name: Check the effective PR change at the setup boundary
         id: paths
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/native-ime-regression/setup-changed.sh "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/native-ime-regression/setup-changed.sh "$GITHUB_SHA" "$PR_HEAD" >> "$GITHUB_OUTPUT"
 
   ubuntu-firefox-setup-regression:
     needs: plan-ubuntu

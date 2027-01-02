@@ -181,25 +181,66 @@ process.stdout.write(resolvedManifest(contract, env).image);
 
     def test_effective_editor_only_change_skips_setup_but_setup_change_selects_it(self):
         script = ROOT / 'scripts/native-ime-regression/setup-changed.sh'
+        checkout_step, plan_step = workflow('native-ime-regression.yml')['jobs']['plan-ubuntu']['steps']
+        self.assertEqual(checkout_step['with'], {'fetch-depth': 2, 'persist-credentials': False})
+        self.assertEqual(plan_step['env'], {'PR_HEAD': '${{ github.event.pull_request.head.sha }}'})
         with tempfile.TemporaryDirectory() as directory:
-            def git(*args):
-                return subprocess.check_output(['git', '-C', directory, '-c', 'user.name=Fixture',
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+
+            def git(*args, cwd=source):
+                return subprocess.check_output(['git', '-C', str(cwd), '-c', 'user.name=Fixture',
                                                 '-c', 'user.email=fixture@example.com', *args], text=True).strip()
 
-            git('init', '-q')
-            git('commit', '-qm', 'Base', '--allow-empty')
-            base = git('rev-parse', 'HEAD')
-            for name, expected in [('client/src/components/GlobalTextArea.svelte', 'false'),
-                                   ('scripts/poc/native-ime/setup.sh', 'true'),
-                                   ('.github/workflows/e2e-runtime.yml', 'true'),
-                                   ('.github/actions/publish-runtime-candidate/action.yml', 'true'),
-                                   ('scripts/native-ime-regression/ubuntu/verify-chrome-versions.sh', 'true')]:
-                path = Path(directory) / name
+            def commit_file(name):
+                path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('fixture')
                 git('add', name)
                 git('commit', '-qm', name)
-                result = subprocess.check_output(['bash', str(script), base, git('rev-parse', 'HEAD')],
-                                                 cwd=directory, text=True).strip()
-                self.assertEqual(result, 'setup=' + expected)
-                base = git('rev-parse', 'HEAD')
+                return git('rev-parse', 'HEAD')
+
+            git('init', '-q', '-b', 'main')
+            git('commit', '-qm', 'Event base before main advanced', '--allow-empty')
+            stale_base = git('rev-parse', 'HEAD')
+            # A setup change already on main must not trigger setup for an editor-only PR.
+            base = commit_file('scripts/poc/native-ime/test-setup.sh')
+            for index, (name, expected) in enumerate([
+                ('client/src/components/GlobalTextArea.svelte', 'false'),
+                ('scripts/poc/native-ime/setup.sh', 'true'),
+                ('.github/workflows/e2e-runtime.yml', 'true'),
+                ('.github/actions/publish-runtime-candidate/action.yml', 'true'),
+                ('scripts/native-ime-regression/ubuntu/verify-chrome-versions.sh', 'true'),
+            ]):
+                with self.subTest(path=name):
+                    git('checkout', '-qb', f'pr-{index}', stale_base)
+                    head = commit_file(name)
+                    git('checkout', '-qb', f'merge-{index}', base)
+                    git('merge', '-q', '--no-ff', '-m', 'Synthetic merge', head)
+                    merge = git('rev-parse', 'HEAD')
+                    target = root / f'checkout-{index}'
+                    git('clone', '-q', '--depth=2', '-b', f'merge-{index}', source.as_uri(), str(target))
+                    self.assertEqual(git('rev-parse', '--is-shallow-repository', cwd=target), 'true')
+                    self.assertEqual(git('rev-list', '--count', 'HEAD', cwd=target), '3')
+                    missing = subprocess.run(['git', 'cat-file', '-e', stale_base], cwd=target, capture_output=True)
+                    self.assertNotEqual(missing.returncode, 0)
+                    helper = target / script.relative_to(ROOT)
+                    helper.parent.mkdir(parents=True, exist_ok=True)
+                    helper.write_bytes(script.read_bytes())
+                    output = root / 'github-output'
+
+                    def plan(trigger, pr_head):
+                        output.write_text('')
+                        return subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', plan_step['run']],
+                                              cwd=target, capture_output=True, text=True,
+                                              env={'GITHUB_SHA': trigger, 'PR_HEAD': pr_head,
+                                                   'BASE_SHA': stale_base, 'GITHUB_OUTPUT': str(output)})
+
+                    result = plan(merge, head)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(), 'setup=' + expected + '\n')
+                    for trigger, pr_head in ((head, head), (merge, base)):
+                        result = plan(trigger, pr_head)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(output.read_text(), '')

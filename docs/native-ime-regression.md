@@ -46,7 +46,9 @@ The setup cases also run daily at 19:17 UTC and on PRs that change the setup
 boundary. Each case gets a clean Ubuntu 24.04 runner. Editor-only PRs run the
 editor regression without scheduling the setup matrix. PRs and dispatches
 that run the Ubuntu editor regression also run the existing Windows job.
-Same-repository PRs test their head SHA. Fork PRs use the synthetic merge SHA.
+Setup selection compares the synthetic merge to its first parent after checking
+that its second parent matches the PR head. Same-repository PRs test their head
+SHA. Fork PRs use the synthetic merge SHA.
 
 1. Run **Build daily E2E OS runtime** from `main` to establish the first
    verified Native IME digest. Leave `NATIVE_IME_RUNTIME_ENABLED` unset during
@@ -73,10 +75,11 @@ Same-repository PRs test their head SHA. Fork PRs use the synthetic merge SHA.
    the three run IDs with attempts. The verifier reads the repository's
    Actions API for the exact attempts and downloads the named artifacts by
    their published checksums. It checks job outcomes, the promotion receipt,
-   comparison revision, and PR origins. Both origin checks require editor-only
-   changes from a trusted main base, including on the actual PR merge. The
-   verifier replays the recorded PR placement and prediction evidence with the
-   existing thresholds. It emits an approval artifact only after all checks pass.
+   comparison revision, and PR origins using the hosted merge parents. Both
+   origin checks require editor-only changes from a trusted main base, including
+   on the actual PR merge. The verifier replays the recorded PR placement and
+   prediction evidence with the existing thresholds. It emits an approval artifact
+   only after all checks pass.
 5. Review that approval artifact and record its `schema`, `image`,
    `pointerDigest`, `runs` and `verification` fields in
    `.github/container/native-ime-qualification.json` on trusted `main`.

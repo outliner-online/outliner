@@ -153,17 +153,16 @@ def verify_promotion_receipt(receipt, result, record, key):
 
 def preview_origin(record, identity, fork):
     head = identity["head"]
-    base = identity["base"]
     checkout = identity["checkout"]
     merge = identity["triggerMerge"]
     repo = record["head_repository"]["full_name"]
     require(identity["headRepository"] == repo and (repo != REPO) == fork
             and (not fork or record["head_repository"]["fork"] is True)
             and identity["baseRepository"] == REPO and identity["baseRef"] == "main"
-            and all(SHA.fullmatch(sha) for sha in (head, base, checkout, merge))
+            and all(SHA.fullmatch(sha) for sha in (head, identity["base"], checkout, merge))
             and record["head_sha"] in (head, merge), "Wrong PR origin or tested revision")
     require(checkout == (merge if fork else head), "Preview checkout disagrees with the tested PR revision")
-    return head, base, checkout, merge
+    return head, checkout, merge
 
 
 def verify_editor_changes(changes, base):
@@ -175,12 +174,14 @@ def verify_editor_changes(changes, base):
 
 
 def verify_preview_revision(api, record, identity, fork):
-    head, base, checkout, merge = preview_origin(record, identity, fork)
+    head, checkout, merge = preview_origin(record, identity, fork)
+    commit = api.get("/git/commits/" + merge)
+    parents = [parent["sha"] for parent in commit["parents"]]
+    require(commit["sha"] == merge and len(parents) == 2 and parents[1] == head and SHA.fullmatch(parents[0]),
+            "Preview workflow did not start from the PR merge")
+    base = parents[0]
     require(api.get(f"/compare/{base}...main?per_page=1")["merge_base_commit"]["sha"] == base,
             "Preview PR must be based on trusted main")
-    commit = api.get("/git/commits/" + merge)
-    require(commit["sha"] == merge and [parent["sha"] for parent in commit["parents"]] == [base, head],
-            "Preview workflow did not start from the PR merge")
     for sha in {head, merge}:
         verify_editor_changes(api.get(f"/compare/{base}...{sha}?per_page=1"), base)
     return checkout

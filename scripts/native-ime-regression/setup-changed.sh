@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# The PR checkout is GitHub's synthetic merge. Compare its effective change to its base.
+# Compare the synthetic merge to its first parent, which is present at depth two.
 set -euo pipefail
-base=${1:?}
-merge=${2:?}
-[[ "$base" =~ ^[0-9a-f]{40}$ && "$merge" =~ ^[0-9a-f]{40}$ ]]
-test "$(git rev-parse HEAD)" = "$merge"
-git merge-base --is-ancestor "$base" "$merge"
+merge=${1:?}
+head=${2:?}
+[[ "$merge" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]]
+parents=$(git rev-list --parents -n 1 HEAD)
+read -r checkout base second extra <<< "$parents"
+if [[ "$checkout" != "$merge" || ! "$base" =~ ^[0-9a-f]{40}$ || "$second" != "$head" || -n "$extra" ]]; then
+  echo 'Expected the workflow merge checkout with the PR head as its second parent' >&2
+  exit 1
+fi
 status=0
 git diff --quiet "$base" "$merge" -- \
   scripts/poc/native-ime/setup.sh scripts/poc/native-ime/test-setup.sh \

@@ -46,7 +46,7 @@ class HostedEvidence(unittest.TestCase):
         identity = dict(head=HEAD, base=BASE, checkout=MERGE, triggerMerge=MERGE,
                         headRepository="fork/outliner", baseRepository=r.REPO, baseRef="main")
         record = dict(head_sha=HEAD, head_repository=dict(full_name="fork/outliner", fork=True))
-        self.assertEqual(hosted.preview_origin(record, identity, True), (HEAD, BASE, MERGE, MERGE))
+        self.assertEqual(hosted.preview_origin(record, identity, True), (HEAD, MERGE, MERGE))
         with self.assertRaises(r.ProtocolError):
             hosted.preview_origin(record, identity, False)
         with self.assertRaises(r.ProtocolError):
@@ -60,6 +60,34 @@ class HostedEvidence(unittest.TestCase):
         changes["files"].append(dict(filename=".github/workflows/native-ime-regression.yml", status="modified"))
         with self.assertRaisesRegex(r.ProtocolError, "only editor sources"):
             hosted.verify_editor_changes(changes, BASE)
+
+    def test_preview_uses_trusted_merge_parents_when_event_base_is_stale(self):
+        identity = dict(head=HEAD, base="f" * 40, triggerMerge=MERGE, baseRepository=r.REPO, baseRef="main")
+        changes = dict(status="ahead", merge_base_commit=dict(sha=BASE),
+                       files=[dict(filename="client/src/lib/Cursor.ts", status="modified")])
+        commit_path = "/git/commits/" + MERGE
+        main_path = f"/compare/{BASE}...main?per_page=1"
+        head_path = f"/compare/{BASE}...{HEAD}?per_page=1"
+        merge_path = f"/compare/{BASE}...{MERGE}?per_page=1"
+        responses = {
+            commit_path: dict(sha=MERGE, parents=[dict(sha=BASE), dict(sha=HEAD)]),
+            main_path: dict(merge_base_commit=dict(sha=BASE)),
+            head_path: changes,
+            merge_path: changes,
+        }
+        for repo, fork, checkout in ((r.REPO, False, HEAD), ("fork/outliner", True, MERGE)):
+            record = dict(head_sha=HEAD, head_repository=dict(full_name=repo, fork=fork))
+            origin = dict(identity, headRepository=repo, checkout=checkout)
+            self.assertEqual(hosted.verify_preview_revision(responses, record, origin, fork), checkout)
+            for path, value, failure in (
+                (commit_path, dict(sha=MERGE, parents=[dict(sha=BASE), dict(sha="9" * 40)]), "PR merge"),
+                (main_path, dict(merge_base_commit=dict(sha="f" * 40)), "trusted main"),
+                (head_path, dict(changes, status="diverged"), "only editor sources"),
+                (merge_path, dict(changes, files=[dict(filename="scripts/poc/native-ime/setup.sh", status="modified")]),
+                 "only editor sources"),
+            ):
+                with self.subTest(fork=fork, path=path), self.assertRaisesRegex(r.ProtocolError, failure):
+                    hosted.verify_preview_revision(dict(responses, **{path: value}), record, origin, fork)
 
     def test_receipt_must_bind_exact_image_pointer_and_attempt(self):
         result = dict(image=IMAGE, pointerDigest=POINTER, sourceCommit=HEAD)
