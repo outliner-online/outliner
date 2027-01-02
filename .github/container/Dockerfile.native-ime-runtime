@@ -1,0 +1,12 @@
+FROM ubuntu:24.04
+
+# Setup uses a disposable Git root for its venv, driver and installation evidence.
+# The application and observer source are supplied by the consumer checkout.
+COPY setup.sh install-runtime.sh verify-chrome-versions.sh /tmp/native-ime-build/
+RUN bash /tmp/native-ime-build/install-runtime.sh
+
+ENV IME_RUNTIME_DIR=/opt/native-ime/work/native-ime \
+    IME_CHROME_BINARY=/opt/chrome-for-testing/chrome-linux64/chrome \
+    CHROMEDRIVER=/opt/chrome-for-testing/chromedriver-linux64/chromedriver \
+    IME_CONTAINER_CHROME=1
+WORKDIR /github/workspace

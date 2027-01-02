@@ -5,13 +5,164 @@
 copy of the revision under test. It runs on relevant pull requests and manual dispatch,
 never against the archived PoC application pin.
 
-Both jobs record the application revision separately from the harness revision.
+The Ubuntu and Windows jobs record the application revision separately from the harness revision.
 `verify-served-revision.mjs` compares the bytes Vite actually serves with the checkout's
 `HEAD` for eight source files: `GlobalTextArea.svelte`, `KeyEventHandler.ts`, `Cursor.ts`,
 `CursorTextUtils.ts`, `EditorOverlay.svelte`, `OutlinerItem.svelte`,
 `compositionTextareaLayout.ts` and `EditorOverlayStore.svelte.ts`. It also requires
 clean tracked application source trees.
 Missing identity, assertions or required observations fail the job.
+
+## Ubuntu runtime and rollout (#6343)
+
+The scheduled and manually dispatched **Build daily E2E OS runtime** workflow on
+`outliner-online/outliner:main` publishes separate candidate tags for Playwright and
+Native IME through the same publisher. Native IME uses Ubuntu 24.04, Mozilla's
+desktop Firefox deb, Fcitx5/Mozc, X11, Noto CJK fonts, and the compiler and libraries
+for the Fcitx observer. Chrome for Testing Stable and its matching driver come
+from the same release. The image contains neither an application checkout nor
+a compiled observer. The image runs each desktop session as an unprivileged
+user, as required by Mozc.
+
+The producer pulls the exact Native IME candidate digest and verifies it with
+networking disabled. Firefox exercises the live selection observer and
+negative controls on the reference textarea, and Chrome exercises a real
+native prediction on that textarea. A deliberately invalid Firefox executable
+must fail. The producer retains the evidence and promotes the digest through
+`native-ime-runtime-good-v1` only after the browser proof passes. The regular
+Playwright producer continues to use `e2e-runtime-good-v1`. Either pointer
+keeps its prior digest when its own candidate fails.
+
+The native workflow offers four Ubuntu dispatch modes.
+
+| Mode      | Ubuntu editor regression                             | Clean Ubuntu setup cases |
+| --------- | ---------------------------------------------------- | ------------------------ |
+| `auto`    | Direct during bootstrap, verified image after opt-in | All four                 |
+| `compare` | Direct and verified image at the same selected SHA   |                          |
+| `direct`  | Direct setup                                         |                          |
+| `setup`   |                                                      | All four                 |
+
+The setup cases also run daily at 19:17 UTC and on PRs that change the setup
+boundary. Each case gets a clean Ubuntu 24.04 runner. Editor-only PRs run the
+editor regression without scheduling the setup matrix. PRs and dispatches
+that run the Ubuntu editor regression also run the existing Windows job.
+Same-repository PRs test their head SHA. Fork PRs use the synthetic merge SHA.
+
+1. Run **Build daily E2E OS runtime** from `main` to establish the first
+   verified Native IME digest. Leave `NATIVE_IME_RUNTIME_ENABLED` unset during
+   bootstrap. Image build logs identify the failed acquisition, extraction or
+   verification stage and include HTTP status for browser and driver downloads. The Chrome
+   version check reports the expected Stable release and the version reported
+   by each executable. Each four-component version must match exactly.
+2. Dispatch **Native IME regression** with `ubuntu=compare` on trusted `main` at
+   the revision to qualify. The comparison artifact records checkout and served
+   files, the resolved digest, conversion panel coordinates and displacement,
+   prediction coordinates at map/release/dwell, and both job outcomes. Each lane
+   must pass its existing tolerance and verdict checks. Absolute coordinates
+   can differ across browser builds. Missing, mismatched, or failed evidence
+   fails the comparison.
+3. Enable `NATIVE_IME_RUNTIME_PR_PREVIEW` for ordinary PR qualification.
+   Run one same-repository and one fork editor-only PR based on current
+   `main`. Both must run `ubuntu-firefox-fcitx5-preview` (named with the trigger SHA) through their normal
+   `pull_request` events and skip the setup matrix. The required check follows
+   the existing qualified image throughout preview. During initial bootstrap
+   it follows the direct lane. Candidate resolution and execution run separately
+   and a failed preview cannot replace the required verdict.
+4. Dispatch **Verify Native IME qualification** from first-party `main` with
+   the full image reference, the comparison artifact's pointer digest, and
+   the three run IDs with attempts. The verifier reads the repository's
+   Actions API for the exact attempts and downloads the named artifacts by
+   their published checksums. It checks job outcomes, the promotion receipt,
+   comparison revision, and PR origins. Both origin checks require editor-only
+   changes from a trusted main base, including on the actual PR merge. The
+   verifier replays the recorded PR placement and prediction evidence with the
+   existing thresholds. It emits an approval artifact only after all checks pass.
+5. Review that approval artifact and record its `schema`, `image`,
+   `pointerDigest`, `runs` and `verification` fields in
+   `.github/container/native-ime-qualification.json` on trusted `main`.
+   The file starts as `null`. Enable `NATIVE_IME_RUNTIME_ENABLED` only after
+   the record is available. The active resolver matches the recorded image,
+   pointer and evidence attempts against the successful verifier's Actions
+   job identity. It then reads the approved registry index by digest. The
+   verifier checks the qualification key before recording a success. New
+   candidates use the daily pointer only in preview
+   and comparison. Keep the active flag and approved record in place while
+   qualifying a replacement. Preview evidence must be available during
+   qualification. After successful qualification, active resolution uses Actions
+   run and job records, so routine artifact expiration does not retire the
+   approved runtime.
+
+Ubuntu jobs derive the absolute evidence directory from the checkout's
+physical path inside the runner, including inside the image container. The
+browser, verdict, and PR staging steps use that directory. Uploads and the
+comparison use the matching checkout-relative evidence paths.
+
+The two resolvers run code checked out from `outliner-online/outliner:main`.
+Their job tokens have read access to Actions results, repository source and
+packages. The image jobs authenticate to the literal
+`ghcr.io/outliner-online/outliner` with separate read tokens and check out the
+tested revisions with credential persistence disabled. Preview requires a
+successful first-party main producer attempt with a promotion receipt for the
+exact OCI index and image digests. Registry labels alone cannot admit a Native
+IME image. Package ACLs still govern who can change or delete registry tags.
+A forged or deleted candidate pointer can cause a preview failure while the
+approved workflow continues using its independent immutable index. Each promoted
+Native IME index also has a run-and-attempt tag to keep it available by digest
+when the candidate pointer moves.
+
+A passing image admission proves the desktop runtime can emit native input and
+candidate evidence. The editor verdict remains separate, including any existing
+prediction-panel failure.
+
+### Isolated image verification
+
+From this checkout, a reviewer with Docker access can build and exercise the
+production reference and failed-launch controls without a registry push or host
+package installation. Stage a separate readable scratch checkout when the
+original is private. The staging script copies only the probe source and a
+local HEAD marker. The mount contains no original Git config, history, remotes,
+environment files or credentials. The helper gives only the new mount trees
+readable and traversable modes, including the positive and negative evidence
+mounts under a private scratch parent. The original checkout keeps its permissions.
+
+```bash
+scratch=$(mktemp -d)
+bash scripts/ci/prepare-native-ime-probe-checkout.sh \
+  "$scratch/probe-checkout" "$scratch/evidence" "$scratch/failed"
+bash scripts/ci/prepare-native-ime-context.sh "$scratch/context"
+docker build --platform linux/amd64 --no-cache -t outliner-native-ime-local "$scratch/context"
+docker build -t outliner-native-ime-broken -f - "$scratch/context" <<'EOF'
+FROM outliner-native-ime-local
+ENV IME_FIREFOX_BINARY=/bin/true
+EOF
+local_digest=$(docker image inspect --format '{{.Id}}' outliner-native-ime-local)
+broken_digest=$(docker image inspect --format '{{.Id}}' outliner-native-ime-broken)
+test "$local_digest" != "$broken_digest"
+run_probe() {
+  local evidence="$1" digest="$2"
+  docker run --rm --network none --shm-size=1g \
+    -e "GITHUB_SHA=$(git rev-parse HEAD)" -e GITHUB_RUN_ID=1 -e GITHUB_RUN_ATTEMPT=1 \
+    -e GITHUB_EVENT_NAME=workflow_dispatch -e GITHUB_REF=refs/heads/main \
+    -e GITHUB_REPOSITORY=outliner-online/outliner \
+    -e GITHUB_WORKFLOW_REF=outliner-online/outliner/.github/workflows/e2e-runtime.yml@refs/heads/main \
+    -e "IME_RUNTIME_IMAGE=ghcr.io/outliner-online/outliner@$digest" \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/github/workspace \
+    -e PYTHONDONTWRITEBYTECODE=1 -e IME_ARTIFACTS=/evidence \
+    -v "$scratch/probe-checkout:/github/workspace:ro" -v "$evidence:/evidence" \
+    "$digest" bash scripts/native-ime-regression/ubuntu/probe-runtime.sh
+}
+run_probe "$scratch/evidence" "$local_digest"
+test -s "$scratch/evidence/proof.json"
+if run_probe "$scratch/failed" "$broken_digest"; then
+  echo 'Broken candidate unexpectedly passed' >&2
+  exit 1
+fi
+test ! -e "$scratch/failed/proof.json"
+```
+
+The local image ID is a stand-in for the producer's registry manifest digest
+in this isolated proof. The scratch marker identifies the source revision for
+diagnostics. Use the trusted hosted evidence for promotion and qualification.
 
 ## First prediction in Chrome and Firefox (#6180)
 

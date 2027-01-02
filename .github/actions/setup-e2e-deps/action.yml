@@ -3,10 +3,11 @@ description: >-
   Restores checkout npm dependencies and pinned Firebase tools. The prebuilt
   route verifies OS tools and locked browser revisions without OS acquisition;
   direct remains available to independent infrastructure regression callers.
+  Native IME prepares application dependencies for an already verified desktop runtime.
 
 inputs:
   runtime:
-    description: 'direct or prebuilt (requires the reviewed immutable runtime)'
+    description: 'direct, prebuilt or native-ime (application dependencies only)'
     default: 'direct'
   browser:
     description: 'Playwright browser to prepare: chromium or firefox.'
@@ -42,6 +43,10 @@ runs:
             node scripts/ci/verify-e2e-runtime.cjs --manifest
             os_hash=$(sha256sum /etc/os-release | cut -d' ' -f1)
             echo "suffix=-prebuilt-${E2E_RUNTIME_IMAGE##*@}-$(node -p 'process.version')-$(uname -m)-${os_hash}" >> "$GITHUB_OUTPUT"
+            ;;
+          native-ime)
+            os_hash=$(sha256sum /etc/os-release | cut -d' ' -f1)
+            echo "suffix=-native-ime-${IME_RUNTIME_IMAGE##*@}-$(node -p 'process.version')-$(uname -m)-${os_hash}" >> "$GITHUB_OUTPUT"
             ;;
           *) echo 'Unsupported E2E runtime' >&2; exit 64 ;;
         esac

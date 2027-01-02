@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { condition, interpolate } from "./helpers/workflow-harness";
 
 /** @feature ENV-8a37d29f
  * Source: docs/dev-features/env-ci-container-package-read-8a37d29f.yaml
@@ -46,7 +47,44 @@ describe("CI test container least-privilege package access", () => {
         const producer = workflow("build-container.yml");
         expect(producer.env.REGISTRY).toBe("ghcr.io");
         expect(producer.env.IMAGE_NAME).toBe("${{ github.repository }}");
-        expect(producer.jobs["build-and-push"].permissions.packages).toBe("write");
+        expect(producer.jobs.publish.permissions.packages).toBe("write");
         expect(workflow("ci.yml").permissions.packages).toBe("write");
+    });
+
+    it("verifies PR builds locally with no registry login or package write permission", () => {
+        const { jobs } = workflow("build-container.yml");
+        const pr = jobs["build-and-push"];
+        const context = { github: { event_name: "pull_request" } };
+        const status = { failed: false, cancelled: false };
+        expect(condition(pr.if, context, status)).toBe(true);
+        expect(condition(jobs.publish.if, context, status)).toBe(false);
+        expect(pr.permissions).toEqual({ contents: "read" });
+        expect(JSON.stringify(pr.steps)).not.toMatch(/docker\/login-action|GITHUB_TOKEN/);
+        expect(pr.steps.map((step: { name: string; }) => step.name)).toEqual([
+            "Checkout repository",
+            "Extract metadata (tags, labels) for Docker",
+            "Exercise bounded OS-package acquisition",
+            "Build test container",
+            "Verify required OS tools in the built image",
+        ]);
+        const build = pr.steps[3];
+        expect(interpolate(build.with.push, context)).toBe(false);
+        expect(interpolate(build.with.load, context)).toBe(true);
+    });
+
+    it.each(["push", "workflow_dispatch"])("preserves trusted publication on %s", event_name => {
+        const { jobs } = workflow("build-container.yml");
+        const pr = jobs["build-and-push"];
+        const publish = jobs.publish;
+        const context = { github: { event_name } };
+        const status = { failed: false, cancelled: false };
+        expect(condition(pr.if, context, status)).toBe(false);
+        expect(condition(publish.if, context, status)).toBe(true);
+        expect(publish.permissions).toEqual({ contents: "read", packages: "write" });
+        const [checkout, login, metadata, acquisition, build] = publish.steps;
+        expect([checkout, metadata, acquisition, build]).toEqual(pr.steps.slice(0, 4));
+        expect(login.uses).toBe("docker/login-action@v4");
+        expect(interpolate(build.with.push, context)).toBe(true);
+        expect(interpolate(build.with.load, context)).toBe(false);
     });
 });

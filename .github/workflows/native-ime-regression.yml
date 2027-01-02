@@ -5,11 +5,29 @@ name: Native IME regression
 # PoC application pin). Ubuntu covers Firefox + Fcitx5 candidate placement (AS-002); Windows
 # covers Firefox + Microsoft Japanese IME editing outcomes (AS-003).
 on:
+  schedule:
+    - cron: '17 19 * * *'
   workflow_dispatch:
+    inputs:
+      ubuntu:
+        description: Ubuntu verification mode
+        type: choice
+        default: auto
+        options: [auto, compare, direct, setup]
   pull_request:
     paths:
       - '.github/workflows/native-ime-regression.yml'
+      - '.github/workflows/native-ime-qualification.yml'
+      - '.github/workflows/e2e-runtime.yml'
+      - '.github/actions/publish-runtime-candidate/**'
       - 'scripts/native-ime-regression/**'
+      - '.github/actions/native-ime-ubuntu/**'
+      - '.github/actions/setup-e2e-deps/**'
+      - '.github/container/Dockerfile.native-ime-runtime'
+      - '.github/container/native-ime-qualification.json'
+      - 'scripts/ci/e2e-runtime-registry.py'
+      - 'scripts/ci/native_ime_hosted.py'
+      - 'scripts/ci/prepare-native-ime-context.sh'
       - 'scripts/poc/native-ime/**'
       - 'scripts/poc/windows-native-ime/**'
       - 'scripts/poc/windows-linux-backend/**'
@@ -26,7 +44,28 @@ permissions:
   contents: read
 
 jobs:
+  plan-ubuntu:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      setup: ${{ steps.paths.outputs.setup }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the effective PR change at the setup boundary
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/native-ime-regression/setup-changed.sh "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   ubuntu-firefox-setup-regression:
+    needs: plan-ubuntu
+    if: >-
+      !cancelled() && (github.event_name == 'schedule' || needs.plan-ubuntu.outputs.setup == 'true'
+      || (github.event_name == 'workflow_dispatch' && (inputs.ubuntu == 'auto' || inputs.ubuntu == 'setup')))
     name: Ubuntu Firefox setup (${{ matrix.case }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -38,6 +77,8 @@ jobs:
       IME_ARTIFACTS: ${{ github.workspace }}/job_logs/native-ime-setup/${{ matrix.case }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Exercise the production setup package boundary
         run: bash scripts/poc/native-ime/test-setup.sh '${{ matrix.case }}'
       - name: Upload setup evidence
@@ -49,25 +90,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  ubuntu-firefox-fcitx5:
+  select-ubuntu-revision:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.ubuntu != 'setup')
     runs-on: ubuntu-24.04
-    concurrency:
-      group: native-ime-ubuntu-${{ github.head_ref || github.ref_name }}
-      cancel-in-progress: true
-    timeout-minutes: 60
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.revision.outputs.ref }}
+      mode: ${{ steps.mode.outputs.mode }}
     env:
-      IME_ARTIFACTS: ${{ github.workspace }}/job_logs/native-ime-regression/ubuntu
-      IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Select Linux pull request revision
         id: revision
-        if: github.event_name == 'pull_request'
         env:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [[ "$EVENT" != pull_request ]]; then
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$PR_HEAD" == "$EXPECTED_HEAD" ]]
           if [[ "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" ]]; then
             [[ "$HEAD_FORK" == false ]]
@@ -79,91 +124,211 @@ jobs:
             revision=$GITHUB_SHA
           fi
           echo "ref=$revision" >> "$GITHUB_OUTPUT"
-          echo "EXPECTED_HEAD=$revision" >> "$GITHUB_ENV"
+
+      - name: Select Ubuntu runtime lane
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED_MODE: ${{ inputs.ubuntu }}
+          IMAGE_ENABLED: ${{ vars.NATIVE_IME_RUNTIME_ENABLED }}
+          IMAGE_PR_PREVIEW: ${{ vars.NATIVE_IME_RUNTIME_PR_PREVIEW }}
+        run: |
+          case "$REQUESTED_MODE" in
+            compare|direct) mode=$REQUESTED_MODE ;;
+            auto|'')
+              if [[ "$IMAGE_ENABLED" == true ]]; then
+                mode=image
+                if [[ "$EVENT" == pull_request && "$IMAGE_PR_PREVIEW" == true ]]; then
+                  mode=image-preview
+                fi
+              elif [[ "$EVENT" == pull_request && "$IMAGE_PR_PREVIEW" == true ]]; then
+                mode=preview
+              else
+                mode=direct
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+
+  resolve-native-ime:
+    needs: select-ubuntu-revision
+    if: contains(fromJSON('["image", "image-preview"]'), needs.select-ubuntu-revision.outputs.mode)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &native_ime_resolution_permissions
+      contents: read
+      packages: read
+      actions: read
+    env:
+      REQUIRE_QUALIFIED: 'true'
+    outputs: &native_ime_resolution
+      digest: ${{ steps.runtime.outputs.digest }}
+      resolution: ${{ steps.runtime.outputs.resolution }}
+    steps: &resolve_native_ime
+      # This job runs only first-party resolver code before handling the read token.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.revision.outputs.ref }}
-      - name: Record execution identity
-        run: |
-          mkdir -p "$IME_ARTIFACTS"
-          head=$(git rev-parse HEAD)
-          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
-          echo "$head" > "$IME_ARTIFACTS/checkout-sha.txt"
-          echo "$IME_RUN_URL" > "$IME_ARTIFACTS/run-url.txt"
-          cat /etc/os-release > "$IME_ARTIFACTS/os-release.txt"
-      - name: Served identity verifier controls
-        run: node --test scripts/native-ime-regression/{linux-checkout,verify-served-revision}.test.mjs
-      - name: Verdict unit controls
-        working-directory: scripts/native-ime-regression/ubuntu
-        run: python3 -m unittest discover -p 'test_*.py' -v
-      - name: Install native Firefox, Fcitx5 and Mozc
-        run: bash scripts/poc/native-ime/setup.sh
-      - name: Install native observer build dependencies
-        run: sudo apt-get install -y g++ pkg-config libfcitx5core-dev nlohmann-json3-dev
-      - name: Verify native selection observer and live controls
-        run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
-          status=0
-          echo "AC_TEST_START fcitx5-mozc-reference $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
-          IME_ARTIFACTS="$IME_ARTIFACTS/selection-preflight" bash scripts/native-ime-regression/ubuntu/run.sh --check-selection || status=$?
-          after=$(git rev-parse HEAD)
-          [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
-          if (( status != 0 )); then exit "$status"; fi
-          details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py fcitx5-mozc-reference "$after" "$IME_ARTIFACTS")
-          echo "AC_TEST_PASS fcitx5-mozc-reference $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
-      - name: Prepare application runtime
-        uses: ./.github/actions/setup-e2e-deps
-      - name: Build and start the application under test
+          repository: outliner-online/outliner
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Resolve the verified Native IME digest
+        id: runtime
         env:
-          CI: 'true'
-          NODE_ENV: test
-          TEST_ENV: localhost
-          DISABLE_POSTHOG: 'true'
-          VITE_DISABLE_FLUID_TELEMETRY: 'true'
+          GH_TOKEN: ${{ github.token }}
         run: |
-          (cd server && npm run build)
-          bash scripts/ci-e2e-start.sh
-      - name: Verify the served application revision
-        id: served
-        run: node scripts/native-ime-regression/verify-served-revision.mjs . http://127.0.0.1:7090 "$IME_ARTIFACTS/application-identity.json"
-      - name: Native Firefox/Fcitx5 placement regression
+          args=(resolve --native-ime)
+          if [[ "$REQUIRE_QUALIFIED" == true ]]; then args+=(--require-qualified); fi
+          python3 -I scripts/ci/e2e-runtime-registry.py "${args[@]}"
+
+  resolve-native-ime-preview:
+    needs: select-ubuntu-revision
+    if: contains(fromJSON('["preview", "image-preview", "compare"]'), needs.select-ubuntu-revision.outputs.mode)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *native_ime_resolution_permissions
+    env:
+      REQUIRE_QUALIFIED: 'false'
+    outputs: *native_ime_resolution
+    steps: *resolve_native_ime
+
+  ubuntu-firefox-fcitx5-direct:
+    needs: select-ubuntu-revision
+    if: contains(fromJSON('["direct", "preview", "compare"]'), needs.select-ubuntu-revision.outputs.mode)
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: native-ime-ubuntu-direct-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 60
+    env:
+      IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      IME_RUN_IDENTITY: ${{ github.run_id }}-${{ github.run_attempt }}
+      EXPECTED_HEAD: ${{ needs.select-ubuntu-revision.outputs.sha }}
+      IME_MODE: direct
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: ./.github/actions/native-ime-ubuntu
+
+  ubuntu-firefox-fcitx5-image:
+    needs: [select-ubuntu-revision, resolve-native-ime]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: native-ime-ubuntu-image-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/outliner-online/outliner@${{ needs.resolve-native-ime.outputs.digest }}
+      options: --shm-size=1g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      IME_RUN_IDENTITY: ${{ github.run_id }}-${{ github.run_attempt }}
+      EXPECTED_HEAD: ${{ needs.select-ubuntu-revision.outputs.sha }}
+      IME_MODE: image
+      IME_RUNTIME_IMAGE: ghcr.io/outliner-online/outliner@${{ needs.resolve-native-ime.outputs.digest }}
+      IME_RUNTIME_RESOLUTION: ${{ needs.resolve-native-ime.outputs.resolution }}
+    steps: &native_ime_checkout
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: ./.github/actions/native-ime-ubuntu
+
+  ubuntu-firefox-fcitx5-preview:
+    name: ${{ github.event_name == 'pull_request' && format('ubuntu-firefox-fcitx5-preview ({0})', github.sha) || 'ubuntu-firefox-fcitx5-preview' }}
+    needs: [select-ubuntu-revision, resolve-native-ime-preview]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: native-ime-ubuntu-preview-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/outliner-online/outliner@${{ needs.resolve-native-ime-preview.outputs.digest }}
+      options: --shm-size=1g
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      IME_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      IME_RUN_IDENTITY: ${{ github.run_id }}-${{ github.run_attempt }}
+      EXPECTED_HEAD: ${{ needs.select-ubuntu-revision.outputs.sha }}
+      IME_MODE: image
+      IME_ARTIFACT_LANE: preview
+      IME_RUNTIME_IMAGE: ghcr.io/outliner-online/outliner@${{ needs.resolve-native-ime-preview.outputs.digest }}
+      IME_RUNTIME_RESOLUTION: ${{ needs.resolve-native-ime-preview.outputs.resolution }}
+    steps: *native_ime_checkout
+
+  # Keep the existing check authoritative even when a selected lane cannot start.
+  ubuntu-firefox-fcitx5:
+    if: >-
+      always() && (github.event_name == 'pull_request'
+      || (github.event_name == 'workflow_dispatch' && inputs.ubuntu != 'setup'))
+    needs: [select-ubuntu-revision, resolve-native-ime, ubuntu-firefox-fcitx5-direct, ubuntu-firefox-fcitx5-image,
+            resolve-native-ime-preview, ubuntu-firefox-fcitx5-preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the selected native regression verdict
+        env:
+          MODE: ${{ needs.select-ubuntu-revision.outputs.mode }}
+          DIRECT_RESULT: ${{ needs.ubuntu-firefox-fcitx5-direct.result }}
+          RESOLVER_RESULT: ${{ needs.resolve-native-ime.result }}
+          IMAGE_RESULT: ${{ needs.ubuntu-firefox-fcitx5-image.result }}
+          PREVIEW_RESOLVER_RESULT: ${{ needs.resolve-native-ime-preview.result }}
+          PREVIEW_RESULT: ${{ needs.ubuntu-firefox-fcitx5-preview.result }}
         run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
-          status=0
-          echo "AC_TEST_START firefox-native $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
-          bash scripts/native-ime-regression/ubuntu/run.sh || status=$?
-          after=$(git rev-parse HEAD)
-          [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
-          if (( status != 0 )); then exit "$status"; fi
-          details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py firefox-native "$after" "$IME_ARTIFACTS")
-          echo "AC_TEST_PASS firefox-native $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
-      - name: Native first prediction in Firefox and Google Chrome
-        if: always() && steps.served.outcome == 'success'
-        run: |
-          failed=0
-          for browser in firefox chrome; do
-            IME_ARTIFACTS="$IME_ARTIFACTS/$browser" bash scripts/native-ime-regression/ubuntu/run.sh --prediction "$browser" || failed=1
-          done
-          exit "$failed"
-      - name: Verdict and report
+          printf 'Native IME mode=%s direct=%s resolver=%s image=%s preview-resolver=%s preview=%s\n' \
+            "$MODE" "$DIRECT_RESULT" "$RESOLVER_RESULT" "$IMAGE_RESULT" "$PREVIEW_RESOLVER_RESULT" "$PREVIEW_RESULT"
+          case "$MODE" in
+            direct|preview) [[ "$DIRECT_RESULT" == success ]] ;;
+            image|image-preview) [[ "$RESOLVER_RESULT" == success && "$IMAGE_RESULT" == success ]] ;;
+            compare) [[ "$DIRECT_RESULT" == success && "$PREVIEW_RESOLVER_RESULT" == success && "$PREVIEW_RESULT" == success ]] ;;
+            *) exit 1 ;;
+          esac
+
+  compare-ubuntu:
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.ubuntu == 'compare'
+    needs: [select-ubuntu-revision, resolve-native-ime-preview, ubuntu-firefox-fcitx5-direct, ubuntu-firefox-fcitx5-preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download both runs, including failed native verdicts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: native-ime-ubuntu-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-ime-comparison
+      - name: Compare immutable runtime, served revision and native browser evidence
         if: always()
-        run: python3 scripts/native-ime-regression/report.py ubuntu "$IME_ARTIFACTS"
-      - name: Upload evidence
+        env:
+          EXPECTED_HEAD: ${{ needs.select-ubuntu-revision.outputs.sha }}
+          EXPECTED_IMAGE: ghcr.io/outliner-online/outliner@${{ needs.resolve-native-ime-preview.outputs.digest }}
+          DIRECT_OUTCOME: ${{ needs.ubuntu-firefox-fcitx5-direct.result }}
+          IMAGE_OUTCOME: ${{ needs.ubuntu-firefox-fcitx5-preview.result }}
+        run: python3 scripts/native-ime-regression/ubuntu/compare-runtimes.py native-ime-comparison
+      - name: Upload comparison report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-ime-ubuntu-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            job_logs/native-ime-regression/
-            server/logs/
+          name: native-ime-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-ime-comparison/comparison.json
           if-no-files-found: error
-          retention-days: 30
 
   windows-firefox-microsoft-ime:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.ubuntu != 'setup')
     runs-on: windows-2025
     # A long native run is queued rather than cancelled by a newer push, so its evidence completes.
     concurrency:

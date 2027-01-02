@@ -15,7 +15,7 @@ def main():
     options = Options()
     options.binary_location = os.environ.get("IME_FIREFOX_BINARY", "/usr/bin/firefox")
     options.set_preference("layout.css.devPixelsPerPx", "1.0")
-    r.driver = webdriver.Firefox(options=options, service=Service(str(r.ROOT / "work/native-ime/geckodriver"),
+    r.driver = webdriver.Firefox(options=options, service=Service(r.GECKODRIVER,
                                                                 log_output=str(r.OUT / "geckodriver.log")))
     controls = []
     try:
@@ -34,6 +34,7 @@ def main():
         samples, _, after = r.compose("reference", "#reference", "observer-preflight", r.reference_line, "cancel", prefix="")
         r.record("observer-preflight-cancel-restores-empty", after["value"] == "")
         r.save("selection-preflight", dict(ok=True, controls=controls, samples=samples, assertions=r.assertions,
+                                           browser=r.driver.capabilities["browserName"], version=r.driver.capabilities["browserVersion"],
                                            sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()))
     except Exception:
         r.save("selection-preflight", dict(ok=False, controls=controls, assertions=r.assertions,

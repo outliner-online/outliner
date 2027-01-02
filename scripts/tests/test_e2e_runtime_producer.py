@@ -54,12 +54,15 @@ class Producer(unittest.TestCase):
                         'npm run github:test:e2e -- --project=basic', 'record-runtime-admission.py']:
             self.assertIn(command, commands)
         self.assertNotRegex(commands, 'apt-get|install-deps|--with-deps')
-        build = next(s for s in steps if s.get('id') == 'build')['with']
+        build = next(s for s in steps if s.get('id') == 'build')
+        self.assertEqual(build['uses'], './.github/actions/publish-runtime-candidate')
+        self.assertEqual(build['with']['runtime'], 'e2e-runtime')
+        publisher = yaml.safe_load((ROOT / '.github/actions/publish-runtime-candidate/action.yml').read_text())
+        build = next(s for s in publisher['runs']['steps'] if s.get('id') == 'build')['with']
         self.assertEqual(build['outputs'], 'type=image,push=true,oci-mediatypes=true')
         self.assertEqual(build['platforms'], 'linux/amd64')
         self.assertIs(build['provenance'], False)
-        self.assertIn(':e2e-runtime-candidate-', build['tags'])
-        self.assertNotIn(r.GOOD, build['tags'])
+        self.assertEqual(build['tags'], '${{ steps.identity.outputs.tag }}')
         dockerfile = (ROOT / '.github/container/Dockerfile.e2e-runtime').read_text()
         self.assertNotIn('npm ci', dockerfile)
         self.assertNotIn('COPY client', dockerfile)
