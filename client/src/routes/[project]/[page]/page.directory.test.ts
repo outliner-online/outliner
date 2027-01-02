@@ -14,7 +14,7 @@ type Directory = { projectId: string; title: string; }[];
 const admission = vi.hoisted(() => ({
     open: vi.fn(),
     directory: [] as Directory,
-    pendingDirectory: undefined as Promise<Directory> | undefined,
+    pendingDirectory: undefined as { response: Promise<Directory>; onRead: () => void; } | undefined,
     directoryFailure: false,
 }));
 
@@ -28,13 +28,26 @@ vi.mock("../../../lib/yjsService.svelte", async importOriginal => ({
 vi.mock("../../../services/projectDirectoryService", () => ({
     listAccessibleProjects: async () => {
         if (admission.directoryFailure) throw new Error("Directory fetch failed");
-        return admission.pendingDirectory ?? admission.directory;
+        const pending = admission.pendingDirectory;
+        if (!pending) return admission.directory;
+        admission.pendingDirectory = undefined;
+        pending.onRead();
+        return pending.response;
     },
 }));
 vi.mock("../../../auth/UserManager", () => ({
     userManager: { getCurrentUser: () => ({ id: "owner", uid: "owner" }), addEventListener: () => () => {} },
 }));
 vi.mock("../../../components/AuthComponent.svelte", () => import("../../../tests/fixtures/AuthComponentProbe.svelte"));
+
+async function startHeldDirectoryRefresh(response: Promise<Directory>) {
+    const started = Promise.withResolvers<void>();
+    admission.pendingDirectory = { response, onRead: started.resolve };
+    const refresh = projectStore.refresh();
+    // The cloud path loads the default project preference before reading the directory.
+    await started.promise;
+    return { refresh };
+}
 
 afterEach(() => {
     cleanup();
@@ -347,8 +360,7 @@ it("keeps a new route grant through an older directory omission and honors a lat
     await projectStore.refresh();
 
     const earlierList = Promise.withResolvers<Directory>();
-    admission.pendingDirectory = earlierList.promise;
-    const earlierRefresh = projectStore.refresh();
+    const { refresh: earlierRefresh } = await startHeldDirectoryRefresh(earlierList.promise);
     const confirmation = Promise.withResolvers<typeof grant>();
     admission.open.mockResolvedValueOnce(grant).mockReturnValue(confirmation.promise);
     setPage({ params: { project: "Private", page: "Tasks" }, url: "/Private/Tasks" });
@@ -368,7 +380,6 @@ it("keeps a new route grant through an older directory omission and honors a lat
         const confirmed = await screen.findByTestId("outliner-base");
         expect(admission.open).toHaveBeenCalledTimes(2);
 
-        admission.pendingDirectory = undefined;
         admission.directory = [];
         await projectStore.refresh();
         await waitFor(() => expect(confirmed).not.toBeInTheDocument());
@@ -398,21 +409,19 @@ it.each([
         const conflictingList = Promise.withResolvers<Directory>();
         admission.directory = [{ projectId: grant.containerId, title: project.title }];
         await projectStore.refresh();
-        admission.pendingDirectory = conflictingList.promise;
-        const earlierRefresh = order === "before" ? projectStore.refresh() : undefined;
+        const earlier = order === "before" ? await startHeldDirectoryRefresh(conflictingList.promise) : undefined;
         admission.open.mockReturnValueOnce(lookup.promise).mockReturnValueOnce(confirmation.promise)
             .mockReturnValue(readmission.promise);
         const previousProject = store.project;
         setPage({ params: { project: "Private", page: "Tasks" }, url: "/Private/Tasks" });
         render(Page);
         async function restoreAccess() {
-            admission.pendingDirectory = undefined;
             admission.directory = [{ projectId: grant.containerId, title: project.title }];
             await projectStore.refresh();
         }
         try {
             await waitFor(() => expect(admission.open).toHaveBeenCalledTimes(1));
-            const directoryRefresh = earlierRefresh ?? projectStore.refresh();
+            const { refresh: directoryRefresh } = earlier ?? await startHeldDirectoryRefresh(conflictingList.promise);
             conflictingList.resolve([]);
             await directoryRefresh;
             lookup.resolve(grant);
@@ -473,9 +482,7 @@ it.each(["grant", "denial"])("rechecks a discarded directory omission once and h
     try {
         const outliner = await screen.findByTestId("outliner-base");
 
-        admission.pendingDirectory = olderList.promise;
-        const earlierRefresh = projectStore.refresh();
-        admission.pendingDirectory = undefined;
+        const { refresh: earlierRefresh } = await startHeldDirectoryRefresh(olderList.promise);
         await projectStore.refresh();
         const winningSnapshot = projectStore.directoryRevision;
         expect(admission.open).toHaveBeenCalledTimes(1);

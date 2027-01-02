@@ -1,5 +1,5 @@
 /** @feature SQL-6308ab1e */
-import { expect, test } from "@playwright/test";
+import { expect, type Route, test } from "@playwright/test";
 import { registerCoverageHooks } from "../utils/registerCoverageHooks";
 import { enableRefresh, mountRefreshProbe } from "../utils/selectRefreshAuthority";
 
@@ -39,32 +39,73 @@ for (
             const baseline = await page.evaluate(() => {
                 const root = globalThis as any;
                 const directory = root.__PROJECT_STORE__;
-                const id = root.__YJS_STORE__.currentProjectId;
-                const entry = directory.projects.find((project: { id: string; }) => project.id === id);
-                if (!directory.isLoaded || !entry) throw new Error("The admitted project is absent from the directory");
-                // Deliver a directory update without a logout or room-denial event.
-                directory.projects = directory.projects.filter((project: { id: string; }) => project.id !== id);
+                const projectId = root.__YJS_STORE__.currentProjectId as string;
+                if (
+                    !directory.isLoaded
+                    || !directory.projects.some((project: { id: string; }) => project.id === projectId)
+                ) {
+                    throw new Error("The admitted project is absent from the directory");
+                }
                 return {
-                    entry,
+                    projectId,
+                    snapshot: directory.directorySnapshotOrder as number,
                     count: root.refreshProbe.runs.length,
                     held: root.refreshProbe.runs.at(-1) as string,
                     writes: root.refreshProbe.writes,
                 };
             });
-            await expect(page.getByText("Project access unavailable", { exact: false })).toBeVisible();
-            await expect(view).toHaveCount(0);
-            await expect(signedIn).toBeVisible();
-            await page.evaluate(() => (globalThis as any).refreshProbe.release());
-            await page.clock.fastForward(31000);
-            expect(await page.evaluate(() => (globalThis as any).__YJS_STORE__.syncError)).not.toBe("denied");
-            expect(await page.evaluate(() => (globalThis as any).refreshProbe.runs.length)).toBe(baseline.count);
-            expect(await page.evaluate(() => (globalThis as any).refreshProbe.writes)).toBe(baseline.writes);
-            await expect(page.getByText(baseline.held, { exact: true })).toHaveCount(0);
+            const refreshDirectory = () =>
+                page.evaluate(async projectId => {
+                    const directory = (globalThis as any).__PROJECT_STORE__;
+                    await directory.refresh();
+                    return {
+                        snapshot: directory.directorySnapshotOrder as number,
+                        listed: directory.projects.some((project: { id: string; }) =>
+                            project.id === projectId
+                        ) as boolean,
+                    };
+                }, baseline.projectId);
+            // Change only the directory response. Production refresh publishes its request order.
+            const directoryUrl = "**/api/projects";
+            const omitProject = async (route: Route) => {
+                if (route.request().method() !== "GET") return route.fallback();
+                const response = await route.fetch();
+                if (!response.ok()) return route.fulfill({ response });
+                const listing = await response.json() as { projects: { projectId: string; }[]; };
+                const headers = response.headers();
+                delete headers["content-length"];
+                delete headers["content-encoding"];
+                await route.fulfill({
+                    response,
+                    headers,
+                    json: {
+                        ...listing,
+                        projects: listing.projects.filter(project => project.projectId !== baseline.projectId),
+                    },
+                });
+            };
+            await page.route(directoryUrl, omitProject);
+            let revoked: Awaited<ReturnType<typeof refreshDirectory>>;
+            try {
+                revoked = await refreshDirectory();
+                expect(revoked.snapshot).toBeGreaterThan(baseline.snapshot);
+                expect(revoked.listed).toBe(false);
+                await expect(page.getByText("Project access unavailable", { exact: false })).toBeVisible();
+                await expect(view).toHaveCount(0);
+                await expect(signedIn).toBeVisible();
+                await page.evaluate(() => (globalThis as any).refreshProbe.release());
+                await page.clock.fastForward(31000);
+                expect(await page.evaluate(() => (globalThis as any).__YJS_STORE__.syncError)).not.toBe("denied");
+                expect(await page.evaluate(() => (globalThis as any).refreshProbe.runs.length)).toBe(baseline.count);
+                expect(await page.evaluate(() => (globalThis as any).refreshProbe.writes)).toBe(baseline.writes);
+                await expect(page.getByText(baseline.held, { exact: true })).toHaveCount(0);
+            } finally {
+                await page.unroute(directoryUrl, omitProject);
+            }
 
-            await page.evaluate(entry => {
-                const directory = (globalThis as any).__PROJECT_STORE__;
-                directory.projects = [...directory.projects, entry];
-            }, baseline.entry);
+            const restored = await refreshDirectory();
+            expect(restored.snapshot).toBeGreaterThan(revoked.snapshot);
+            expect(restored.listed).toBe(true);
             await expect(controls.locator("time")).toBeVisible({ timeout: 30000 });
             await expect(controls).toContainText("Auto refresh 10s");
             await expect(view.getByText(/^refresh-initial-/).first()).toBeVisible();
