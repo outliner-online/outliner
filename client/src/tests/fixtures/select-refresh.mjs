@@ -1,31 +1,36 @@
 // Browser-only instrumentation. Delay delivery after PostgreSQL has produced real rows.
 import { goto } from "$app/navigation";
 import { PGlite } from "@electric-sql/pglite";
+import * as Y from "yjs";
 import { userManager } from "../../auth/UserManager";
 import { createCalendar, updateCalendar } from "../../services/calendar/calendarService";
 import { createGrid, getGridHandles, setGridQuery } from "../../services/yjstable/gridDocs";
 import { appendGridPlacement } from "../../services/yjstable/gridPlacement";
 import { bindItemToGrid } from "../../services/yjstable/itemBinding";
 import { createKanban, updateKanban } from "../../services/yjstable/kanbanDocs";
+import { addRecord, createTable, getTableHandles, getTableRegistry } from "../../services/yjstable/tableDocs";
 import { store } from "../../stores/store.svelte";
 
 const sql = label => `SELECT 'row' AS id, 'refresh-${label}-' || extract(epoch FROM clock_timestamp())::text AS title,
     'open' AS lane, CURRENT_DATE + INTERVAL '12 hours' AS start_at, false AS all_day`;
+const calendarColumns = "id, 'outline_items' AS source_kind, id AS source_id, start_at, all_day, duration";
+const sourceQuery = (kind, key, label) => `SELECT ${kind === "calendar" ? calendarColumns : "id, text, page_id"},
+    'refresh-${label}' AS title FROM ${kind === "kanban" ? "refresh_cards" : "outline_items"} WHERE id = '${key}'`;
 let change;
 const probe = globalThis.refreshProbe = {
     runs: [],
     writes: 0,
     goto,
-    seed(kind, embedded, writable = false) {
+    seed(kind, embedded, writable = false, queryOverride) {
         const project = store.project;
         const doc = project.ydoc;
         const author = userManager.auth.currentUser.uid;
         // Only dated items are projected by the production outline_items relation.
-        if (writable) store.currentPage.items.at(0).due = new Date().toISOString();
-        const query = !writable ? sql("initial") : kind === "calendar"
+        if (writable && !queryOverride) store.currentPage.items.at(0).due = new Date().toISOString();
+        const query = queryOverride ?? (!writable ? sql("initial") : kind === "calendar"
             ? `SELECT 'refresh-writable' AS title, 'outline_items' AS source_kind, id AS source_id,
                 CURRENT_DATE + INTERVAL '12 hours' AS start_at, false AS all_day FROM outline_items WHERE text = 'Source'`
-            : "SELECT id, text, page_id, 'refresh-writable' AS title FROM outline_items WHERE text = 'Source'";
+            : "SELECT id, text, page_id, 'refresh-writable' AS title FROM outline_items WHERE text = 'Source'");
         let id;
         if (kind === "grid") {
             id = createGrid(doc, { name: "Clock", query });
@@ -46,7 +51,7 @@ const probe = globalThis.refreshProbe = {
                 roleStart: "start_at",
                 roleTitle: "title",
                 roleAllDay: "all_day",
-                viewType: "week",
+                ...(queryOverride ? { viewType: "day", timezone: "UTC", roleDuration: "duration" } : { viewType: "week" }),
             });
             change = query => updateCalendar(project, id, { query });
         }
@@ -60,6 +65,69 @@ const probe = globalThis.refreshProbe = {
         this.entry = doc.getMap({ grid: "yjsGrids", kanban: "yjsKanbans", calendar: "calendars" }[kind]).get(id);
         doc.on("update", () => this.writes++);
         return id;
+    },
+    dateSources() {
+        const old = store.currentPage.items.at(0);
+        const current = store.currentPage.items.at(1);
+        const day = new Date().toISOString().slice(0, 10);
+        old.start = `${day}T10:00:00.000Z`;
+        current.start = `${day}T12:00:00.000Z`;
+        old.duration = current.duration = "PT40M";
+        this.sources = [old, current];
+        return [old.key, current.key];
+    },
+    kanbanSources() {
+        // The card editor validates writes against its Table provider's physical schema.
+        const projectDoc = store.project.ydoc;
+        const tableId = createTable(projectDoc, "Refresh cards", "refresh_cards", ({ schemaText }) => {
+            schemaText.insert(0, `CREATE TABLE refresh_cards (
+                id TEXT PRIMARY KEY, text TEXT NOT NULL, page_id TEXT NOT NULL, start TEXT, duration TEXT
+            )`);
+        });
+        const table = getTableHandles(projectDoc, tableId);
+        const day = new Date().toISOString().slice(0, 10);
+        const ids = [["Source A", "10"], ["Source B", "12"]].map(([text, hour]) =>
+            addRecord(table, { text, page_id: "open", start: `${day}T${hour}:00:00.000Z`, duration: "PT40M" })
+        );
+        this.sourceTable = { tableId, ids };
+        table.doc.on("update", () => this.writes++);
+        return ids;
+    },
+    seedWritableSwitch(kind, embedded) {
+        const [old, current] = kind === "kanban" ? this.kanbanSources() : this.dateSources();
+        const id = this.seed(kind, embedded, true, sourceQuery(kind, old, "original"));
+        this.switchWritable = () => change(sourceQuery(kind, current, "current"));
+        return { id, old, current };
+    },
+    seedExpiringCalendar() {
+        const [old, current] = this.dateSources();
+        const cutoff = new Date(Date.now() + 60000).toISOString();
+        const query = `SELECT ${calendarColumns},
+            CASE WHEN id = '${old}' THEN 'refresh-original' ELSE 'refresh-current' END AS title
+            FROM outline_items WHERE id = '${current}' OR (id = '${old}' AND clock_timestamp() < TIMESTAMPTZ '${cutoff}')`;
+        const id = this.seed("calendar", true, true, query);
+        return { id, old, current };
+    },
+    sourceState() {
+        const projectDoc = store.project.ydoc;
+        const snapshot = {
+            doc: Array.from(Y.encodeStateAsUpdate(projectDoc)),
+            writes: this.writes,
+        };
+        if (this.sourceTable) {
+            const { tableId, ids } = this.sourceTable;
+            const doc = getTableRegistry(projectDoc).get(tableId)?.get("doc");
+            if (!(doc instanceof Y.Doc)) throw new Error("The refresh source Table is unavailable");
+            return {
+                ...snapshot,
+                tableDoc: Array.from(Y.encodeStateAsUpdate(doc)),
+                sources: ids.map(id => doc.getMap("data").get(id).toJSON()),
+            };
+        }
+        return {
+            ...snapshot,
+            sources: this.sources.map(item => ({ text: item.text.toString(), start: item.start, duration: item.duration })),
+        };
     },
     placeGrid(id) {
         appendGridPlacement(store.project.ydoc, store.currentPage.id, id, userManager.auth.currentUser.uid);

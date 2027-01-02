@@ -20,7 +20,7 @@
 // implement cross-lane drops with native DnD (mirroring `CalendarMonthGrid`'s
 // existing pattern) without touching reschedule at all.
 
-import { onMount, tick } from "svelte";
+import { onMount, tick, untrack } from "svelte";
 import type { DayHeader } from "../../services/calendar/calendarDayHeaders";
 import { formatDragMoveLabel, formatDragResizeLabel, formatDuration } from "../../services/calendar/calendarDragLabel";
 import type { CalendarEntry } from "../../services/calendar/calendarEntries";
@@ -42,11 +42,12 @@ interface Props {
     todayUtcMs?: number;
     /** The calendar's own timezone (§6.5) — the drag tooltip formats in it, never viewer-local. */
     timeZone: string;
+    getQueryGeneration?: () => number;
     isStartWritable: (entry: CalendarEntry) => boolean;
     isDurationWritable: (entry: CalendarEntry) => boolean;
     onDragMove: (entry: CalendarEntry, newStartMs: number) => void;
     onDragEnd: (entry: CalendarEntry, newStartMs: number) => void;
-    onDragCancel: (entry: CalendarEntry) => void;
+    onDragCancel: (entry: CalendarEntry, kind: "move" | "resize") => void;
     onResizeMove: (entry: CalendarEntry, newDurationMs: number) => void;
     onResizeEnd: (entry: CalendarEntry, newDurationMs: number) => void;
     onKeyboardMove: (entry: CalendarEntry, newStartMs: number) => void;
@@ -72,6 +73,7 @@ let {
     dayHeaders,
     todayUtcMs,
     timeZone,
+    getQueryGeneration = () => 0,
     isStartWritable,
     isDurationWritable,
     onDragMove,
@@ -137,16 +139,11 @@ function restoreFocusedResize() {
     else focusedResizeRenderKey = undefined;
 }
 
-$effect(() => {
-    const pendingLayout = layout;
-    void tick().then(() => {
-        if (layout === pendingLayout) restoreFocusedResize();
-    });
-});
-
-let drag = $state<{
+let drag = $state.raw<{
     kind: "move" | "resize"
     entry: CalendarEntry
+    generation: number
+    capture: HTMLElement
     pointerId: number
     startClientX: number
     startClientY: number
@@ -160,6 +157,17 @@ let dragLabel = $state<string | undefined>(undefined);
 let pointerX = $state(0);
 let pointerY = $state(0);
 
+$effect(() => {
+    const generation = getQueryGeneration();
+    untrack(() => {
+        if (drag && drag.generation !== generation) cancelDrag();
+    });
+    const pendingLayout = layout;
+    void tick().then(() => {
+        if (layout === pendingLayout) restoreFocusedResize();
+    });
+});
+
 function columnWidthPx(): number {
     if (!gridEl || layout.dayCount === 0) return 0;
     return gridEl.getBoundingClientRect().width / layout.dayCount;
@@ -171,10 +179,13 @@ function beginDrag(kind: "move" | "resize", entry: CalendarEntry, e: PointerEven
     if (kind === "resize" && !isDurationWritable(entry)) return;
     if (e.pointerType === "mouse") e.preventDefault();
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const capture = e.currentTarget as HTMLElement;
+    capture.setPointerCapture(e.pointerId);
     drag = {
         kind,
         entry,
+        generation: getQueryGeneration(),
+        capture,
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
@@ -205,8 +216,23 @@ function movedStartMs(e: PointerEvent): number {
     return drag.originStartMs + dxDays * DAY_MS + Math.round(dyMinutes) * 60_000;
 }
 
+function cancelDrag() {
+    if (!drag) return;
+    const { entry, kind, capture, pointerId } = drag;
+    drag = undefined;
+    dragLabel = undefined;
+    if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
+    onDragCancel(entry, kind);
+}
+
+function canContinueDrag() {
+    return drag && drag.generation === getQueryGeneration()
+        && (drag.kind === "move" ? isStartWritable(drag.entry) : isDurationWritable(drag.entry));
+}
+
 function onPointerMove(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!canContinueDrag()) return cancelDrag();
     pointerX = e.clientX;
     pointerY = e.clientY;
 
@@ -224,6 +250,7 @@ function onPointerMove(e: PointerEvent) {
 
 function onPointerUp(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!canContinueDrag()) return cancelDrag();
 
     // A move that never travelled is a click, not a drag: committing it would
     // write the start the entry already has, and the second press of a
@@ -231,10 +258,7 @@ function onPointerUp(e: PointerEvent) {
     // release is left alone — committing the drawn length is what turns an
     // entry's implicit default duration into an explicit one.
     if (drag.kind === "move" && isWithinClickTolerance(e)) {
-        onDragCancel(drag.entry);
-        drag = undefined;
-        dragLabel = undefined;
-        return;
+        return cancelDrag();
     }
 
     if (drag.kind === "resize") {
@@ -267,9 +291,7 @@ function onEntryDoubleClick(entry: CalendarEntry, e: MouseEvent) {
 
 function onPointerCancel(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
-    onDragCancel(drag.entry);
-    drag = undefined;
-    dragLabel = undefined;
+    cancelDrag();
 }
 
 function keyToDeltaMs(key: string): number | undefined {
@@ -318,6 +340,7 @@ onMount(() => {
     // Scroll to the start of the working-hours band on open; a user who
     // scrolls away afterward is never re-snapped (no reactive re-scroll).
     if (scrollEl) scrollEl.scrollTop = Math.max(0, (workingHoursStartMinutes / 60) * ROW_HEIGHT_PX - ROW_HEIGHT_PX);
+    return cancelDrag;
 });
 </script>
 

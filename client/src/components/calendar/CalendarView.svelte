@@ -263,10 +263,12 @@ const monthCells = $derived(
 );
 
 function isStartWritable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && resolveCalendarEntryWritability(entry, settings, writableColumns).startWritable;
+    return !isReadOnly && catalogResultCurrent && entryByKey.has(entry.key)
+        && resolveCalendarEntryWritability(entry, settings, writableColumns).startWritable;
 }
 function isDurationWritable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && resolveCalendarEntryWritability(entry, settings, writableColumns).durationWritable;
+    return !isReadOnly && catalogResultCurrent && entryByKey.has(entry.key)
+        && resolveCalendarEntryWritability(entry, settings, writableColumns).durationWritable;
 }
 /**
  * Whether a delete affordance should show at all for `entry` — addressability
@@ -329,7 +331,8 @@ function readSettingsFromMap(): CalendarSettings | undefined {
     };
 }
 
-let queryGeneration = 0;
+let queryGeneration = $state(0);
+const getQueryGeneration = () => queryGeneration;
 let requeryTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeCatalog: (() => void) | undefined;
 // project/projectId/calendarId are static within the component lifecycle due
@@ -572,19 +575,29 @@ function durationColumn(): string | undefined {
 }
 
 function previewStart(entry: CalendarEntry, newStartMs: number) {
+    if (!isStartWritable(entry)) return;
     optimisticOverrides = setOptimisticOverride(optimisticOverrides, entry.key, { startMs: newStartMs });
 }
 function previewDuration(entry: CalendarEntry, newDurationMs: number) {
+    if (!isDurationWritable(entry)) return;
     optimisticOverrides = setOptimisticOverride(optimisticOverrides, entry.key, { durationMs: newDurationMs });
 }
 
+function assertCurrentEntryWrite(generation: number, writable: boolean) {
+    if (generation !== queryGeneration || !writable || mountedEntry !== getCalendarMap(project, calendarId)) {
+        throw new Error("Calendar data changed before the edit could be applied");
+    }
+}
+
 async function commitStart(entry: CalendarEntry, newStartMs: number) {
-    if (!catalogResultCurrent) return;
-    previewStart(entry, newStartMs);
     const column = startColumn();
-    if (!column) return;
+    if (!column || !isStartWritable(entry)) return;
+    const generation = queryGeneration;
+    previewStart(entry, newStartMs);
     try {
-        await writeCalendarEntryStart(session, entry, column, newStartMs, timeZone);
+        await writeCalendarEntryStart(session, entry, column, newStartMs, timeZone, () => {
+            assertCurrentEntryWrite(generation, isStartWritable(entry) && startColumn() === column);
+        });
         writeError = undefined;
     } catch (err) {
         optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["startMs"]);
@@ -593,12 +606,14 @@ async function commitStart(entry: CalendarEntry, newStartMs: number) {
 }
 
 async function commitDuration(entry: CalendarEntry, newDurationMs: number) {
-    if (!catalogResultCurrent) return;
-    previewDuration(entry, newDurationMs);
     const column = durationColumn();
-    if (!column) return;
+    if (!column || !isDurationWritable(entry)) return;
+    const generation = queryGeneration;
+    previewDuration(entry, newDurationMs);
     try {
-        await writeCalendarEntryDuration(session, entry, column, newDurationMs);
+        await writeCalendarEntryDuration(session, entry, column, newDurationMs, () => {
+            assertCurrentEntryWrite(generation, isDurationWritable(entry) && durationColumn() === column);
+        });
         writeError = undefined;
     } catch (err) {
         optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["durationMs"]);
@@ -606,8 +621,10 @@ async function commitDuration(entry: CalendarEntry, newDurationMs: number) {
     }
 }
 
-function cancelDrag(entry: CalendarEntry) {
-    optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["startMs"]);
+function cancelDrag(entry: CalendarEntry, kind: "move" | "resize" = "move") {
+    optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, [
+        kind === "move" ? "startMs" : "durationMs",
+    ]);
 }
 
 // --- Gantt's own write: a parent roll-up bar has no start column of its
@@ -951,6 +968,7 @@ onDestroy(() => {
             {lanes}
             acceptedBands={acceptedLaneBands}
             {timeZone}
+            {getQueryGeneration}
             rangeStart={range.start}
             rangeEnd={range.end}
             workingHoursStartMinutes={acceptedDaysModel?.workingHoursStartMinutes ?? workingHoursStart}
@@ -978,6 +996,7 @@ onDestroy(() => {
         <CalendarTimeGrid
             layout={timeGridLayout}
             {timeZone}
+            {getQueryGeneration}
             rangeStart={range.start}
             workingHoursStartMinutes={acceptedTimeGridModel?.workingHoursStartMinutes ?? workingHoursStart}
             workingHoursEndMinutes={acceptedTimeGridModel?.workingHoursEndMinutes ?? workingHoursEnd}

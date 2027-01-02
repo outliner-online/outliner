@@ -31,12 +31,13 @@ interface Props {
     todayUtcMs?: number;
     /** The calendar's own timezone, forwarded to each band's drag tooltip (#4535). */
     timeZone: string;
+    getQueryGeneration?: () => number;
     isStartWritable: (entry: CalendarEntry) => boolean;
     isDurationWritable: (entry: CalendarEntry) => boolean;
     isLaneWritable: (entry: CalendarEntry) => boolean;
     onDragMove: (entry: CalendarEntry, newStartMs: number) => void;
     onDragEnd: (entry: CalendarEntry, newStartMs: number) => void;
-    onDragCancel: (entry: CalendarEntry) => void;
+    onDragCancel: (entry: CalendarEntry, kind: "move" | "resize") => void;
     onResizeMove: (entry: CalendarEntry, newDurationMs: number) => void;
     onResizeEnd: (entry: CalendarEntry, newDurationMs: number) => void;
     onKeyboardMove: (entry: CalendarEntry, newStartMs: number) => void;
@@ -61,6 +62,7 @@ let {
     dayHeaders,
     todayUtcMs,
     timeZone,
+    getQueryGeneration,
     isStartWritable,
     isDurationWritable,
     isLaneWritable,
@@ -175,6 +177,7 @@ function onBandDrop(lane: CalendarLane, e: DragEvent) {
                 {layout}
                 {rangeStart}
                 {timeZone}
+                {getQueryGeneration}
                 {workingHoursStartMinutes}
                 {workingHoursEndMinutes}
                 {isStartWritable}

@@ -16,5 +16,7 @@ tests:
 - client/e2e/tables/sql-saved-select-refresh-6308ab1e.spec.ts
 - client/e2e/tables/sql-select-refresh-access-6308ab1e.spec.ts
 - client/e2e/tables/sql-refresh-placement-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-calendar-gestures-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-write-authority-6308ab1e.spec.ts
 - client/src/components/calendar/CalendarPlacement.history.test.ts
 - client/src/components/calendar/CalendarView.refreshDelete.test.ts
