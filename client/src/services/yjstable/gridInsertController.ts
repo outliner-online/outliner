@@ -45,6 +45,7 @@ export interface GridInsertController {
     savePreference(tableId: string | undefined): Promise<string | undefined>;
     submit(): Promise<GridInsertOutcome>;
     setQuery(query: string): void;
+    invalidateWriteAuthority(): void;
     dispose(): Promise<void>;
 }
 
@@ -74,6 +75,7 @@ export function createGridInsertController(options: {
     const engine = createTableEngineSession(options);
     let queryRevision = 0;
     let preferenceRevision = 0;
+    let writeAuthorityRevision = 0;
     let query = options.query;
     let disposed = false;
     let disposal: Promise<void> | undefined;
@@ -232,6 +234,7 @@ export function createGridInsertController(options: {
         if (disposed) return refused("stale", "The Grid insertion controller is no longer active");
         const capturedQueryRevision = queryRevision;
         const capturedPreferenceRevision = preferenceRevision;
+        const capturedWriteAuthorityRevision = writeAuthorityRevision;
         const capturedCatalogRevision = catalogRevision;
         const capturedSchemas = snapshotSchemas();
         const preference = readPreference(options.gridEntry);
@@ -303,6 +306,7 @@ export function createGridInsertController(options: {
         if (
             stale() || !select.isEvidenceCurrent(finalEvidence)
             || queryRevision !== capturedQueryRevision || preferenceRevision !== capturedPreferenceRevision
+            || writeAuthorityRevision !== capturedWriteAuthorityRevision
             || catalogRevision !== capturedCatalogRevision
             || evidence.sources.some(source => {
                 if (source.kind !== "table") return false;
@@ -382,6 +386,7 @@ export function createGridInsertController(options: {
             if (stale() || !options.onPreferenceChange) return "The Grid is no longer writable";
             const revision = queryRevision;
             const preference = preferenceRevision;
+            const authority = writeAuthorityRevision;
             const catalogAtSubmission = catalogRevision;
             if (tableId !== undefined) {
                 const evidence = currentEvidence() ?? await select.runNow();
@@ -409,6 +414,7 @@ export function createGridInsertController(options: {
             }
             if (
                 stale() || revision !== queryRevision || preference !== preferenceRevision
+                || authority !== writeAuthorityRevision
                 || catalogAtSubmission !== catalogRevision
             ) {
                 return "The Grid changed before saving";
@@ -422,6 +428,9 @@ export function createGridInsertController(options: {
             query = next;
             select.setQuery(next);
             void refresh();
+        },
+        invalidateWriteAuthority() {
+            writeAuthorityRevision++;
         },
         dispose() {
             if (disposal) return disposal;

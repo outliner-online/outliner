@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { analyzeCalendarColumnWritability } from "./calendarColumnWritability";
 
+it("proves an outline source ID only when every direct branch reads the outline relation", () => {
+    const outline = "SELECT i.id AS source_id, i.start_at AS begins FROM outline_items AS i";
+    const copy = "SELECT id AS source_id, start_at AS begins FROM items";
+
+    expect(analyzeCalendarColumnWritability(outline, "outline_items").get("source_id")).toBe("id");
+    expect(analyzeCalendarColumnWritability(`${outline} UNION ALL ${copy}`, "outline_items").size).toBe(0);
+    expect(analyzeCalendarColumnWritability(copy).get("source_id")).toBe("id");
+});
+
 describe("analyzeCalendarColumnWritability", () => {
     it("resolves bare columns with an implicit alias", () => {
         const map = analyzeCalendarColumnWritability(

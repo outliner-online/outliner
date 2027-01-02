@@ -1,0 +1,26 @@
+id: SQL-6308ab1e
+title: Refresh saved SELECT results
+title-ja: 保存した SELECT の結果を再取得
+category: tables
+status: implemented
+description: |
+  Use Refresh now on a Grid, Kanban or Calendar to rerun its saved SELECT in this browser.
+  Editors can save a whole number of seconds from 10 through 86400 or choose Off (the default).
+  The interval belongs to the view and applies to every placement. Each browser shows its own
+  loading, failure and last successful refresh time. A hidden tab waits until visible to catch up.
+acceptance:
+- Manual and periodic reads leave project data unchanged.
+- After success or failure the next interval starts at settlement. Missed intervals coalesce.
+- Obsolete results cannot replace current results or restore editing authority.
+tests:
+- client/e2e/tables/sql-saved-select-refresh-6308ab1e.spec.ts
+- client/e2e/tables/sql-select-refresh-access-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-directory-access-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-placement-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-calendar-gestures-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-calendar-lane-rollup-6308ab1e.spec.ts
+- client/e2e/tables/sql-refresh-write-authority-6308ab1e.spec.ts
+- client/src/components/calendar/CalendarPlacement.history.test.ts
+- client/src/components/calendar/CalendarView.pendingWrites.test.ts
+- client/src/components/calendar/CalendarView.refreshDelete.test.ts
+- client/src/services/yjstable/kanbanQueryRunner.lifecycle.test.ts

@@ -66,6 +66,7 @@ export function demoContentEn(): DemoLocaleContent {
                     "  [Remote MCP Access]: securely inspect semantic outline data from compatible AI clients.",
                     "  [Mermaid Diagrams]: a project-owned Mermaid diagram you can transclude onto any page.",
                     "  [ENUM Ordering]: declaration-order sorting of a Project-owned ENUM type.",
+                    "Try Refresh now on a [Calendars] view or a Grid on [Advanced Features]. To keep time-based results current, save an interval of 10 to 86400 whole seconds on a Grid, Kanban or Calendar. Choose Off to stop automatic refresh for every placement.",
                     "Give it a try! Everything in this project is editable.",
                 ],
             },

@@ -48,12 +48,13 @@ export async function writeCalendarEntryStart(
     writableStartColumn: string,
     newStartMs: number,
     timeZone: string,
+    beforeWrite?: () => void,
 ): Promise<void> {
     const { sourceKind, sourceId } = requireOrigin(entry);
     const value = entry.allDay
         ? utcMsToFloatingDate(newStartMs, timeZone)
         : new Date(newStartMs).toISOString();
-    await applyUnionedRowEdit(resolver, sourceKind, sourceId, writableStartColumn, value);
+    await applyUnionedRowEdit(resolver, sourceKind, sourceId, writableStartColumn, value, beforeWrite);
 }
 
 /** Write a new duration for `entry`, as the ISO 8601 text `Item.duration` stores. */
@@ -62,7 +63,15 @@ export async function writeCalendarEntryDuration(
     entry: Pick<CalendarEntry, "sourceKind" | "sourceId">,
     writableDurationColumn: string,
     newDurationMs: number,
+    beforeWrite?: () => void,
 ): Promise<void> {
     const { sourceKind, sourceId } = requireOrigin(entry);
-    await applyUnionedRowEdit(resolver, sourceKind, sourceId, writableDurationColumn, msToIsoDuration(newDurationMs));
+    await applyUnionedRowEdit(
+        resolver,
+        sourceKind,
+        sourceId,
+        writableDurationColumn,
+        msToIsoDuration(newDurationMs),
+        beforeWrite,
+    );
 }

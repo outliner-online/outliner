@@ -1,6 +1,6 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { resetPgliteForTests } from "./pgliteService";
+import { getPglite, resetPgliteForTests } from "./pgliteService";
 import { parseCreateTable } from "./schemaIntrospection";
 import { projectSchemaName } from "./sqlNames";
 import { addRecord, createTable, deleteRecord, getTableHandles, setRecordValue, setSchemaText } from "./tableDocs";
@@ -29,6 +29,38 @@ afterAll(async () => {
 // The first test pays PGlite's cold-start cost, which can exceed the default
 // 5s timeout when the whole unit suite runs in parallel workers.
 describe("TableSyncAdapter", { timeout: 30000 }, () => {
+    it("rolls back setup when a SELECT becomes obsolete before the statement starts", async () => {
+        const db = await getPglite();
+        const query = vi.spyOn(db, "query");
+        const originalExec = db.exec.bind(db);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const exec = vi.spyOn(db, "exec").mockImplementationOnce(async (...args) => {
+            const result = await originalExec(...args);
+            entered.resolve();
+            await release.promise;
+            return result;
+        });
+        let stale = false;
+        try {
+            const obsoleteSql = "SELECT 'obsolete' AS title";
+            const obsolete = executeGridQuery(obsoleteSql, { pgSchema: "public", isStale: () => stale });
+            await entered.promise;
+            stale = true;
+            release.resolve();
+            await expect(obsolete).rejects.toThrow("SELECT was superseded");
+            expect(query.mock.calls.filter(([sql]) => sql === obsoleteSql)).toEqual([]);
+            expect(exec).toHaveBeenCalledWith("ROLLBACK");
+
+            const fresh = await executeGridQuery("SELECT 'fresh' AS title", { pgSchema: "public" });
+            expect(fresh.rows).toEqual([{ title: "fresh" }]);
+        } finally {
+            release.resolve();
+            exec.mockRestore();
+            query.mockRestore();
+        }
+    });
+
     it("loads existing records on start and serves the UI query", async () => {
         const { handles, pgSchema } = makeTable();
         setSchemaText(handles, SCHEMA);

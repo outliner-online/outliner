@@ -14,6 +14,7 @@ import type { CalendarValueType } from "$shared/types/yjs-types";
 import { v4 as uuid } from "uuid";
 import * as Y from "yjs";
 import { findCalendarPlacements } from "../objectManager/objectPlacements";
+import { canReplayProjectHistory } from "../undo/projectHistoryAuthorization";
 import { globalUndoRouter } from "../undo/undoRouter.svelte";
 import { isValidIanaTimeZone } from "./calendarTimezone";
 
@@ -64,33 +65,35 @@ export interface CalendarListEntry {
     settings: CalendarSettings;
 }
 
-const calendarUndoManagers = new WeakMap<Y.Doc, Y.UndoManager>();
+const calendarUndoManagers = new WeakMap<Y.Doc, { undo: Y.UndoManager; ownerEnded: () => void; }>();
 
 /**
  * Ensure a `Y.UndoManager` scoped to the `calendars` map exists and is
  * registered with the global router, so every create/update/delete below is
- * undoable (docs/crdt-sql-architecture.md §4.6). Idempotent and lazy, mirroring
- * how `tableDocs.ts` creates a table's undo manager on first access.
+ * undoable (docs/crdt-sql-architecture.md §4.6). The Project document owns
+ * this scope across all Calendar placements.
  */
 export function ensureCalendarUndoManager(project: Project): Y.UndoManager {
     const doc = project.ydoc;
-    let undo = calendarUndoManagers.get(doc);
-    if (!undo) {
-        undo = new Y.UndoManager(project.calendars, { trackedOrigins: new Set([null]) });
-        calendarUndoManagers.set(doc, undo);
-        globalUndoRouter.register(undo);
-    }
+    const existing = calendarUndoManagers.get(doc);
+    if (existing) return existing.undo;
+
+    const undo = new Y.UndoManager(project.calendars, { trackedOrigins: new Set([null]) });
+    const ownerEnded = () => destroyCalendarUndoManager(doc);
+    calendarUndoManagers.set(doc, { undo, ownerEnded });
+    doc.on("destroy", ownerEnded);
+    globalUndoRouter.register(undo, { authorize: () => canReplayProjectHistory(doc) });
     return undo;
 }
 
-/** Test/teardown hook: mirrors `destroyTableUndoManager` in tableDocs.ts. */
+/** End the Project's Calendar history scope during document teardown. */
 export function destroyCalendarUndoManager(doc: Y.Doc): void {
-    const undo = calendarUndoManagers.get(doc);
-    if (undo) {
-        globalUndoRouter.unregister(undo);
-        undo.destroy();
-        calendarUndoManagers.delete(doc);
-    }
+    const managed = calendarUndoManagers.get(doc);
+    if (!managed) return;
+    doc.off("destroy", managed.ownerEnded);
+    globalUndoRouter.unregister(managed.undo);
+    managed.undo.destroy();
+    calendarUndoManagers.delete(doc);
 }
 
 /** The registry map in the project doc: calendarId -> Y.Map of settings. */

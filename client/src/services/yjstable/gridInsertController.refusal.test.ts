@@ -74,7 +74,7 @@ describe("Grid INSERT refusal boundaries", { timeout: 30_000 }, () => {
         }
     });
 
-    it.each(["query-a-b-a", "preference", "schema"] as const)(
+    it.each(["query-a-b-a", "preference", "schema", "write permission a-b-a"] as const)(
         "refuses a delayed intent after an independent %s authority change",
         async (change) => {
             const doc = new Y.Doc({ guid: `grid-insert-delayed-${change}` });
@@ -105,13 +105,21 @@ describe("Grid INSERT refusal boundaries", { timeout: 30_000 }, () => {
                     run.controller.setQuery(query);
                 } else if (change === "preference") {
                     run.grid.entry.set("insertTargetTableId", b.id);
-                } else {
+                } else if (change === "schema") {
                     setSchemaText(a.handles, "CREATE TABLE a (id TEXT PRIMARY KEY, changed TEXT NOT NULL)");
+                } else {
+                    run.controller.invalidateWriteAuthority();
+                    run.controller.invalidateWriteAuthority();
                 }
                 const effectsAfterAuthorityChanges = tableEffects(a, b);
                 resumeAcquisition();
                 expect(await pending).toMatchObject({ status: "refused", mode: "stale" });
                 expect(tableEffects(a, b)).toEqual(effectsAfterAuthorityChanges);
+                if (change === "write permission a-b-a") {
+                    expect(await run.controller.submit()).toMatchObject({ status: "inserted", targetId: a.id });
+                    const before = effectsAfterAuthorityChanges[0];
+                    expect(tableEffects(a)).toEqual([{ records: before.records + 1, history: before.history + 1 }]);
+                }
             } finally {
                 resumeAcquisition();
                 run.controller.dispose();

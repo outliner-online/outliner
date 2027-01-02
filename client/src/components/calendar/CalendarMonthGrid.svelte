@@ -20,6 +20,7 @@ interface Props {
     todayUtcMs?: number;
     /** The calendar's own timezone (§6.5) — the drag tooltip formats in it, never viewer-local. */
     timeZone: string;
+    getQueryGeneration?: () => number;
     locale?: string;
     isStartWritable: (entry: CalendarEntry) => boolean;
     onDragEnd: (entry: CalendarEntry, newStartMs: number) => void;
@@ -45,6 +46,7 @@ let {
     weekStart,
     todayUtcMs,
     timeZone,
+    getQueryGeneration = () => 0,
     locale,
     isStartWritable,
     onDragEnd,
@@ -123,7 +125,8 @@ function onEntryDoubleClick(entry: CalendarEntry, e: MouseEvent) {
     onOpenSource?.(entry);
 }
 
-let draggingKey: string | undefined = $state();
+let drag = $state.raw<{ key: string; generation: number }>();
+const draggingKey = $derived(drag && drag.generation === getQueryGeneration() ? drag.key : undefined);
 
 // Destination tooltip (#4535). Native HTML5 DnD gives no pointer capture, so
 // the hovered cell — not a pointer delta — is what the label is derived from.
@@ -133,6 +136,11 @@ let pointerY = $state(0);
 
 function clearDragLabel() {
     dragLabel = undefined;
+}
+
+function endDrag() {
+    drag = undefined;
+    clearDragLabel();
 }
 
 /**
@@ -151,7 +159,7 @@ function onDragStart(entry: CalendarEntry, e: DragEvent) {
         e.preventDefault();
         return;
     }
-    draggingKey = entry.key;
+    drag = { key: entry.key, generation: getQueryGeneration() };
     e.dataTransfer?.setData("text/plain", entry.key);
 }
 
@@ -182,10 +190,8 @@ function onDragOver(cell: MonthCell, e: DragEvent) {
 function onDrop(cell: MonthCell, e: DragEvent) {
     e.preventDefault();
     e.stopPropagation();
-    const key = e.dataTransfer?.getData("text/plain") ?? draggingKey;
-    const entry = findEntry(key);
-    draggingKey = undefined;
-    dragLabel = undefined;
+    const entry = findEntry(draggingKey);
+    endDrag();
     if (entry) onDropOnCell(entry, cell);
 }
 </script>
@@ -247,7 +253,7 @@ function onDrop(cell: MonthCell, e: DragEvent) {
                         style={`background: ${chipPresentation(entry, cell.dayIndex, order).background}`}
                         data-navigable={isSourceNavigable(entry) ? "true" : undefined}
                         ondragstart={(e) => onDragStart(entry, e)}
-                        ondragend={clearDragLabel}
+                        ondragend={endDrag}
                         onkeydown={(e) => onCellKeydown(entry, e)}
                         ondblclick={(e) => onEntryDoubleClick(entry, e)}
                         oncontextmenu={(e) => onEntryContextMenu?.(entry, e)}
@@ -272,7 +278,7 @@ function onDrop(cell: MonthCell, e: DragEvent) {
     </div>
 </div>
 
-{#if dragLabel}
+{#if dragLabel && draggingKey}
     <CalendarDragTooltip label={dragLabel} clientX={pointerX} clientY={pointerY} />
 {/if}
 

@@ -4,11 +4,12 @@
 // the role-assignment editor, and renders the day/multi-day/week/month grid
 // views over the query result (#4347; Gantt is #4350, still a later piece).
 //
-// This component is always mounted under {#key calendarId} (see
-// CalendarBlock/the standalone route) — a calendar has no subdoc to key on
-// the way a table does, so the id itself is the remount key.
+// CalendarPlacement keys the session by its registry entry, including same-ID replacements.
 
+import SelectRefreshControls from "../yjstable/SelectRefreshControls.svelte";
+import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefresh.svelte";
 import { onDestroy, onMount, untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import type { Project } from "$shared/app-schema";
 import type { CalendarObservationContextV1, CalendarProjectionResult } from "$shared/notifications/calendarProjection";
 import type { CalendarHoursVisibleModel } from "$shared/notifications/calendarHoursVisibleModel";
@@ -67,7 +68,6 @@ import {
     type CalendarSettings,
     DEFAULT_CALENDAR_VIEW_TYPE,
     calendarRequiresExplicitAliases,
-    destroyCalendarUndoManager,
     ensureCalendarUndoManager,
     getCalendarMap,
     updateCalendar,
@@ -76,6 +76,7 @@ import { layoutTimeGrid } from "../../services/calendar/calendarTimeGridLayout";
 import { listSupportedTimeZones, resolveCalendarTimezone } from "../../services/calendar/calendarTimezone";
 import { globalUndoRouter } from "../../services/undo/undoRouter.svelte";
 import { shouldYieldToNativeContextMenu } from "../../lib/nativeContextMenu";
+import { ITEMS_RELATION_NAME } from "../../services/yjstable/itemsRelation";
 import { projectSchemaName } from "../../services/yjstable/sqlNames";
 import { createTableEngineSession } from "../../services/yjstable/tableEngine";
 import { REQUERY_DEBOUNCE_MS, type TableQueryResult } from "../../services/yjstable/tableSyncAdapter";
@@ -90,6 +91,7 @@ import CalendarRoleEditor from "./CalendarRoleEditor.svelte";
 import CalendarTimeGrid from "./CalendarTimeGrid.svelte";
 
 interface Props {
+    isReadOnly?: boolean;
     project: Project;
     projectId?: string;
     calendarId: string;
@@ -97,8 +99,11 @@ interface Props {
     onVisibleProjection?: (result: CalendarProjectionResult) => void;
 }
 
-let { project, projectId, calendarId, observationContext, onVisibleProjection }: Props = $props();
+let { isReadOnly = false, project, projectId, calendarId, observationContext, onVisibleProjection }: Props = $props();
 
+const refreshPolicy = new SelectRefresh();
+// svelte-ignore state_referenced_locally
+const mountedEntry = getCalendarMap(project, calendarId);
 const EMPTY_SETTINGS: CalendarSettings = {
     name: "",
     query: "",
@@ -128,6 +133,7 @@ let result = $state<TableQueryResult>({ columns: [], rows: [] });
 let queryError = $state<string | undefined>(undefined);
 let writeError = $state<string | undefined>(undefined);
 let catalogResultCurrent = $state(false);
+let awaitingViewResult = $state(false);
 let acceptedDayModel = $state<CalendarDayVisibleModel | undefined>(undefined);
 let acceptedHoursModel = $state<CalendarHoursVisibleModel | undefined>(undefined);
 let acceptedDaysModel = $state<CalendarDaysVisibleModel | undefined>(undefined);
@@ -142,7 +148,7 @@ let anchorUtcMs = $state(untrack(() => observationContext?.anchorUtcMs) ?? Date.
 let optimisticOverrides = $state<OptimisticOverrides>(createOptimisticOverrides());
 let showCreateDialog = $state(false);
 let createDefaultStartMs = $state<number | undefined>(undefined);
-let deletingEntry = $state<CalendarEntry | undefined>(undefined);
+let deleteTarget = $state.raw<{ entry: CalendarEntry; generation: number }>();
 let contextEntry = $state<CalendarEntry | undefined>(undefined);
 let contextMenuX = $state(0);
 let contextMenuY = $state(0);
@@ -168,6 +174,9 @@ const workingHoursEnd = $derived(settings.workingHoursEndMinutes ?? DEFAULT_WORK
 const KNOWN_VIEW_TYPES = new Set<CalendarViewType>(["day", "hours", "days", "week", "month"]);
 const effectiveViewType = $derived(observationContext?.viewType ?? settings.viewType);
 const isGantt = $derived(effectiveViewType === "gantt");
+const projectsOutlineItemId = $derived(
+    isGantt && analyzeCalendarColumnWritability(settings.query, ITEMS_RELATION_NAME).get("source_id") === "id",
+);
 // A stored viewType this component does not know how to grid (a stale
 // value) falls back to "week" rather than crashing the range computation,
 // which is only total over the known variants. Irrelevant when `isGantt`,
@@ -259,11 +268,18 @@ const monthCells = $derived(
         : undefined,
 );
 
+function canWriteEntry(entry: CalendarEntry): boolean {
+    return !isReadOnly && catalogResultCurrent && mountedEntry === getCalendarMap(project, calendarId)
+        && entryByKey.has(entry.key);
+}
+
 function isStartWritable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && resolveCalendarEntryWritability(entry, settings, writableColumns).startWritable;
+    return canWriteEntry(entry)
+        && resolveCalendarEntryWritability(entry, settings, writableColumns).startWritable;
 }
 function isDurationWritable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && resolveCalendarEntryWritability(entry, settings, writableColumns).durationWritable;
+    return canWriteEntry(entry)
+        && resolveCalendarEntryWritability(entry, settings, writableColumns).durationWritable;
 }
 /**
  * Whether a delete affordance should show at all for `entry` — addressability
@@ -271,11 +287,11 @@ function isDurationWritable(entry: CalendarEntry): boolean {
  * makes the final call once the user actually chooses a disposition.
  */
 function isDeletable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && Boolean(entry.sourceKind && entry.sourceId);
+    return canWriteEntry(entry) && Boolean(entry.sourceKind && entry.sourceId);
 }
 
 function isLaneWritable(entry: CalendarEntry): boolean {
-    return catalogResultCurrent && isLaneDropWritable(entry, groupAxis, writableColumns);
+    return canWriteEntry(entry) && isLaneDropWritable(entry, groupAxis, writableColumns);
 }
 
 /**
@@ -326,7 +342,19 @@ function readSettingsFromMap(): CalendarSettings | undefined {
     };
 }
 
-let queryGeneration = 0;
+let queryGeneration = $state(0);
+const getQueryGeneration = () => queryGeneration;
+let disposed = false;
+const pendingPlacements = new SvelteMap<string, () => void>();
+
+function advanceQueryGeneration(): number {
+    return untrack(() => {
+        queryGeneration++;
+        for (const discard of pendingPlacements.values()) discard();
+        pendingPlacements.clear();
+        return queryGeneration;
+    });
+}
 let requeryTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeCatalog: (() => void) | undefined;
 // project/projectId/calendarId are static within the component lifecycle due
@@ -378,8 +406,26 @@ function invalidateObservation(publishNonReady = hasAcceptedProjection(effective
     }
 }
 
+function invalidateResultAuthority(publishNonReady?: boolean) {
+    catalogResultCurrent = false;
+    deleteTarget = undefined;
+    contextEntry = undefined;
+    contextReturnFocus = undefined;
+    invalidateObservation(publishNonReady);
+}
+
+function refreshNow() {
+    invalidateResultAuthority();
+    void runQuery();
+}
+
 async function runQuery() {
-    const generation = ++queryGeneration;
+    if (disposed) return;
+    clearTimeout(requeryTimer);
+    requeryTimer = undefined;
+    refreshPolicy.begin();
+    const generation = advanceQueryGeneration();
+    const isStale = () => generation !== queryGeneration || mountedEntry !== getCalendarMap(project, calendarId);
 
     // Extract derived variables to local variables before the await call to avoid
     // reading a derived belonging to a now-destroyed effect, which could result in stale values.
@@ -412,8 +458,12 @@ async function runQuery() {
         currentRange,
         currentTimeZone,
         calendarRequiresExplicitAliases(project, calendarId),
+        isStale,
+        projectsOutlineItemId ? [ITEMS_RELATION_NAME] : undefined,
     );
-    if (generation !== queryGeneration) return;
+    if (isStale()) return;
+    awaitingViewResult = false;
+    refreshPolicy.settle(outcome.result && currentQuery.trim() ? undefined : outcome.error || "No current SELECT");
     if (outcome.result) {
         result = outcome.result;
         queryError = undefined;
@@ -425,9 +475,7 @@ async function runQuery() {
             // changed while this accepted query was in flight.
             publishAcceptedModel(settings);
         }
-        // The query result is authoritative: drop any optimistic placement
-        // whose row has now come back, whether or not it agrees with the
-        // local guess (a concurrent remote move wins either way).
+        // Reconcile dispatched edits with the projection as their rows return.
         optimisticOverrides = reconcileOptimisticOverrides(optimisticOverrides, buildCalendarEntries(result, currentSettings, currentTimeZone, project, currentRangeBounds));
     } else {
         catalogResultCurrent = false;
@@ -443,15 +491,15 @@ function scheduleRequery(
     invalidateComparable = false,
     publishNonReady = hasAcceptedProjection(effectiveViewType),
 ) {
-    if (invalidateComparable) {
+    if (disposed) return;
+    refreshPolicy.begin();
+    advanceQueryGeneration();
+    if (invalidateCurrentResult) {
+        invalidateResultAuthority(publishNonReady);
+    } else if (invalidateComparable) {
         // Cancel an in-flight generation before the debounce. Its captured
         // range must never be paired with labels from the new navigation.
-        queryGeneration++;
         invalidateObservation(publishNonReady);
-    }
-    if (invalidateCurrentResult) {
-        catalogResultCurrent = false;
-        invalidateObservation();
     }
     if (requeryTimer !== undefined) clearTimeout(requeryTimer);
     requeryTimer = setTimeout(() => {
@@ -460,10 +508,15 @@ function scheduleRequery(
     }, REQUERY_DEBOUNCE_MS);
 }
 
+function rangeChangedSince(previous: { start: number; end: number }): boolean {
+    return range.start !== previous.start || range.end !== previous.end;
+}
+
 function refreshMirror() {
     const next = readSettingsFromMap();
     if (!next) return;
     const previousViewType = effectiveViewType;
+    const previousRange = range;
     const queryChanged = next.query !== settings.query;
     const viewTypeChanged = next.viewType !== settings.viewType;
     const timezoneChanged = next.timezone !== settings.timezone;
@@ -472,12 +525,12 @@ function refreshMirror() {
     const weekStartChanged = (effectiveViewType === "week" || effectiveViewType === "month") && !observationContext && next.weekStart !== settings.weekStart;
     settings = next;
     queryInput = next.query;
+    const replacingView = isInitialSyncDone && previousViewType !== effectiveViewType;
+    if (replacingView) awaitingViewResult = true;
     if (queryChanged || timezoneChanged) {
         scheduleRequery(true, true, [previousViewType, next.viewType].some(hasAcceptedProjection));
     } else if (viewTypeChanged || ganttScaleChanged || weekStartChanged) {
-        // Range/mode changes recapture SQL evidence while keeping existing
-        // drag/write authority until the debounced query refreshes it.
-        scheduleRequery(false, true, [previousViewType, next.viewType].some(hasAcceptedProjection));
+        scheduleRequery(replacingView || rangeChangedSince(previousRange), true, [previousViewType, next.viewType].some(hasAcceptedProjection));
     } else if (catalogResultCurrent && acceptedEvidence) {
         // Role/grouping/lane presentation changes reuse the accepted rows but
         // must rebuild both the production model and its projection.
@@ -503,7 +556,7 @@ function commitTimezone(e: Event) {
     updateCalendar(project, calendarId, { timezone: (e.target as HTMLSelectElement).value });
 }
 
-const mirrorObserver = () => refreshMirror();
+const mirrorObserver = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => { if (!intervalOnly(events)) refreshMirror(); };
 
 function commitQuery(e: Event) {
     const value = (e.target as HTMLInputElement).value;
@@ -518,21 +571,25 @@ function commitGanttScale(scale: GanttScale) {
     updateCalendar(project, calendarId, { ganttScale: scale });
 }
 
+function navigatePeriod(nextAnchorUtcMs: number) {
+    const previousRange = range;
+    anchorUtcMs = nextAnchorUtcMs;
+    if (rangeChangedSince(previousRange)) {
+        scheduleRequery(true);
+    }
+}
 function goToday() {
-    anchorUtcMs = todayAnchor(timeZone, Date.now());
-    scheduleRequery(false, true);
+    navigatePeriod(todayAnchor(timeZone, Date.now()));
 }
 function goPrev() {
-    anchorUtcMs = isGantt
+    navigatePeriod(isGantt
         ? shiftGanttAnchor(anchorUtcMs, ganttScale, timeZone, -1)
-        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, -1);
-    scheduleRequery(false, true);
+        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, -1));
 }
 function goNext() {
-    anchorUtcMs = isGantt
+    navigatePeriod(isGantt
         ? shiftGanttAnchor(anchorUtcMs, ganttScale, timeZone, 1)
-        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, 1);
-    scheduleRequery(false, true);
+        : shiftAnchor(anchorUtcMs, viewType, weekStart, timeZone, 1));
 }
 
 // The range boundaries are instants at the *calendar zone's* midnight, so
@@ -552,42 +609,76 @@ function durationColumn(): string | undefined {
 }
 
 function previewStart(entry: CalendarEntry, newStartMs: number) {
+    if (!isStartWritable(entry)) return;
     optimisticOverrides = setOptimisticOverride(optimisticOverrides, entry.key, { startMs: newStartMs });
 }
 function previewDuration(entry: CalendarEntry, newDurationMs: number) {
+    if (!isDurationWritable(entry)) return;
     optimisticOverrides = setOptimisticOverride(optimisticOverrides, entry.key, { durationMs: newDurationMs });
 }
 
+function guardEntryWrite(isWritable: () => boolean, generation = queryGeneration) {
+    return () => {
+        if (generation !== queryGeneration || !isWritable()) {
+            throw new Error("Calendar data changed before the edit could be applied");
+        }
+    };
+}
+
+// Invalidation discards a submitted preview that has yet to reach its effect.
+// Once dispatched, keep the preview through the existing projection flush.
+function trackPlacementWrite(entry: CalendarEntry, field: "startMs" | "durationMs" | "raw", isWritable: () => boolean) {
+    const generation = queryGeneration;
+    const guard = guardEntryWrite(isWritable, generation);
+    const key = `${field}:${entry.key}`;
+    const discard = () => {
+        optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, [field]);
+    };
+    pendingPlacements.set(key, discard);
+    return {
+        beforeWrite() {
+            guard();
+            if (pendingPlacements.get(key) === discard) pendingPlacements.delete(key);
+        },
+        refuse(err: unknown) {
+            if (generation !== queryGeneration) return;
+            if (pendingPlacements.get(key) === discard) pendingPlacements.delete(key);
+            discard();
+            writeError = err instanceof Error ? err.message : String(err);
+        },
+    };
+}
+
 async function commitStart(entry: CalendarEntry, newStartMs: number) {
-    if (!catalogResultCurrent) return;
-    previewStart(entry, newStartMs);
     const column = startColumn();
-    if (!column) return;
+    if (!column || !isStartWritable(entry)) return;
+    const write = trackPlacementWrite(entry, "startMs", () => isStartWritable(entry) && startColumn() === column);
+    previewStart(entry, newStartMs);
     try {
-        await writeCalendarEntryStart(session, entry, column, newStartMs, timeZone);
+        await writeCalendarEntryStart(session, entry, column, newStartMs, timeZone, write.beforeWrite);
         writeError = undefined;
     } catch (err) {
-        optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["startMs"]);
-        writeError = err instanceof Error ? err.message : String(err);
+        write.refuse(err);
     }
 }
 
 async function commitDuration(entry: CalendarEntry, newDurationMs: number) {
-    if (!catalogResultCurrent) return;
-    previewDuration(entry, newDurationMs);
     const column = durationColumn();
-    if (!column) return;
+    if (!column || !isDurationWritable(entry)) return;
+    const write = trackPlacementWrite(entry, "durationMs", () => isDurationWritable(entry) && durationColumn() === column);
+    previewDuration(entry, newDurationMs);
     try {
-        await writeCalendarEntryDuration(session, entry, column, newDurationMs);
+        await writeCalendarEntryDuration(session, entry, column, newDurationMs, write.beforeWrite);
         writeError = undefined;
     } catch (err) {
-        optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["durationMs"]);
-        writeError = err instanceof Error ? err.message : String(err);
+        write.refuse(err);
     }
 }
 
-function cancelDrag(entry: CalendarEntry) {
-    optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["startMs"]);
+function cancelDrag(entry: CalendarEntry, kind: "move" | "resize" = "move") {
+    optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, [
+        kind === "move" ? "startMs" : "durationMs",
+    ]);
 }
 
 // --- Gantt's own write: a parent roll-up bar has no start column of its
@@ -596,11 +687,21 @@ function cancelDrag(entry: CalendarEntry) {
 // leaf bars use — see that module's header comment for why.
 
 function subtreeShiftAnalysis(row: GanttRow): GanttSubtreeShiftAnalysis {
+    // The SQL projection and its native binding must identify the reserved outline relation.
+    if (!canWriteEntry(row.entry) || !result.relationBindings?.some(binding =>
+        binding.sqlName === ITEMS_RELATION_NAME && binding.schemaName === pgSchema && binding.visible
+    )) return { shiftable: false, members: [] };
     return analyzeGanttSubtreeShift(row, entryByKey, settings, writableColumns);
 }
 
-function commitSubtreeShift(_row: GanttRow, deltaMs: number, analysis: GanttSubtreeShiftAnalysis) {
-    if (!catalogResultCurrent) return;
+function commitSubtreeShift(row: GanttRow, deltaMs: number, analysis: GanttSubtreeShiftAnalysis, generation: number) {
+    if (generation !== queryGeneration) return;
+    const current = subtreeShiftAnalysis(row);
+    if (!current.shiftable || current.members.length !== analysis.members.length
+        || !current.members.every(({ key, itemId, startMs, allDay }, index) => {
+            const member = analysis.members[index];
+            return key === member.key && itemId === member.itemId && startMs === member.startMs && allDay === member.allDay;
+        })) return;
     let next = optimisticOverrides;
     for (const member of analysis.members) {
         next = setOptimisticOverride(next, member.key, { startMs: member.startMs + deltaMs });
@@ -633,8 +734,11 @@ function onCreateCancelled() {
 }
 
 function requestDelete(entry: CalendarEntry) {
-    if (!catalogResultCurrent) return;
-    deletingEntry = entry;
+    if (!isDeletable(entry)) return;
+    deleteTarget = { entry, generation: queryGeneration };
+}
+function requestContextDelete() {
+    if (contextEntry) requestDelete(contextEntry);
 }
 function openEntryContextMenu(entry: CalendarEntry, event: MouseEvent | KeyboardEvent) {
     // Shift+right-click always yields to the browser's native context menu
@@ -661,13 +765,13 @@ function openEntryContextMenu(entry: CalendarEntry, event: MouseEvent | Keyboard
 function closeEntryContextMenu() {
     contextEntry = undefined;
 }
-function onEntryDeleted() {
-    deletingEntry = undefined;
+function onEntryDeleted(target: typeof deleteTarget) {
+    if (deleteTarget === target) deleteTarget = undefined;
     writeError = undefined;
     scheduleRequery();
 }
 function onDeleteCancelled() {
-    deletingEntry = undefined;
+    deleteTarget = undefined;
 }
 
 /**
@@ -677,26 +781,26 @@ function onDeleteCancelled() {
  * old lane. The next authoritative query result reconciles the mirror.
  */
 async function commitLaneDrop(entry: CalendarEntry, laneValue: string | undefined, mode: "replace" | "add") {
-    if (!catalogResultCurrent) return;
-    if (!groupAxis) return;
-    const column = writableColumns.get(groupAxis);
+    const axis = groupAxis;
+    if (!axis || !isLaneWritable(entry)) return;
+    const column = writableColumns.get(axis);
     if (!column) return;
-    const multiValued = isMultiValuedAxis(entry, groupAxis);
-    const currentValues = entryAxisValues(entry, groupAxis).filter((value): value is string => value !== undefined);
+    const write = trackPlacementWrite(entry, "raw", () => isLaneWritable(entry) && groupAxis === axis && writableColumns.get(axis) === column);
+    const multiValued = isMultiValuedAxis(entry, axis);
+    const currentValues = entryAxisValues(entry, axis).filter((value): value is string => value !== undefined);
     const nextValues = mode === "add" && laneValue !== undefined
         ? Array.from(new Set([...currentValues, laneValue]))
         : laneValue === undefined ? [] : [laneValue];
     const optimisticValue = multiValued ? JSON.stringify(nextValues) : laneValue;
     optimisticOverrides = setOptimisticOverride(optimisticOverrides, entry.key, {
-        raw: { [groupAxis]: optimisticValue },
+        raw: { [axis]: optimisticValue },
     });
     try {
-        await writeCalendarLaneDrop(session, entry, groupAxis, column, laneValue, mode);
+        await writeCalendarLaneDrop(session, entry, axis, column, laneValue, mode, write.beforeWrite);
         writeError = undefined;
         scheduleRequery();
     } catch (err) {
-        optimisticOverrides = clearOptimisticOverrideFields(optimisticOverrides, entry.key, ["raw"]);
-        writeError = err instanceof Error ? err.message : String(err);
+        write.refuse(err);
     }
 }
 
@@ -704,8 +808,7 @@ onMount(() => {
     ensureCalendarUndoManager(project);
     refreshMirror();
     void runQuery();
-    const map = getCalendarMap(project, calendarId);
-    map?.observeDeep(mirrorObserver);
+    mountedEntry?.observeDeep(mirrorObserver);
     let initialCatalogState = true;
     unsubscribeCatalog = session.subscribeCatalog(state => {
         // The first replay is already covered by the initial run above.
@@ -713,15 +816,19 @@ onMount(() => {
             initialCatalogState = false;
             return;
         }
-        queryGeneration++;
-        catalogResultCurrent = false;
+        clearTimeout(requeryTimer);
+        requeryTimer = undefined;
+        advanceQueryGeneration();
         // Retain the intentionally stale rendered rows, but revoke the
         // comparable observation as soon as its catalog authority is lost.
-        invalidateObservation();
+        invalidateResultAuthority();
         if (state.status === "building") {
+            refreshPolicy.begin();
             queryError = "SQL catalog is rebuilding";
         } else if (state.status === "error") {
+            awaitingViewResult = false;
             queryError = state.message;
+            refreshPolicy.settle(state.message);
         } else {
             scheduleRequery(true);
         }
@@ -729,16 +836,20 @@ onMount(() => {
 });
 
 onDestroy(() => {
+    disposed = true;
     if (requeryTimer !== undefined) clearTimeout(requeryTimer);
-    const map = getCalendarMap(project, calendarId);
-    map?.unobserveDeep(mirrorObserver);
+    advanceQueryGeneration();
+    mountedEntry?.unobserveDeep(mirrorObserver);
     unsubscribeCatalog?.();
     session.dispose();
-    destroyCalendarUndoManager(project.ydoc);
 });
 </script>
 
 <div class="calendar-view" data-testid="calendar-view">
+    {#if mountedEntry}
+        <SelectRefreshControls policy={refreshPolicy} entry={mountedEntry} writable={!isReadOnly}
+            run={refreshNow} />
+    {/if}
     <div class="view-toolbar">
         <span class="calendar-name" data-testid="calendar-name">{settings.name}</span>
         <div class="nav-controls">
@@ -829,9 +940,12 @@ onDestroy(() => {
         <p class="hint read-only-banner" data-testid="calendar-read-only-banner">{editability.readOnlyReason}</p>
     {/if}
 
-    {#if isGantt}
+    {#if awaitingViewResult}
+        <p role="status">Loading calendar view…</p>
+    {:else if isGantt}
         <CalendarGanttChart
             entries={placedEntries}
+            {getQueryGeneration}
             acceptedModel={optimisticOverrides.size === 0 ? acceptedGanttModel : undefined}
             onCollapsedEntryKeysChange={(keys) => {
                 ganttCollapsedEntryKeys = keys;
@@ -864,6 +978,7 @@ onDestroy(() => {
     {:else if hourMinuteLayout}
         <CalendarHourMinuteGrid
             layout={hourMinuteLayout}
+            {getQueryGeneration}
             {timeZone}
             dayHeader={acceptedHoursModel?.dayHeader ?? computeDayHeaders(range.start, 1, timeZone, locale)[0]}
             {isStartWritable}
@@ -903,6 +1018,7 @@ onDestroy(() => {
         {/if}
         <CalendarMonthGrid
             cells={monthCells}
+            {getQueryGeneration}
             acceptedPresentation={optimisticOverrides.size === 0 ? acceptedMonthModel?.presentation : undefined}
             {weekStart}
             {timeZone}
@@ -923,6 +1039,7 @@ onDestroy(() => {
             {lanes}
             acceptedBands={acceptedLaneBands}
             {timeZone}
+            {getQueryGeneration}
             rangeStart={range.start}
             rangeEnd={range.end}
             workingHoursStartMinutes={acceptedDaysModel?.workingHoursStartMinutes ?? workingHoursStart}
@@ -950,6 +1067,7 @@ onDestroy(() => {
         <CalendarTimeGrid
             layout={timeGridLayout}
             {timeZone}
+            {getQueryGeneration}
             rangeStart={range.start}
             workingHoursStartMinutes={acceptedTimeGridModel?.workingHoursStartMinutes ?? workingHoursStart}
             workingHoursEndMinutes={acceptedTimeGridModel?.workingHoursEndMinutes ?? workingHoursEnd}
@@ -981,7 +1099,7 @@ onDestroy(() => {
         y={contextMenuY}
         entryTitle={contextEntry.title}
         returnFocus={contextReturnFocus}
-        onDelete={() => requestDelete(contextEntry!)}
+        onDelete={requestContextDelete}
         onClose={closeEntryContextMenu}
     />
 {/if}
@@ -999,13 +1117,15 @@ onDestroy(() => {
     />
 {/if}
 
-{#if deletingEntry}
+{#if deleteTarget}
+    {@const target = deleteTarget}
     <CalendarDeleteEntryDialog
         {project}
         resolver={session}
-        entry={deletingEntry}
-        writable={catalogResultCurrent}
-        onDeleted={onEntryDeleted}
+        entry={target.entry}
+        writable={isDeletable(target.entry) && target.generation === queryGeneration}
+        beforeWrite={guardEntryWrite(() => deleteTarget === target && isDeletable(target.entry), target.generation)}
+        onDeleted={() => onEntryDeleted(target)}
         onCancel={onDeleteCancelled}
     />
 {/if}

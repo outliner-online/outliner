@@ -14,7 +14,7 @@
 // parent `CalendarView`, which owns writability, optimistic placement and the
 // actual write, exactly as the time grid does.
 
-import { tick } from "svelte";
+import { onDestroy, tick, untrack } from "svelte";
 import type { DayHeader } from "../../services/calendar/calendarDayHeaders";
 import { formatDragMoveLabel, formatDragResizeLabel, formatDuration } from "../../services/calendar/calendarDragLabel";
 import type { CalendarEntry } from "../../services/calendar/calendarEntries";
@@ -40,12 +40,13 @@ interface Props {
     layout: HourMinuteLayout;
     /** The calendar's own timezone (§6.5) — every drag label formats in it, never viewer-local. */
     timeZone: string;
+    getQueryGeneration?: () => number;
     dayHeader?: DayHeader;
     isStartWritable: (entry: CalendarEntry) => boolean;
     isDurationWritable: (entry: CalendarEntry) => boolean;
     onDragMove: (entry: CalendarEntry, newStartMs: number) => void;
     onDragEnd: (entry: CalendarEntry, newStartMs: number) => void;
-    onDragCancel: (entry: CalendarEntry) => void;
+    onDragCancel: (entry: CalendarEntry, kind: "move" | "resize") => void;
     onResizeMove: (entry: CalendarEntry, newDurationMs: number) => void;
     onResizeEnd: (entry: CalendarEntry, newDurationMs: number) => void;
     onKeyboardMove: (entry: CalendarEntry, newStartMs: number) => void;
@@ -62,6 +63,7 @@ interface Props {
 let {
     layout,
     timeZone,
+    getQueryGeneration = () => 0,
     dayHeader,
     isStartWritable,
     isDurationWritable,
@@ -126,15 +128,21 @@ function restoreFocusedResize() {
 }
 
 $effect(() => {
+    const generation = getQueryGeneration();
+    untrack(() => {
+        if (drag && drag.generation !== generation) cancelDrag();
+    });
     const pendingLayout = layout;
     void tick().then(() => {
         if (layout === pendingLayout) restoreFocusedResize();
     });
 });
 
-let drag = $state<{
+let drag = $state.raw<{
     kind: "move" | "resize"
     entry: CalendarEntry
+    generation: number
+    capture: HTMLElement
     pointerId: number
     startClientX: number
     startRowIndex: number
@@ -145,6 +153,7 @@ let drag = $state<{
 let dragLabel = $state<string | undefined>(undefined);
 let pointerX = $state(0);
 let pointerY = $state(0);
+onDestroy(cancelDrag);
 
 function trackWidthPx(): number {
     for (const el of trackEls) {
@@ -179,10 +188,13 @@ function beginDrag(kind: "move" | "resize", entry: CalendarEntry, rowIndex: numb
     if (kind === "resize" && !isDurationWritable(entry)) return;
     if (e.pointerType === "mouse") e.preventDefault();
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const capture = e.currentTarget as HTMLElement;
+    capture.setPointerCapture(e.pointerId);
     drag = {
         kind,
         entry,
+        generation: getQueryGeneration(),
+        capture,
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startRowIndex: rowIndex,
@@ -227,6 +239,7 @@ function resizedDurationMs(e: PointerEvent): number {
 
 function onPointerMove(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (drag.generation !== getQueryGeneration()) return cancelDrag();
     pointerX = e.clientX;
     pointerY = e.clientY;
 
@@ -244,6 +257,7 @@ function onPointerMove(e: PointerEvent) {
 
 function onPointerUp(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (drag.generation !== getQueryGeneration()) return cancelDrag();
     // A move that never travelled is a click, not a drag — see the same guard
     // (and the resize carve-out) in CalendarTimeGrid.svelte (#4982).
     if (
@@ -251,10 +265,7 @@ function onPointerUp(e: PointerEvent) {
         && Math.abs(e.clientX - drag.startClientX) <= CLICK_TOLERANCE_PX
         && dragDeltaRows(e) === 0
     ) {
-        onDragCancel(drag.entry);
-        drag = undefined;
-        dragLabel = undefined;
-        return;
+        return cancelDrag();
     }
     if (drag.kind === "resize") onResizeEnd(drag.entry, resizedDurationMs(e));
     else onDragEnd(drag.entry, movedStartMs(e));
@@ -275,9 +286,16 @@ function onEntryDoubleClick(entry: CalendarEntry, e: MouseEvent) {
 
 function onPointerCancel(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
-    onDragCancel(drag.entry);
+    cancelDrag();
+}
+
+function cancelDrag() {
+    if (!drag) return;
+    const { entry, kind, capture, pointerId } = drag;
     drag = undefined;
     dragLabel = undefined;
+    if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
+    onDragCancel(entry, kind);
 }
 
 /**

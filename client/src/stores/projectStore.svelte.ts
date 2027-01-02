@@ -1,3 +1,4 @@
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { isOnPrem } from "../lib/deployment";
 import { getLogger } from "../lib/logger";
 import { listAccessibleProjects } from "../services/projectDirectoryService";
@@ -13,12 +14,36 @@ export interface ProjectInfo {
 export class ProjectStore {
     projects = $state<Array<ProjectInfo>>([]);
     isLoaded = $state(false);
+    // The retained directory still records the last successful access decision after a fetch fails.
+    hasDirectorySnapshot = $state(false);
+    directoryRevision = $state(0);
     error = $state<string | undefined>(undefined);
     private generation = 0;
+    private resetGeneration = 0;
+    private snapshotGeneration = $state(0);
+    private omissionRevision = 0;
+    private readonly conflictingOmissions = new SvelteMap<string, number>();
+
+    get directoryRequestOrder(): number {
+        return this.generation;
+    }
+
+    get directorySnapshotOrder(): number {
+        return this.snapshotGeneration;
+    }
+
+    get directoryOmissionRevision(): number {
+        return this.omissionRevision;
+    }
+
+    hasConflictingOmissionSince(projectId: string, revision: number): boolean {
+        return (this.conflictingOmissions.get(projectId) ?? 0) > revision;
+    }
 
     async refresh(): Promise<void> {
-        const generation = this.generation;
-        if (generation === this.generation) this.error = undefined;
+        const generation = ++this.generation;
+        this.error = undefined;
+        let publishedSnapshot = false;
         try {
             const defaultProjectId = isOnPrem
                 ? undefined
@@ -28,7 +53,22 @@ export class ProjectStore {
                 name: project.title,
                 isDefault: project.projectId === defaultProjectId,
             }));
-            if (generation === this.generation) this.projects = projects;
+            // Only a newer successful refresh (or a reset) supersedes directory evidence.
+            if (generation > this.snapshotGeneration) {
+                this.snapshotGeneration = generation;
+                this.projects = projects;
+                this.hasDirectorySnapshot = true;
+                this.directoryRevision++;
+                publishedSnapshot = true;
+            } else if (generation > this.resetGeneration) {
+                // A discarded response can still have read access later than the published list.
+                const listedIds = new SvelteSet(projects.map(project => project.id));
+                for (const project of this.projects) {
+                    if (!listedIds.has(project.id)) {
+                        this.conflictingOmissions.set(project.id, ++this.omissionRevision);
+                    }
+                }
+            }
         } catch (error) {
             if (generation === this.generation) {
                 this.error = error instanceof Error ? error.message : "Project directory unavailable";
@@ -36,8 +76,11 @@ export class ProjectStore {
             }
             throw error;
         } finally {
-            if (generation === this.generation && !this.error) this.isLoaded = true;
-            if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("project-store-updated"));
+            const latestRequest = generation === this.generation;
+            if (latestRequest && !this.error) this.isLoaded = true;
+            if ((latestRequest || publishedSnapshot) && typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("project-store-updated"));
+            }
         }
     }
 
@@ -46,9 +89,11 @@ export class ProjectStore {
     }
 
     reset(): void {
-        ++this.generation;
+        this.snapshotGeneration = this.resetGeneration = ++this.generation;
+        this.conflictingOmissions.clear();
         this.projects = [];
         this.isLoaded = false;
+        this.hasDirectorySnapshot = false;
         this.error = undefined;
     }
 

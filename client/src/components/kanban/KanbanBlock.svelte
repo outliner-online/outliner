@@ -84,7 +84,11 @@ onDestroy(() => {
         <p role="status">Saving Table…</p>
     {:else if kanbanId}
         {#each handles ? [handles] : [] as current (current.entry)}
-            <KanbanBoard projectDoc={item.ydoc} {projectId} kanban={current} {isReadOnly} />
+            {#if yjsStore.syncError !== "denied"}
+                {#key JSON.stringify([projectId, item.key, isReadOnly])}
+                    <KanbanBoard projectDoc={item.ydoc} {projectId} kanban={current} {isReadOnly} />
+                {/key}
+            {/if}
             {#if projectId}
                 <a href={projectKanbanRoute(projectId, kanbanId)}>Open standalone board</a>
             {/if}

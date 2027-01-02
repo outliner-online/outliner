@@ -5,8 +5,10 @@ import * as Y from "yjs";
 const routeState = vi.hoisted(() => ({
     docs: new Map<string, unknown>(),
     pending: new Map<string, () => void>(),
+    directory: [] as { projectId: string; title: string; }[],
 }));
 
+vi.mock("../../services/projectDirectoryService", () => ({ listAccessibleProjects: async () => routeState.directory }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn() }));
 vi.mock("../../auth/UserManager", () => ({
     userManager: {
@@ -48,6 +50,7 @@ vi.mock("../calendar/CalendarView.svelte", () => import("../../tests/fixtures/Ca
 import { Project } from "$shared/app-schema";
 import { computeViewRange } from "../../services/calendar/calendarGridRange";
 import { createCalendar } from "../../services/calendar/calendarService";
+import { projectStore } from "../../stores/projectStore.svelte";
 import { store } from "../../stores/store.svelte";
 import CalendarDetailView from "./CalendarDetailView.svelte";
 
@@ -83,10 +86,33 @@ describe("Calendar observation route navigation", () => {
     beforeEach(() => {
         routeState.docs.clear();
         routeState.pending.clear();
+        routeState.directory = ["old-project-id", "new-project-id"].map(id => ({ projectId: id, title: id }));
         store.project = undefined;
     });
 
     afterEach(cleanup);
+
+    it("withdraws a mounted Calendar when its admitted project leaves the directory", async () => {
+        const target = projectWithCalendar("calendar-doc", "Calendar");
+        routeState.docs.set("old-project-id", target.doc);
+        await projectStore.refresh();
+        render(CalendarDetailView, { projectName: "old-project-id", calendarName: target.calendarId });
+        await waitFor(() => expect(routeState.pending.has("old-project-id")).toBe(true));
+        routeState.pending.get("old-project-id")!();
+        await waitFor(() => expect(screen.getByTestId("calendar-view-probe")).toBeVisible());
+
+        routeState.directory = routeState.directory.filter(project => project.projectId !== "old-project-id");
+        await projectStore.refresh();
+        await waitFor(() => expect(screen.queryByTestId("calendar-view-probe")).toBeNull());
+        expect(screen.getByText("Project access unavailable")).toBeVisible();
+
+        routeState.pending.delete("old-project-id");
+        routeState.directory.push({ projectId: "old-project-id", title: "old-project-id" });
+        await projectStore.refresh();
+        await waitFor(() => expect(routeState.pending.has("old-project-id")).toBe(true));
+        routeState.pending.get("old-project-id")!();
+        await waitFor(() => expect(screen.getByTestId("calendar-view-probe")).toBeVisible());
+    });
 
     it("ignores a previous authorized project open that finishes after the newer route", async () => {
         const oldProject = projectWithCalendar("old-project-doc", "Old Calendar");

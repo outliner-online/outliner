@@ -1,8 +1,11 @@
 import { cleanup, configure, fireEvent, waitFor } from "@testing-library/svelte";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { updateCalendar } from "../../services/calendar/calendarService";
 import { globalUndoRouter } from "../../services/undo/undoRouter.svelte";
 import { resetPgliteForTests } from "../../services/yjstable/pgliteService";
-import { resetTableEngineForTests } from "../../services/yjstable/tableEngine";
+import { addRecord, createTable, getTableHandles, setSchemaText } from "../../services/yjstable/tableDocs";
+import { createTableEngineSession, resetTableEngineForTests } from "../../services/yjstable/tableEngine";
 import { ganttCssObservation, ganttDom } from "../../tests/fixtures/calendarGanttDom";
 import { mountGantt } from "../../tests/fixtures/calendarGanttProjection";
 
@@ -15,6 +18,87 @@ afterEach(async () => {
 afterAll(resetPgliteForTests);
 
 describe("production accepted ungrouped Gantt", () => {
+    it.each(["items", "outline_items"])("refuses table rows claiming %s and shifts proven outline rows", async kind => {
+        const f = mountGantt();
+        const items = [f.parent, f.nested, f.grandchild];
+        const start = items.map(item => item.start!);
+        const tableId = createTable(f.doc, "Copied items", "items");
+        const table = getTableHandles(f.doc, tableId)!;
+        setSchemaText(table, `CREATE TABLE items (
+            id TEXT PRIMARY KEY, parent_id TEXT, start_at TIMESTAMPTZ, all_day BOOLEAN, duration INTERVAL
+        )`);
+        items.forEach((item, index) =>
+            addRecord(table, {
+                parent_id: index > 0 ? items[index - 1].key : null,
+                start_at: start[index],
+                all_day: false,
+                duration: "P1D",
+            }, item.key)
+        );
+        const engine = createTableEngineSession({
+            projectDoc: f.doc,
+            projectId: f.doc.guid,
+            connect: async () => ({ waitForInitialSync: async () => ({ synced: true }), dispose() {} }),
+        });
+        try {
+            expect((await engine.resolveRelation("items"))?.evidence).toMatchObject({ kind: "table", id: tableId });
+            const bar = () => f.view.getByTestId(`calendar-gantt-bar-${kind}:${f.parent.key}`);
+            const query = (relation: "items" | "outline_items") =>
+                `SELECT id, parent_id, '${relation}' AS title, all_day, duration, start_at AS start_value, `
+                + `'${kind}' AS source_kind, id AS source_id FROM ${relation} `
+                + `WHERE id IN (${items.map(item => `'${item.key}'`).join(", ")})`;
+            updateCalendar(f.project, f.calendarId, { query: query("items") });
+            await waitFor(() => expect(bar()).toHaveTextContent(/^items$/));
+            expect(bar()).toHaveClass("rollup");
+            const before = Y.encodeStateAsUpdate(f.doc);
+            const tableBefore = Y.encodeStateAsUpdate(table.doc);
+            await fireEvent.keyDown(bar(), { key: "ArrowRight" });
+            expect(Y.encodeStateAsUpdate(f.doc)).toEqual(before);
+            expect(Y.encodeStateAsUpdate(table.doc)).toEqual(tableBefore);
+
+            updateCalendar(f.project, f.calendarId, { query: query("outline_items") });
+            await waitFor(() => expect(bar()).toHaveTextContent(/^outline_items$/));
+            await fireEvent.keyDown(bar(), { key: "ArrowRight" });
+            expect(items.map(item => item.start)).toEqual(
+                start.map(value => new Date(Date.parse(value) + 86400000).toISOString()),
+            );
+            expect(Y.encodeStateAsUpdate(table.doc)).toEqual(tableBefore);
+        } finally {
+            engine.dispose();
+        }
+    }, 45000);
+
+    it("refuses a roll-up over aliased due dates and shifts a supported start alias after refreshing", async () => {
+        const f = mountGantt();
+        const items = [f.parent, f.nested, f.grandchild];
+        const start = items.map(item => item.start!);
+        const due = start.map(value => new Date(Date.parse(value) + 2 * 86400000).toISOString());
+        items.forEach((item, index) => item.due = due[index]);
+        const refresh = f.view.getByRole("button", { name: "Refresh now" });
+        const bar = () => f.view.getByTestId(`calendar-gantt-bar-outline_items:${f.parent.key}`);
+        const query = (column: "due" | "start_at") =>
+            `SELECT id, parent_id, '${column}' AS title, all_day, duration, ${column} AS start_value, `
+            + "'outline_items' AS source_kind, id AS source_id FROM outline_items "
+            + `WHERE id IN (${items.map(item => `'${item.key}'`).join(", ")})`;
+
+        updateCalendar(f.project, f.calendarId, { query: query("due") });
+        await waitFor(() => expect(bar()).toHaveTextContent("due"));
+        await fireEvent.click(refresh);
+        await waitFor(() => expect(refresh).toBeEnabled());
+        expect(bar()).toHaveClass("rollup");
+        const before = Y.encodeStateAsUpdate(f.doc);
+        await fireEvent.keyDown(bar(), { key: "ArrowRight" });
+        expect(Y.encodeStateAsUpdate(f.doc)).toEqual(before);
+
+        updateCalendar(f.project, f.calendarId, { query: query("start_at") });
+        await waitFor(() => expect(bar()).toHaveTextContent("start_at"));
+        await fireEvent.keyDown(bar(), { key: "ArrowRight" });
+        expect(items.map(item => item.start)).toEqual(
+            start.map(value => new Date(Date.parse(value) + 86400000).toISOString()),
+        );
+        expect(items.map(item => item.due)).toEqual(due);
+    }, 45000);
+
     it("matches literal hierarchy, recursive roll-ups, clipping, minimum width, points/due and local collapse",
         async () => {
             const f = mountGantt();

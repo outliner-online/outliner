@@ -11,7 +11,7 @@
 // project doc (§6.7): folding a subtree here must not fold it for anyone
 // else, and it is not worth an undo entry.
 
-import { untrack } from "svelte";
+import { onDestroy, untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import { formatDragMoveLabel, formatDragResizeLabel, formatSubtreeShiftLabel } from "../../services/calendar/calendarDragLabel";
 import type { CalendarEntry } from "../../services/calendar/calendarEntries";
@@ -39,6 +39,7 @@ interface Props {
     scale: GanttScale;
     /** The calendar's own timezone (§6.5) — the drag tooltip formats in it, never viewer-local. */
     timeZone: string;
+    getQueryGeneration?: () => number;
     initialCollapsedEntryKeys?: readonly string[];
     onScaleChange: (scale: GanttScale) => void;
     isLeafStartWritable: (entry: CalendarEntry) => boolean;
@@ -46,11 +47,11 @@ interface Props {
     analyzeSubtreeShift: (row: GanttRow) => GanttSubtreeShiftAnalysis;
     onLeafDragMove: (entry: CalendarEntry, newStartMs: number) => void;
     onLeafDragEnd: (entry: CalendarEntry, newStartMs: number) => void;
-    onLeafDragCancel: (entry: CalendarEntry) => void;
+    onLeafDragCancel: (entry: CalendarEntry, kind: "move" | "resize") => void;
     onLeafResizeMove: (entry: CalendarEntry, newDurationMs: number) => void;
     onLeafResizeEnd: (entry: CalendarEntry, newDurationMs: number) => void;
     onLeafKeyboardMove: (entry: CalendarEntry, newStartMs: number) => void;
-    onSubtreeDragEnd: (row: GanttRow, deltaMs: number, analysis: GanttSubtreeShiftAnalysis) => void;
+    onSubtreeDragEnd: (row: GanttRow, deltaMs: number, analysis: GanttSubtreeShiftAnalysis, generation: number) => void;
     /**
      * True when double-clicking a row would reach an outline item (#4982).
      * A roll-up row is navigable on exactly the same terms as a leaf: its bar
@@ -74,6 +75,7 @@ let {
     ticks,
     scale,
     timeZone,
+    getQueryGeneration = () => 0,
     initialCollapsedEntryKeys = [],
     onScaleChange,
     isLeafStartWritable,
@@ -128,18 +130,18 @@ function tickFraction(tick: GanttTick): number {
     return (tick.startUtcMs - rangeStart) / (rangeEnd - rangeStart);
 }
 
-type Drag =
-    | { kind: "leaf-move"; row: GanttRow; pointerId: number; startClientX: number; originStartMs: number; }
-    | { kind: "leaf-resize"; row: GanttRow; pointerId: number; startClientX: number; originDurationMs: number; }
-    | {
-        kind: "subtree-move";
-        row: GanttRow;
-        pointerId: number;
-        startClientX: number;
-        analysis: GanttSubtreeShiftAnalysis;
-    };
+type DragPlan =
+    | { kind: "leaf-move"; originStartMs: number; }
+    | { kind: "leaf-resize"; originDurationMs: number; }
+    | { kind: "subtree-move"; analysis: GanttSubtreeShiftAnalysis; };
 
-let drag = $state<Drag | undefined>(undefined);
+let drag = $state.raw<(DragPlan & {
+    row: GanttRow;
+    pointerId: number;
+    startClientX: number;
+    generation: number;
+    capture: HTMLElement;
+})>();
 // Destination tooltip (#4535): always the day-snapped value a release would
 // commit, never the raw pointer position.
 let dragLabel = $state<string | undefined>(undefined);
@@ -147,6 +149,14 @@ let pointerX = $state(0);
 let pointerY = $state(0);
 let subtreePreviewDeltaMs = $state<number | undefined>(undefined);
 let subtreePreviewRowKey = $state<string | undefined>(undefined);
+
+$effect(() => {
+    const generation = getQueryGeneration();
+    untrack(() => {
+        if (drag && drag.generation !== generation) cancelDrag();
+    });
+});
+onDestroy(cancelDrag);
 
 // Every row's `.timeline-cell` shares one horizontal layout (a single
 // column to the right of the fixed-width label column), so any one of them
@@ -178,25 +188,13 @@ function snappedDurationMs(originDurationMs: number, rawDeltaMs: number): number
 function beginLeafDrag(row: GanttRow, e: PointerEvent) {
     if (e.button !== 0) return;
     if (row.isRollup || row.barStartMs === undefined || !isLeafStartWritable(row.entry)) return;
-    if (e.pointerType === "mouse") e.preventDefault();
-    e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag = { kind: "leaf-move", row, pointerId: e.pointerId, startClientX: e.clientX, originStartMs: row.barStartMs };
+    startDrag(row, e, { kind: "leaf-move", originStartMs: row.barStartMs });
 }
 
 function beginLeafResize(row: GanttRow, e: PointerEvent) {
     if (e.button !== 0) return;
     if (row.isRollup || row.barStartMs === undefined || row.barEndMs === undefined || !isLeafDurationWritable(row.entry)) return;
-    if (e.pointerType === "mouse") e.preventDefault();
-    e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag = {
-        kind: "leaf-resize",
-        row,
-        pointerId: e.pointerId,
-        startClientX: e.clientX,
-        originDurationMs: row.barEndMs - row.barStartMs,
-    };
+    startDrag(row, e, { kind: "leaf-resize", originDurationMs: row.barEndMs - row.barStartMs });
 }
 
 function beginSubtreeDrag(row: GanttRow, e: PointerEvent) {
@@ -204,14 +202,20 @@ function beginSubtreeDrag(row: GanttRow, e: PointerEvent) {
     if (!row.isRollup) return;
     const analysis = analyzeSubtreeShift(row);
     if (!analysis.shiftable || analysis.members.length === 0) return;
+    startDrag(row, e, { kind: "subtree-move", analysis });
+}
+
+function startDrag(row: GanttRow, e: PointerEvent, plan: DragPlan) {
     if (e.pointerType === "mouse") e.preventDefault();
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag = { kind: "subtree-move", row, pointerId: e.pointerId, startClientX: e.clientX, analysis };
+    const capture = e.currentTarget as HTMLElement;
+    capture.setPointerCapture(e.pointerId);
+    drag = { ...plan, row, capture, pointerId: e.pointerId, startClientX: e.clientX, generation: getQueryGeneration() };
 }
 
 function onPointerMove(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (drag.generation !== getQueryGeneration()) return cancelDrag();
     const rawDeltaMs = (e.clientX - drag.startClientX) * msPerPixel();
     pointerX = e.clientX;
     pointerY = e.clientY;
@@ -245,6 +249,7 @@ function onPointerMove(e: PointerEvent) {
 
 function endDrag(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    if (drag.generation !== getQueryGeneration()) return cancelDrag();
     const rawDeltaMs = (e.clientX - drag.startClientX) * msPerPixel();
 
     // A move that never travelled is a click, not a drag: releasing it must
@@ -252,12 +257,7 @@ function endDrag(e: PointerEvent) {
     // double-click (#4982) must not either. A leaf *resize* release still
     // commits, which is how a sub-day length gets snapped onto this axis.
     if (drag.kind !== "leaf-resize" && Math.abs(e.clientX - drag.startClientX) <= CLICK_TOLERANCE_PX) {
-        if (drag.kind === "leaf-move") onLeafDragCancel(drag.row.entry);
-        subtreePreviewRowKey = undefined;
-        subtreePreviewDeltaMs = undefined;
-        drag = undefined;
-        dragLabel = undefined;
-        return;
+        return cancelDrag();
     }
 
     if (drag.kind === "leaf-resize") {
@@ -266,22 +266,30 @@ function endDrag(e: PointerEvent) {
         onLeafDragEnd(drag.row.entry, drag.originStartMs + snapToDay(rawDeltaMs));
     } else {
         const deltaMs = snapToDay(rawDeltaMs);
-        if (deltaMs !== 0) onSubtreeDragEnd(drag.row, deltaMs, drag.analysis);
+        if (deltaMs !== 0) onSubtreeDragEnd(drag.row, deltaMs, drag.analysis, drag.generation);
     }
 
+    clearDrag();
+}
+
+function clearDrag() {
     subtreePreviewRowKey = undefined;
     subtreePreviewDeltaMs = undefined;
     drag = undefined;
     dragLabel = undefined;
 }
 
+function cancelDrag() {
+    if (!drag) return;
+    const { kind, row, capture, pointerId } = drag;
+    clearDrag();
+    if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
+    if (kind !== "subtree-move") onLeafDragCancel(row.entry, kind === "leaf-move" ? "move" : "resize");
+}
+
 function onPointerCancel(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
-    if (drag.kind === "leaf-move") onLeafDragCancel(drag.row.entry);
-    subtreePreviewRowKey = undefined;
-    subtreePreviewDeltaMs = undefined;
-    drag = undefined;
-    dragLabel = undefined;
+    cancelDrag();
 }
 
 /** Keyboard: Left/Right shift a writable leaf bar or a shiftable subtree by one day. */
@@ -304,7 +312,7 @@ function onRowKeydown(row: GanttRow, e: KeyboardEvent) {
         const analysis = analyzeSubtreeShift(row);
         if (!analysis.shiftable || analysis.members.length === 0) return;
         e.preventDefault();
-        onSubtreeDragEnd(row, deltaMs, analysis);
+        onSubtreeDragEnd(row, deltaMs, analysis, getQueryGeneration());
         return;
     }
 

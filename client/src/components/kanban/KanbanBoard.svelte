@@ -1,4 +1,6 @@
 <script lang="ts">
+import SelectRefreshControls from "../yjstable/SelectRefreshControls.svelte";
+import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefresh.svelte";
 import { onDestroy, onMount } from "svelte";
 import * as Y from "yjs";
 import { createTableEngineSession, type TableDocConnector } from "../../services/yjstable/tableEngine";
@@ -51,6 +53,8 @@ let projection = $state<KanbanProjection>({
 });
 let editing = $state(false);
 let conflict = $state<string | undefined>();
+const refreshPolicy = new SelectRefresh();
+let destroyed = false;
 let runner: KanbanQueryRunner | undefined;
 let queryEditor = $state<SqlEditorHandle | undefined>();
 let operations: KanbanCardOperationController | undefined;
@@ -70,7 +74,8 @@ function refresh() {
     const next = getKanban(projectDoc, kanban.kanbanId);
     if (next) committed = copy(next);
 }
-const observer = () => {
+const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+    if (intervalOnly(events)) return;
     operations?.invalidateDefinition();
     refresh();
 };
@@ -158,6 +163,7 @@ onMount(() => {
     retainKanbanUndoManager(kanban.entry);
     kanban.entry.observeDeep(observer);
     void Promise.resolve().then(() => {
+        if (destroyed) return;
         runner = new KanbanQueryRunner({ projectDoc, projectId, kanbanId: kanban.kanbanId, kanban, context, connect });
         operations = new KanbanCardOperationController({
             resolver: session,
@@ -169,6 +175,9 @@ onMount(() => {
             onState: (state, message) => { operationState = state; operationMessage = message; },
         });
         runner.subscribeProjection(value => {
+            if (value.current) refreshPolicy.settle(undefined, value.evidence?.queryId);
+            else if (value.status === "loading" || value.status === "success") refreshPolicy.begin();
+            else refreshPolicy.settle(value.message || "Board unavailable");
             projection = value;
             onProjection?.(value);
             operations?.observeProjection(value);
@@ -176,11 +185,13 @@ onMount(() => {
         runner.start();
     });
 });
-onDestroy(() => { operations?.cancel(); kanban.entry.unobserveDeep(observer); runner?.dispose(); session.dispose(); destroyKanbanUndoManager(kanban.entry); });
+onDestroy(() => { destroyed = true; operations?.cancel(); kanban.entry.unobserveDeep(observer); runner?.dispose(); session.dispose(); destroyKanbanUndoManager(kanban.entry); });
 </script>
 
 <div class="kanban" data-testid="kanban-board" data-kanban-id={kanban.kanbanId}
     data-block-dnd-owner="kanban" data-block-dnd-type="application/x-outliner-kanban-card">
+    <SelectRefreshControls policy={refreshPolicy} entry={kanban.entry} writable={!isReadOnly}
+        run={() => void runner?.runQueryNow()} />
     <div class="toolbar">
         <button type="button" onclick={() => editing ? cancel() : beginEdit()}>{editing ? "Cancel" : "Configure"}</button>
     </div>

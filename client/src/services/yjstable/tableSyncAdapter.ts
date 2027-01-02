@@ -636,6 +636,23 @@ export class TableSyncAdapter {
     }
 }
 
+/** Read native bindings inside the SELECT's transaction and search path. */
+export async function readNativeProjectRelationBindings(
+    db: PGlite,
+    pgSchema: string,
+    relationNames: readonly string[],
+): Promise<readonly NativeProjectRelationBinding[]> {
+    const result = await db.query<NativeProjectRelationBinding>(
+        `SELECT c.relname AS "sqlName", n.nspname AS "schemaName",
+            c.oid AS "relationOid", pg_catalog.pg_table_is_visible(c.oid) AS "visible"
+         FROM pg_catalog.pg_class AS c
+         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relname = ANY($2::text[])`,
+        [pgSchema, relationNames],
+    );
+    return result.rows;
+}
+
 /**
  * Run a SELECT against the shared project Postgres schema, with the same
  * materialize-and-retry behavior the old adapter used for cross-relation
@@ -658,23 +675,21 @@ export async function executeGridQuery(
     if (!trimmed) return { columns: [], rows: [] };
     const selectSql = assertSelectQuery(trimmed, context.requireExplicitAliases ?? true);
     const relationNames = new Set(context.relationNames);
+    const assertCurrent = () => {
+        if (context.isStale?.()) throw new TableSqlError("query", "SELECT was superseded");
+    };
     for (let round = 0;; round++) {
         try {
             return await enqueueWrite(async (db) => {
+                assertCurrent();
                 try {
                     await db.exec(`BEGIN; SET LOCAL search_path TO ${quoteIdent(context.pgSchema)};`);
                     // Capture before SELECT expressions can change transaction-local
                     // settings, on the same queued connection and search path.
                     const bindings = context.relationNames === undefined
                         ? undefined
-                        : await db.query<NativeProjectRelationBinding>(
-                            `SELECT c.relname AS "sqlName", n.nspname AS "schemaName",
-                                c.oid AS "relationOid", pg_catalog.pg_table_is_visible(c.oid) AS "visible"
-                         FROM pg_catalog.pg_class AS c
-                         JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-                         WHERE n.nspname = $1 AND c.relname = ANY($2::text[])`,
-                            [context.pgSchema, [...relationNames]],
-                        );
+                        : await readNativeProjectRelationBindings(db, context.pgSchema, [...relationNames]);
+                    assertCurrent();
                     const res = await db.query<Record<string, unknown>>(selectSql);
                     await db.exec("COMMIT");
                     return {
@@ -683,7 +698,7 @@ export async function executeGridQuery(
                             ? { columnTypes: res.fields.map((f) => f.dataTypeID) }
                             : {}),
                         rows: formatQueryDateFields(res.fields, res.rows),
-                        ...(bindings === undefined ? {} : { relationBindings: bindings.rows }),
+                        ...(bindings === undefined ? {} : { relationBindings: bindings }),
                     };
                 } catch (err) {
                     try {
@@ -695,6 +710,7 @@ export async function executeGridQuery(
                 }
             });
         } catch (err) {
+            if (context.isStale?.()) throw err;
             const relation = missingRelationName(err);
             if (
                 !relation

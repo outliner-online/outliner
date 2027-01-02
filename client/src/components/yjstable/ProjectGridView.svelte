@@ -1,4 +1,5 @@
 <script lang="ts">
+import { yjsStore } from "../../stores/yjsStore.svelte";
 import type * as Y from "yjs";
 import type { GridHandles } from "../../services/yjstable/gridDocs";
 import YjsTableView from "./YjsTableView.svelte";
@@ -21,4 +22,9 @@ let { grid, projectDoc, projectId, projectName, placementId, pageId, pageTitle, 
 const mountedGrid = grid;
 </script>
 
-<YjsTableView grid={mountedGrid} {projectDoc} {projectId} {projectName} {placementId} {pageId} {pageTitle} {isReadOnly} {canWrite} {observationContext} />
+{#if yjsStore.syncError !== "denied"}
+    {#key JSON.stringify([projectId, placementId, canWrite?.()])}
+        <YjsTableView grid={mountedGrid} {projectDoc} {projectId} {projectName} {placementId}
+            {pageId} {pageTitle} {isReadOnly} {canWrite} {observationContext} />
+    {/key}
+{/if}

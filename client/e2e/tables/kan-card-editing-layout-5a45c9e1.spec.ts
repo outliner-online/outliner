@@ -101,7 +101,7 @@ test("Page/Layout card drag and draft survive host capture and an unrelated peer
     await expect(board.getByText("peer detail", { exact: true })).toBeVisible();
     await expect(titleEditor).toBeVisible();
     await expect(titleEditor).toHaveValue("Alpha in layout");
-    await board.getByRole("button", { name: "Save" }).click();
+    await board.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByTestId("yjs-table-view").getByText("Alpha in layout", { exact: true })).toBeVisible();
 
     const source = (await readGridProjectState(page)).tables.find(table => table.id === fixture.tableId)!;

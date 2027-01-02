@@ -31,8 +31,8 @@ import type { Project } from "$shared/app-schema";
 import { Item } from "$shared/app-schema";
 import { utcMsToFloatingDate } from "$shared/utils/zonedTime";
 import type { CalendarEntry } from "./calendarEntries";
-import { resolveCalendarEntryWritability } from "./calendarEntryWrite";
 import type { GanttRow } from "./calendarGanttLayout";
+import { resolveOutlineItemId } from "./calendarSourceIdentity";
 
 /** Mirrors `ItemsRelationProvider`'s own defensive check (itemsRelation.ts): `YTree.hasNode` is not always present. */
 function hasNode(project: Project, key: string): boolean {
@@ -42,7 +42,10 @@ function hasNode(project: Project, key: string): boolean {
 }
 
 export interface GanttSubtreeMember {
+    /** Calendar row identity used by the preview. */
     key: string;
+    /** Outline node identity used by the write. */
+    itemId: string;
     allDay: boolean;
     startMs: number;
 }
@@ -60,7 +63,7 @@ export interface GanttSubtreeShiftAnalysis {
  * marker, or a purely structural node) contributes nothing to shift and its
  * writability is irrelevant — only start-bearing members matter, and
  * *every* one of them must be addressable (`source_kind`/`source_id`) and
- * resolve to a writable column, or the whole subtree reads as undraggable
+ * resolve to the outline item's start column, or the whole subtree reads as undraggable
  * rather than moving partially (#4350's own acceptance criteria).
  */
 export function analyzeGanttSubtreeShift(
@@ -71,16 +74,19 @@ export function analyzeGanttSubtreeShift(
 ): GanttSubtreeShiftAnalysis {
     const members: GanttSubtreeMember[] = [];
     let shiftable = true;
+    const startColumn = roles.roleStart && writableColumns.get(roles.roleStart);
 
     for (const key of [row.key, ...row.descendantKeys]) {
         const entry = entryByKey.get(key);
         if (!entry || entry.startMs === undefined) continue;
-        const writability = resolveCalendarEntryWritability(entry, roles, writableColumns);
-        if (!writability.startWritable) {
+        const itemId = resolveOutlineItemId(entry);
+        const allDay = entry.allDay === true;
+        // The batch writes Item.start directly, with the representation of the projected start column.
+        if (!itemId || startColumn !== (allDay ? "start_on" : "start_at")) {
             shiftable = false;
             continue;
         }
-        members.push({ key, allDay: entry.allDay === true, startMs: entry.startMs });
+        members.push({ key, itemId, allDay, startMs: entry.startMs });
     }
 
     return { shiftable, members };
@@ -103,8 +109,8 @@ export function applyGanttSubtreeShift(
     if (members.length === 0 || deltaMs === 0) return;
     project.ydoc.transact(() => {
         for (const member of members) {
-            if (!hasNode(project, member.key)) continue;
-            const item = new Item(project.ydoc, project.tree, member.key);
+            if (!hasNode(project, member.itemId)) continue;
+            const item = new Item(project.ydoc, project.tree, member.itemId);
             const newStartMs = member.startMs + deltaMs;
             // An all-day member's floating date is derived in the calendar's
             // own timezone, matching how `buildCalendarEntries` read it — see
