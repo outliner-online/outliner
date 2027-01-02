@@ -8,6 +8,7 @@ tests:
 - client/e2e/core/clm-click-non-alt-edit-11765b4f.spec.ts
 - client/e2e/core/clm-cursor-blink-61a641e7.spec.ts
 - client/e2e/core/clm-cursor-position-aa9e87f6.spec.ts
+- client/e2e/core/clm-caret-line-alignment-ef69c14b.spec.ts
 - client/e2e/core/clm-cursor-visible-c22414b4.spec.ts
 - client/e2e/core/clm-input-editable-c67b1dc8.spec.ts
 - client/e2e/core/clm-last-line-click-b8389849.spec.ts
