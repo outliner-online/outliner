@@ -26,7 +26,7 @@
   },
   "dependencies": {
     "@dotenvx/dotenvx": "^2.38.2",
-    "@sentry/node": "^11.29.0",
+    "@sentry/node": "^11.30.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "file-type": "^22.4.0",
@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "eslint": "^10.17.0",
     "eslint-config-google": "^0.14.0",
     "eslint-config-prettier": "^10.2.0",

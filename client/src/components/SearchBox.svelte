@@ -419,7 +419,8 @@ const logger = getLogger("SearchBox");
         box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
     }
 
-    .page-search-box ul {
+    .page-search-box ul,
+    .no-results {
         position: absolute;
         top: 100%;
         left: 0;
@@ -431,10 +432,13 @@ const logger = getLogger("SearchBox");
         border-radius: 0 0 0.375rem 0.375rem;
         max-height: 200px;
         overflow-y: auto;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+    }
+
+    .page-search-box ul {
         padding: 0;
         margin: 0;
         list-style: none;
-        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
     }
 
     .page-search-box li {
@@ -513,9 +517,5 @@ const logger = getLogger("SearchBox");
         padding: 0.5rem 0.75rem;
         color: #6b7280;
         font-size: 0.875rem;
-        background: white;
-        border: 1px solid #d1d5db;
-        border-top: none;
-        border-radius: 0 0 0.375rem 0.375rem;
     }
 </style>

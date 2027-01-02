@@ -100,19 +100,23 @@ test.describe("PRS-4d2e1b6a: cursor presence", () => {
             // Local focus changes must leave the peer visible at its original position.
             const peerId = await remoteCursor.getAttribute("data-cursor-id");
             const peer = page2.locator(`.cursor[data-cursor-id="${peerId}"]`);
+            const expectSolidPeer = async () => {
+                await expect(peer).toBeVisible();
+                await expect(peer).toHaveCSS("animation-name", "none");
+                await expect(peer).toHaveCSS("opacity", "1");
+                await expect(peer).toHaveAttribute("data-offset", "4");
+            };
             const local = page2.locator(".editor-overlay .cursor.active");
             await page2.locator(".item-text").filter({ hasText: "Beta line" }).click();
             await expect(local).toHaveCount(1);
+            await expectSolidPeer();
             await page2.getByTestId("search-pages-input").click();
             await expect(page2.getByTestId("search-pages-input")).toBeFocused();
             await expect(local).toHaveCount(0);
-            await expect(peer).toBeVisible();
-            await expect(peer).toHaveCSS("opacity", "1");
-            await expect(peer).toHaveAttribute("data-offset", "4");
+            await expectSolidPeer();
             await page2.locator(".global-textarea").focus();
             await expect(local).toHaveCount(1);
-            await expect(peer).toBeVisible();
-            await expect(peer).toHaveAttribute("data-offset", "4");
+            await expectSolidPeer();
             await page2.evaluate(() => globalThis.editorOverlayStore.clearCursorAndSelection("local"));
             await expect(peer).toBeVisible();
 

@@ -1,0 +1,20 @@
+id: ENV-f841dcb8
+title: Run the standalone Schedule Hosting contract with image-owned Java
+title-ja: イメージに組み込んだ Java でスケジュールの単独 Hosting 契約テストを実行する
+description: >-
+  The required standalone Hosting job pulls a verified GHCR digest with its
+  read-only job token and runs image-owned Java with Temurin sources unavailable.
+  The job checks Chromium and the real Firebase emulator contract and independently
+  verifies failure propagation for missing Java, JVM startup failure and a broken
+  Hosting rewrite.
+category: environment
+status: implemented
+components:
+  - .github/workflows/ci-schedule-hosting-page.yml
+  - scripts/ci/verify-schedule-hosting-java.sh
+  - scripts/run-schedule-page-hosting-job.sh
+  - scripts/test-schedule-page-hosting.sh
+  - docs/schedule-hosting-runtime.md
+tests:
+  - scripts/tests/test_schedule_hosting_browser_runtime.py
+  - scripts/tests/test_schedule_hosting_consumer.py

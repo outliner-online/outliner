@@ -92,7 +92,8 @@ test("#6198 keeps Native IME and infrastructure coverage without acquisition", a
     const native = loadWorkflow("native-ime-regression.yml");
     expect(paths.some(file => native.on.pull_request.paths.some((pattern: string) => path.matchesGlob(file, pattern))))
         .toBe(true);
-    expect(native.jobs["ubuntu-firefox-fcitx5"].if).toBeUndefined();
+    expect(native.jobs["ubuntu-firefox-fcitx5-direct"].needs).toBe("select-ubuntu-revision");
+    expect(native.jobs["ubuntu-firefox-fcitx5-image"].needs).toEqual(["select-ubuntu-revision", "resolve-native-ime"]);
     await verify(fx, prEvent(fx), false);
 });
 

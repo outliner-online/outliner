@@ -28,12 +28,16 @@ def calibrate():
     return origin
 
 
-def start_browser(browser):
+def launch(browser):
     if browser == "chrome":
         options = r.webdriver.ChromeOptions()
         options.binary_location = os.environ.get("IME_CHROME_BINARY", "/usr/bin/google-chrome")
         options.add_argument("--ozone-platform=x11")
         options.add_argument("--gtk-version=3")
+        if os.environ.get("IME_CONTAINER_CHROME") == "1":
+            # The job container supplies process isolation. Chrome cannot set up its
+            # nested sandbox under the GitHub Actions Docker seccomp policy.
+            options.add_argument("--no-sandbox")
         service = r.webdriver.ChromeService(os.environ.get("CHROMEDRIVER") or shutil.which("chromedriver"))
         r.driver = r.webdriver.Chrome(options=options, service=service)
     else:
@@ -41,8 +45,12 @@ def start_browser(browser):
         options.binary_location = os.environ.get("IME_FIREFOX_BINARY", "/usr/bin/firefox")
         options.set_preference("layout.css.devPixelsPerPx", "1.0")
         options.set_preference("intl.locale.requested", "ja")
-        r.driver = r.webdriver.Firefox(options=options, service=r.Service(str(r.ROOT / "work/native-ime/geckodriver")))
+        r.driver = r.webdriver.Firefox(options=options, service=r.Service(r.GECKODRIVER))
     r.driver.set_window_rect(x=40, y=40, width=1450, height=880)
+
+
+def start_browser(browser):
+    launch(browser)
     r.handles["application"] = r.driver.current_window_handle
     r.driver.switch_to.new_window("tab")
     r.handles["reference"] = r.driver.current_window_handle
@@ -225,8 +233,34 @@ def scenario(label, edge, confirm, origin):
                 after=after, prefix=prefix, confirmed=confirm)
 
 
+def check_chrome():
+    """Exercise the image's real Chrome and native prediction on the reference."""
+    r.desktop = r.NativeDesktop()
+    try:
+        launch("chrome")
+        r.handles["reference"] = r.driver.current_window_handle
+        r.driver.get(r.REFERENCE_URL)
+        r.tab("reference")
+        origin = calibrate()
+        box = geometry("#reference")
+        r.os_click(origin["x"] + box["left"] + 4, origin["y"] + box["top"] + 10)
+        sample = observe("#reference", "chrome-reference")
+        caps = r.driver.capabilities
+        r.record("actual-browser", caps["browserName"] == "chrome")
+        r.save("chrome-preflight", dict(ok=True, browser=caps["browserName"], version=caps["browserVersion"],
+                                        sha=r.command("git", "rev-parse", "HEAD"), sample=sample,
+                                        assertions=r.assertions))
+    finally:
+        r.save("commands", r.log)
+        if r.driver:
+            r.driver.quit()
+
+
 if __name__ == "__main__":
     browser = sys.argv[1]
+    if browser == "--check-chrome":
+        check_chrome()
+        sys.exit(0)
     r.desktop = r.NativeDesktop()
     (r.OUT / "prediction.json").unlink(missing_ok=True)
     try:

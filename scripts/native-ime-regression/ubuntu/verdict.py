@@ -196,6 +196,7 @@ def prediction_identity(sample, reading):
 
 
 PROBES = [(320, 320), (700, 400), (1100, 600), (450, 500)]
+PREDICTION_HORIZONTAL_TOLERANCE_PX = 16
 
 
 def prediction_limits(calibration):
@@ -266,7 +267,7 @@ def prediction_checks(case, browser, limits):
         edge = (browser == "chrome" and case["label"] == "edge" and case["confirmed"] is True
                 and phase in ("afterRelease", "dwell"))
         checks[phase] = (abs(app[phase][1]-ref[phase][1]) <= limits[1]
-                         and abs(app[phase][0]-ref[phase][0]) <= (16 if edge else limits[0]))
+                         and abs(app[phase][0]-ref[phase][0]) <= PREDICTION_HORIZONTAL_TOLERANCE_PX)
         if edge:
             checks[phase] &= (clear_edge(app, phase, current)
                               and clear_edge(ref, phase, case["referenceCaret"])

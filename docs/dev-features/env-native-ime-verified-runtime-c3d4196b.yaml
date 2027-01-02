@@ -1,0 +1,23 @@
+id: ENV-c3d4196b
+title: Verified Ubuntu native IME runtime for editor regression
+title-ja: エディター回帰テスト用の検証済み Ubuntu ネイティブ IME ランタイム
+description: The daily E2E producer verifies and promotes a separate Ubuntu 24.04 native IME digest. The native workflow compares the image and direct setup on the same application revision before opt-in and keeps the four clean-runner setup controls independent of editor changes.
+category: environment
+status: implemented
+components:
+- .github/workflows/e2e-runtime.yml
+- .github/workflows/native-ime-regression.yml
+- .github/workflows/native-ime-qualification.yml
+- .github/actions/native-ime-ubuntu/action.yml
+- .github/container/Dockerfile.native-ime-runtime
+- scripts/ci/e2e-runtime-registry.py
+- scripts/native-ime-regression/ubuntu/compare-runtimes.py
+tests:
+- scripts/tests/test_e2e_runtime_native_ime.py
+- scripts/tests/test_e2e_runtime_native_ime_routing.py
+- scripts/native-ime-regression/linux-checkout.test.mjs
+- scripts/native-ime-regression/ubuntu/test_compare_runtimes.py
+- scripts/native-ime-regression/ubuntu/probe-runtime.sh
+- scripts/tests/test_e2e_runtime_native_ime_qualification.py
+- scripts/tests/test_e2e_runtime_native_ime_chrome_versions.py
+- scripts/tests/test_e2e_runtime_native_ime_hosted.py

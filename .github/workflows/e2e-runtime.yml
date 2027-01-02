@@ -47,32 +47,13 @@ jobs:
           cp scripts/verify-test-container-os-tools.sh "$RUNNER_TEMP/e2e-runtime-context/verify-os.sh"
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --prefix "$RUNNER_TEMP/e2e-runtime-sdk" \
             --ignore-scripts --no-audit --no-fund --package-lock=false "playwright@$version"
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - uses: docker/setup-buildx-action@v4
-      - name: Build and publish isolated candidate only
+      - uses: ./.github/actions/publish-runtime-candidate
         id: build
-        uses: docker/build-push-action@v7
         with:
           context: ${{ runner.temp }}/e2e-runtime-context
-          platforms: linux/amd64
-          provenance: false
-          sbom: false
-          no-cache: true
-          outputs: type=image,push=true,oci-mediatypes=true
-          build-args: PLAYWRIGHT_VERSION=${{ steps.source.outputs.version }}
-          tags: ghcr.io/outliner-online/outliner:e2e-runtime-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/outliner-online/outliner
-            org.opencontainers.image.revision=${{ github.sha }}
-            io.outliner.runtime.workflow=outliner-online/outliner/.github/workflows/e2e-runtime.yml@refs/heads/main
-            io.outliner.runtime.ref=refs/heads/main
-            io.outliner.runtime.contract=1
-            io.outliner.runtime.run=${{ github.run_id }}
-            io.outliner.runtime.playwright=${{ steps.source.outputs.version }}
+          runtime: e2e-runtime
+          version: ${{ steps.source.outputs.version }}
+          token: ${{ github.token }}
       - name: Validate exact candidate OS and both actual browser engines offline
         shell: bash
         env:
@@ -374,3 +355,88 @@ jobs:
           --proof runtime-proof/proof.json
           --native-proof runtime-proof/runtime-admission-basic.json
           --native-proof runtime-proof/runtime-admission-firefox-selection-basic.json
+
+  build-native-ime-candidate:
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare minimal Native IME context
+        run: bash scripts/ci/prepare-native-ime-context.sh "$RUNNER_TEMP/native-ime-context"
+      - uses: ./.github/actions/publish-runtime-candidate
+        id: build
+        with:
+          context: ${{ runner.temp }}/native-ime-context
+          runtime: native-ime-runtime
+          token: ${{ github.token }}
+      - name: Verify both real browsers and a failed launch offline at the candidate digest
+        env:
+          CANDIDATE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          export IME_RUNTIME_IMAGE="ghcr.io/outliner-online/outliner@$CANDIDATE_DIGEST"
+          mkdir -p "$RUNNER_TEMP/native-ime-proof"
+          docker pull "$IME_RUNTIME_IMAGE"
+          timeout --signal=TERM --kill-after=5s 600s docker run --rm --network none --shm-size=1g \
+            -e IME_RUNTIME_IMAGE -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_WORKFLOW_REF -e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/github/workspace \
+            -e PYTHONDONTWRITEBYTECODE=1 -e IME_ARTIFACTS=/evidence \
+            -v "$GITHUB_WORKSPACE:/github/workspace:ro" -v "$RUNNER_TEMP/native-ime-proof:/evidence" \
+            "$IME_RUNTIME_IMAGE" bash scripts/native-ime-regression/ubuntu/probe-runtime.sh
+      - name: Retain browser evidence even after a failed candidate
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-ime-runtime-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-ime-proof/
+          if-no-files-found: warn
+          retention-days: 30
+
+  promote-verified-native-ime-runtime:
+    needs: build-native-ime-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-ime-runtime-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-proof
+      - name: Bind the verified Native IME pointer to this hosted attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ needs.build-native-ime-candidate.outputs.digest }}
+        run: >-
+          python3 scripts/ci/e2e-runtime-registry.py promote --native-ime --validate-only
+          --digest "$CANDIDATE_DIGEST" --proof runtime-proof/proof.json
+          --promotion-receipt runtime-proof/promotion.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-ime-promotion-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runtime-proof/promotion.json
+          if-no-files-found: error
+      - name: Atomically promote only the verified Native IME runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ needs.build-native-ime-candidate.outputs.digest }}
+        run: >-
+          python3 scripts/ci/e2e-runtime-registry.py promote --native-ime
+          --digest "$CANDIDATE_DIGEST" --proof runtime-proof/proof.json
+          --promotion-receipt runtime-proof/promotion.json

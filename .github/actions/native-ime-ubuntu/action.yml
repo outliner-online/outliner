@@ -1,0 +1,126 @@
+name: Run native Ubuntu IME regression
+description: Run the same checkout, live native browser controls and verdict on either desktop runtime.
+runs:
+  using: composite
+  steps:
+  - name: Record execution identity
+    shell: bash
+    run: |
+      checkout=$(pwd -P)
+      IME_ARTIFACTS="$checkout/job_logs/native-ime-regression/ubuntu"
+      mkdir -p "$IME_ARTIFACTS"
+      printf 'IME_ARTIFACTS=%s\n' "$IME_ARTIFACTS" >> "$GITHUB_ENV"
+      git config --global --add safe.directory "$checkout"
+      printf '%s\n' "$IME_MODE" > "$IME_ARTIFACTS/mode.txt"
+      printf '%s\n' "$IME_RUN_IDENTITY" > "$IME_ARTIFACTS/run-identity.txt"
+      if [[ "$IME_MODE" == image ]]; then
+        [[ "$IME_RUNTIME_IMAGE" =~ ^ghcr\.io/outliner-online/outliner@sha256:[a-f0-9]{64}$ ]]
+        printf '%s\n' "$IME_RUNTIME_RESOLUTION" > "$IME_ARTIFACTS/runtime-resolution.json"
+      fi
+      head=$(git rev-parse HEAD)
+      [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+      echo "$head" > "$IME_ARTIFACTS/checkout-sha.txt"
+      echo "$IME_RUN_URL" > "$IME_ARTIFACTS/run-url.txt"
+      cat /etc/os-release > "$IME_ARTIFACTS/os-release.txt"
+  - name: Verify image runtime OS
+    if: env.IME_MODE == 'image'
+    shell: bash
+    run: |
+      . /etc/os-release
+      [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
+  - name: Verdict unit controls
+    shell: bash
+    working-directory: scripts/native-ime-regression/ubuntu
+    run: python3 -m unittest discover -p 'test_*.py' -v
+  - name: Install native Firefox, Fcitx5 and Mozc
+    if: env.IME_MODE == 'direct'
+    shell: bash
+    run: bash scripts/poc/native-ime/setup.sh
+  - name: Install native observer build dependencies
+    if: env.IME_MODE == 'direct'
+    shell: bash
+    run: sudo apt-get install -y g++ pkg-config libfcitx5core-dev nlohmann-json3-dev
+  - name: Verify native selection observer and live controls
+    shell: bash
+    run: |
+      set -euo pipefail
+      head=$(git rev-parse HEAD)
+      [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+      status=0
+      echo "AC_TEST_START fcitx5-mozc-reference $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+      IME_ARTIFACTS="$IME_ARTIFACTS/selection-preflight" bash scripts/native-ime-regression/ubuntu/run.sh --check-selection || status=$?
+      after=$(git rev-parse HEAD)
+      [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
+      if (( status != 0 )); then exit "$status"; fi
+      details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py fcitx5-mozc-reference "$after" "$IME_ARTIFACTS")
+      echo "AC_TEST_PASS fcitx5-mozc-reference $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
+  - name: Prepare application runtime
+    uses: ./.github/actions/setup-e2e-deps
+    with:
+      runtime: ${{ env.IME_MODE == 'image' && 'native-ime' || 'direct' }}
+  - name: Served identity verifier controls
+    shell: bash
+    run: node --test scripts/native-ime-regression/{linux-checkout,verify-served-revision}.test.mjs
+  - name: Build and start the application under test
+    env:
+      CI: 'true'
+      NODE_ENV: test
+      TEST_ENV: localhost
+      DISABLE_POSTHOG: 'true'
+      VITE_DISABLE_FLUID_TELEMETRY: 'true'
+    shell: bash
+    run: |
+      (cd server && npm run build)
+      bash scripts/ci-e2e-start.sh
+  - name: Verify the served application revision
+    id: served
+    shell: bash
+    run: node scripts/native-ime-regression/verify-served-revision.mjs . http://127.0.0.1:7090 "$IME_ARTIFACTS/application-identity.json"
+  - name: Native Firefox/Fcitx5 placement regression
+    shell: bash
+    run: |
+      set -euo pipefail
+      head=$(git rev-parse HEAD)
+      [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "$EXPECTED_HEAD" ]]
+      status=0
+      echo "AC_TEST_START firefox-native $head $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+      bash scripts/native-ime-regression/ubuntu/run.sh || status=$?
+      after=$(git rev-parse HEAD)
+      [[ "$after" == "$EXPECTED_HEAD" && "$after" == "$head" ]]
+      if (( status != 0 )); then exit "$status"; fi
+      details=$(python3 scripts/native-ime-regression/ubuntu/evidence.py firefox-native "$after" "$IME_ARTIFACTS")
+      echo "AC_TEST_PASS firefox-native $after $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $details"
+  - name: Native first prediction in Firefox and Google Chrome
+    if: always() && steps.served.outcome == 'success'
+    shell: bash
+    run: |
+      failed=0
+      for browser in firefox chrome; do
+        IME_ARTIFACTS="$IME_ARTIFACTS/$browser" bash scripts/native-ime-regression/ubuntu/run.sh --prediction "$browser" || failed=1
+      done
+      exit "$failed"
+  - name: Verdict and report
+    if: always()
+    shell: bash
+    run: python3 scripts/native-ime-regression/report.py ubuntu "$IME_ARTIFACTS"
+  - name: Upload evidence
+    if: always()
+    uses: actions/upload-artifact@v7
+    with:
+      name: native-ime-ubuntu-${{ env.IME_ARTIFACT_LANE || env.IME_MODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+      path: |
+        job_logs/native-ime-regression/
+        server/logs/
+      if-no-files-found: error
+      retention-days: 30
+  - name: Stage only the PR observations and revision identity for qualification
+    if: env.IME_ARTIFACT_LANE == 'preview' && github.event_name == 'pull_request'
+    shell: bash
+    run: python3 -I scripts/ci/e2e-runtime-registry.py stage-preview
+  - name: Retain PR qualification evidence
+    if: env.IME_ARTIFACT_LANE == 'preview' && github.event_name == 'pull_request'
+    uses: actions/upload-artifact@v7
+    with:
+      name: native-ime-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+      path: job_logs/native-ime-qualification/
+      if-no-files-found: error

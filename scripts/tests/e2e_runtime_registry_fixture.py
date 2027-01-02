@@ -5,6 +5,7 @@ No production method/command replacement. Not proof of GHCR atomicity/access.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import os
+import re
 from pathlib import Path
 import threading
 import urllib.parse
@@ -46,13 +47,18 @@ def serve(directory):
         def do_PUT(self):
             if self.headers.get('Authorization') != 'Bearer local-registry-token':
                 return self.reply(401, b'{}')
-            if self.path != '/v2/outliner-online/outliner/manifests/e2e-runtime-good-v1':
+            allowed = ('e2e-runtime-good-v1', 'native-ime-runtime-good-v1')
+            reference = self.path.removeprefix('/v2/outliner-online/outliner/manifests/')
+            if reference not in allowed and not re.fullmatch(r'native-ime-runtime-verified-[1-9][0-9]*-[1-9][0-9]*', reference):
                 return self.reply(400, b'{}')
+            if reference == self.server.reject_put:
+                return self.reply(503, b'{}')
             body = self.rfile.read(int(self.headers['Content-Length']))
             self.server.puts.append(body)
+            (directory / ('sha256:' + hashlib.sha256(body).hexdigest())).write_bytes(body)
             pending = directory / 'pending'
             pending.write_bytes(body)
-            os.replace(pending, directory / 'e2e-runtime-good-v1')
+            os.replace(pending, directory / reference)
             self.reply(201, body, digest=True)
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -61,5 +67,6 @@ def serve(directory):
     server.reads = []
     server.fault = None
     server.bad_digest = False
+    server.reject_put = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, 'http://127.0.0.1:' + str(server.server_port)
