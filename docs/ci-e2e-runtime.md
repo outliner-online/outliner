@@ -10,6 +10,15 @@ failure propagation are unchanged. Production-build worker checks and independen
 infrastructure regression jobs retain their existing setup; this is not a claim
 that every CI job is free of OS acquisition.
 
+The producer also publishes a separately verified Ubuntu 24.04 Native IME
+runtime with its own pointer and promotion receipts. Ordinary E2E continues
+to use its v1 pointer and resolver contract.
+See [Native IME runtime and rollout](native-ime-regression.md#ubuntu-runtime-and-rollout-6343).
+
+The legacy **Build Test Container** workflow loads and verifies the image
+locally on pull requests with a read-only checkout token. Its separate
+publisher retains GHCR login and publication for pushes and manual dispatches.
+
 ## Trusted bootstrap
 
 The reviewed bootstrap contract is `.github/container/e2e-runtime.json`. Only an

@@ -1,0 +1,74 @@
+name: Verify Native IME qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Full immutable Native IME image reference
+        required: true
+        type: string
+      pointer_digest:
+        description: Immutable pointer digest from the comparison artifact
+        required: true
+        type: string
+      comparison:
+        description: Main comparison run ID and attempt (run-attempt)
+        required: true
+        type: string
+      same_repository_pr:
+        description: Same-repository editor PR preview run and attempt (run-attempt)
+        required: true
+        type: string
+      fork_pr:
+        description: Fork editor PR preview run and attempt (run-attempt)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  QUALIFICATION_IMAGE: ${{ inputs.image }}
+  QUALIFICATION_POINTER: ${{ inputs.pointer_digest }}
+  COMPARE_RUN: ${{ inputs.comparison }}
+  SAME_REPOSITORY_RUN: ${{ inputs.same_repository_pr }}
+  FORK_RUN: ${{ inputs.fork_pr }}
+
+jobs:
+  bind-native-ime-qualification:
+    if: github.repository == 'outliner-online/outliner' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.qualification.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Bind the requested qualification to a hosted job identity
+        id: qualification
+        run: python3 -I scripts/ci/e2e-runtime-registry.py qualification-key
+
+  verify-native-ime-qualification:
+    name: Verify Native IME qualification (${{ needs.bind-native-ime-qualification.outputs.key }})
+    needs: bind-native-ime-qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify promotion and replay the qualification evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION_KEY: ${{ needs.bind-native-ime-qualification.outputs.key }}
+        run: python3 -I scripts/ci/e2e-runtime-registry.py qualify-native-ime
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-ime-verified-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error

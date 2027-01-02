@@ -7,10 +7,19 @@ ROOT=$(git rev-parse --show-toplevel)
 HERE="$ROOT/scripts/native-ime-regression/ubuntu"
 export IME_ARTIFACTS=${IME_ARTIFACTS:-$ROOT/job_logs/native-ime-regression/ubuntu}
 mkdir -p "$IME_ARTIFACTS"
-# A failed browser or session launch must not leave a passing previous run.
-if [[ ${1:-} == --prediction ]]; then
-  rm -f "$IME_ARTIFACTS/prediction.json"
+if [[ ${IME_CONTAINER_CHROME:-0} == 1 && $(id -u) == 0 ]]; then
+  # Keep checkout and application setup ownership with the Actions runner.
+  # Mozc requires an unprivileged session, which owns only its output directory.
+  chown native-ime "$IME_ARTIFACTS"
+  exec runuser -u native-ime -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
+    GIT_CONFIG_VALUE_0="$ROOT" bash "$0" "$@"
 fi
+# A failed browser or session launch must not leave a passing previous run.
+case "${1:-}" in
+  --prediction) rm -f "$IME_ARTIFACTS/prediction.json" ;;
+  --check-selection) rm -f "$IME_ARTIFACTS/selection-preflight.json" ;;
+  --check-chrome) rm -f "$IME_ARTIFACTS/chrome-preflight.json" ;;
+esac
 if [[ ${IME_DBUS_SESSION:-0} != 1 ]]; then
   exec dbus-run-session -- env IME_DBUS_SESSION=1 bash "$0" "$@"
 fi
@@ -19,6 +28,13 @@ export DISPLAY=:97 XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0
 export GTK_IM_MODULE=fcitx XMODIFIERS=@im=fcitx QT_IM_MODULE=fcitx
 # Mozc's IPC socket path must stay short, so the isolated profile lives under /tmp.
 WORK=$(mktemp -d /tmp/native-ime.XXXXXX)
+export IME_RUNTIME_DIR=${IME_RUNTIME_DIR:-$ROOT/work/native-ime}
+export IME_GECKODRIVER="$IME_RUNTIME_DIR/geckodriver"
+if [[ ${IME_CONTAINER_CHROME:-0} == 1 ]]; then
+  # Isolate browser state and Mozc learning between desktop sessions.
+  export HOME="$WORK/home"
+  mkdir -p "$HOME"
+fi
 export XDG_CONFIG_HOME="$WORK/config" XDG_CACHE_HOME="$WORK/cache" XDG_RUNTIME_DIR="$WORK/runtime"
 mkdir -p "$XDG_CONFIG_HOME/fcitx5/conf" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -61,7 +77,11 @@ cleanup() {
   xwininfo -root -tree > "$IME_ARTIFACTS/final-window-tree.txt" 2>&1
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
   # Fcitx5 starts mozc_server on demand; stop it before removing the profile it writes to.
-  pkill -u "$(id -u)" -x mozc_server 2>/dev/null
+  for pid in $(pgrep -u "$(id -u)" -x mozc_server); do
+    if grep -zFxq "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" "/proc/$pid/environ" 2>/dev/null; then
+      kill "$pid" 2>/dev/null
+    fi
+  done
   sleep .5
   rm -rf "$WORK" 2>/dev/null
   exit "$status"
@@ -101,9 +121,11 @@ pids+=("$!")
 python3 -m http.server 8765 --bind 127.0.0.1 --directory "$HERE" > "$IME_ARTIFACTS/reference-server.log" 2>&1 &
 pids+=("$!")
 if [[ ${1:-} == --prediction ]]; then
-  "$ROOT/work/native-ime/venv/bin/python" "$HERE/prediction.py" "$2"
+  "$IME_RUNTIME_DIR/venv/bin/python" "$HERE/prediction.py" "$2"
 elif [[ ${1:-} == --check-selection ]]; then
-  "$ROOT/work/native-ime/venv/bin/python" "$HERE/check-selection.py"
+  "$IME_RUNTIME_DIR/venv/bin/python" "$HERE/check-selection.py"
+elif [[ ${1:-} == --check-chrome ]]; then
+  "$IME_RUNTIME_DIR/venv/bin/python" "$HERE/prediction.py" --check-chrome
 else
-  "$ROOT/work/native-ime/venv/bin/python" "$HERE/regression.py"
+  "$IME_RUNTIME_DIR/venv/bin/python" "$HERE/regression.py"
 fi

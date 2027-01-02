@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +9,9 @@ import { promisify } from "node:util";
 import { paths } from "./verify-served-revision-fixture.mjs";
 
 const workflow = readFileSync(".github/workflows/native-ime-regression.yml", "utf8");
-const steps = workflow.split("  ubuntu-firefox-fcitx5:")[1].split("\n      - ");
-const select = steps.find(step => step.includes("id: revision"));
+const revision = workflow.split("  select-ubuntu-revision:")[1].split("\n  resolve-native-ime:")[0];
+const select = revision.split("\n      - ").find(step => step.includes("id: revision"));
+const steps = readFileSync(".github/actions/native-ime-ubuntu/action.yml", "utf8").split("\n  - ");
 const record = steps.find(step => step.startsWith("name: Record execution identity"));
 const verify = steps.find(step => step.startsWith("name: Verify the served application revision"));
 const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -25,22 +26,34 @@ function run(t, event) {
         PATH: process.env.PATH,
         GITHUB_REPOSITORY: "org/project",
         GITHUB_OUTPUT: join(dir, "output"),
-        GITHUB_ENV: join(dir, "env"),
-        IME_ARTIFACTS: dir,
+        EVENT: "pull_request",
+        GITHUB_WORKSPACE: join(dir, "runner-host-workspace"),
+        GITHUB_ENV: join(dir, "github-env"),
+        GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
+        IME_MODE: "direct",
+        IME_RUN_IDENTITY: "123-1",
         EXPECTED_HEAD: event.PR_HEAD,
         ...event,
     };
-    const bash = step => spawnSync("bash", ["-ec", step.split("run: |\n")[1]], { env });
+    const bash = (step, cwd) => spawnSync("bash", ["-ec", step.split("run: |\n")[1]], { env, cwd });
     const selected = bash(select);
     if (selected.status !== 0) return { selected };
     const ref = readFileSync(env.GITHUB_OUTPUT, "utf8").trim().slice("ref=".length);
-    assert.equal(readFileSync(env.GITHUB_ENV, "utf8"), `EXPECTED_HEAD=${ref}\n`);
     env.EXPECTED_HEAD = ref;
-    return { selected, ref, recorded: bash(record), dir };
+    const checkout = join(dir, "checkout");
+    execFileSync("bash", ["scripts/ci/prepare-native-ime-probe-checkout.sh", checkout]);
+    const artifacts = join(realpathSync(checkout), "job_logs", "native-ime-regression", "ubuntu");
+    const recorded = bash(record, checkout);
+    assert.equal(readFileSync(env.GITHUB_ENV, "utf8"), `IME_ARTIFACTS=${artifacts}\n`);
+    return { selected, ref, recorded, dir: artifacts };
 }
 
 test("Linux fork checkout verifies served merge bytes at the recorded revision", async t => {
-    assert.ok(steps[steps.indexOf(select) + 1].includes("ref: ${{ steps.revision.outputs.ref }}"));
+    for (const job of ["ubuntu-firefox-fcitx5-direct", "ubuntu-firefox-fcitx5-image"]) {
+        const checkout = workflow.split(`  ${job}:\n`)[1].split(/\n  [a-z][a-z0-9-]*:\n/)[0];
+        assert.ok(checkout.includes("EXPECTED_HEAD: ${{ needs.select-ubuntu-revision.outputs.sha }}"));
+        assert.ok(checkout.includes("ref: ${{ env.EXPECTED_HEAD }}"));
+    }
     const { ref, recorded, dir } = run(t, fork);
     assert.equal(ref, head);
     assert.equal(recorded.status, 0);

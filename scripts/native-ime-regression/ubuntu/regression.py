@@ -30,6 +30,7 @@ from verdict import (HORIZONTAL_TOLERANCE_PX, VERTICAL_TOLERANCE_PX, OVERLAP_TOL
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+GECKODRIVER = os.environ.get("IME_GECKODRIVER", str(ROOT / "work/native-ime/geckodriver"))
 OUT = Path(os.environ["IME_ARTIFACTS"])
 OUT.mkdir(parents=True, exist_ok=True)
 logger.remove()
@@ -690,8 +691,10 @@ def application_run(label, prefix, end, matched, mutation=None, expect_failure=N
                    not driver.execute_script("return !!document.getElementById(arguments[0])", NEGATIVE_STYLE_ID))
     verdicts = []
     for app_sample, reference_sample in zip(samples, matched):
-        verdict = placement_verdict(app_sample, reference_sample, desktop.root.get_geometry().height)
-        verdicts.append(dict(application=app_sample, reference=reference_sample, verdict=verdict))
+        screen_height = desktop.root.get_geometry().height
+        verdict = placement_verdict(app_sample, reference_sample, screen_height)
+        verdicts.append(dict(application=app_sample, reference=reference_sample, screen_height=screen_height,
+                             verdict=verdict))
     outcome = app_item()
     expected_text = prefix + (selected if end == "confirm" else "")
     result = dict(label=label, item=item, outcome=outcome, selected=selected, expected_text=expected_text,
@@ -922,7 +925,7 @@ def run():
     options.set_preference("layout.css.devPixelsPerPx", "1.0")
     options.set_preference("intl.locale.requested", "ja")
     options.set_preference("browser.shell.checkDefaultBrowser", False)
-    driver = webdriver.Firefox(options=options, service=Service(str(ROOT / "work/native-ime/geckodriver"),
+    driver = webdriver.Firefox(options=options, service=Service(GECKODRIVER,
                                                                  log_output=str(OUT / "geckodriver.log")))
     # Fixed browser geometry for every matched pair: a 1600x1600 desktop leaves room for the
     # 424px native list below the composing line, so desktop-edge relocation cannot occur.
