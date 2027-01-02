@@ -9,6 +9,7 @@
 import SelectRefreshControls from "../yjstable/SelectRefreshControls.svelte";
 import { intervalOnly, SelectRefresh } from "../../services/yjstable/selectRefresh.svelte";
 import { onDestroy, onMount, untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import type { Project } from "$shared/app-schema";
 import type { CalendarObservationContextV1, CalendarProjectionResult } from "$shared/notifications/calendarProjection";
 import type { CalendarHoursVisibleModel } from "$shared/notifications/calendarHoursVisibleModel";
@@ -343,13 +344,15 @@ function readSettingsFromMap(): CalendarSettings | undefined {
 let queryGeneration = $state(0);
 const getQueryGeneration = () => queryGeneration;
 let disposed = false;
-const pendingPlacements = new Map<string, () => void>();
+const pendingPlacements = new SvelteMap<string, () => void>();
 
 function advanceQueryGeneration(): number {
-    queryGeneration++;
-    for (const discard of pendingPlacements.values()) discard();
-    pendingPlacements.clear();
-    return queryGeneration;
+    return untrack(() => {
+        queryGeneration++;
+        for (const discard of pendingPlacements.values()) discard();
+        pendingPlacements.clear();
+        return queryGeneration;
+    });
 }
 let requeryTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeCatalog: (() => void) | undefined;
