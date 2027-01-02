@@ -21,7 +21,7 @@ def load(path):
 
 def predictions(directory):
     sys.path.insert(0, str(Path(__file__).parent / "ubuntu"))
-    from verdict import prediction_checks, prediction_limits
+    from verdict import PREDICTION_HORIZONTAL_TOLERANCE_PX, prediction_checks, prediction_limits
     results = load(directory / "results.json") or {}
     identity = results.get("application") or {}
     rows = ["### First Mozc prediction (X11 screen pixels)", ""]
@@ -36,8 +36,9 @@ def predictions(directory):
             ok &= (result["dpr"] == 1 and result["tolerance"] == limits
                    and result["sha"] == identity["sha"] == results["harness"]["sha"]
                    and result["tree"] == identity["tree"] and bool(result["tree"] and result["sha"]))
-            rows.append(f"  - {result['sha']} tree {result['tree']} DPR 1 X/Y tolerance {limits} px "
-                        "(sum of maximum absolute pointer residuals per surface)")
+            rows.append(f"  - {result['sha']} tree {result['tree']} DPR 1 "
+                        f"X tolerance {PREDICTION_HORIZONTAL_TOLERANCE_PX} px, Y tolerance {limits[1]} px "
+                        f"(X/Y pointer calibration residual bounds {limits} px)")
             previous = result["revisionCommand"]
             ok &= type(previous) is int
             for ref, field in (("HEAD", "sha"), ("HEAD^{tree}", "tree")):

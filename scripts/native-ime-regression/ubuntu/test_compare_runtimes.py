@@ -88,6 +88,25 @@ class Comparison(unittest.TestCase):
         self.assertEqual(report["pointerDigest"], POINTER)
         self.assertEqual(report["lanes"]["image"]["prediction"]["chrome"]["scenarios"]["edge"]["reference"]["mapped"], [150, 125])
 
+    def test_chrome_cancel_boundary_applies_to_both_lanes(self):
+        predictions = {}
+        for name, directory, direction in (("direct", self.direct, -1), ("image", self.image, 1)):
+            evidence = json.loads((directory / "chrome/prediction.json").read_text())
+            predictions[name] = (directory, evidence, direction)
+
+        for offset, exit_code in ((16, 0), (17, 1)):
+            for directory, evidence, direction in predictions.values():
+                case = evidence["scenarios"]["cancel"]
+                for phase in ("afterRelease", "dwell"):
+                    case["application"][phase][0] = case["reference"][phase][0] + direction * offset
+                write(directory, "chrome/prediction.json", evidence)
+            with self.subTest(offset=offset):
+                proc, report = self.run_comparison()
+                self.assertEqual(proc.returncode, exit_code, proc.stdout + proc.stderr)
+                expected = ["prediction: Firefox or Chrome prediction failed"] if exit_code else []
+                for name in predictions:
+                    self.assertEqual(report["lanes"][name]["errors"], expected)
+
     def test_rejects_mismatched_runtime_digest(self):
         write(self.image, "runtime-resolution.json",
               dict(image=IMAGE[:-1] + "d", runtime="native-ime", bootstrap=False))

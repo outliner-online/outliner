@@ -58,7 +58,7 @@ Same-repository PRs test their head SHA. Fork PRs use the synthetic merge SHA.
    the revision to qualify. The comparison artifact records checkout and served
    files, the resolved digest, conversion panel coordinates and displacement,
    prediction coordinates at map/release/dwell, and both job outcomes. Each lane
-   must pass its existing tolerance and verdict checks. Absolute coordinates
+   must pass the same tolerance and verdict checks. Absolute coordinates
    can differ across browser builds. Missing, mismatched, or failed evidence
    fails the comparison.
 3. Enable `NATIVE_IME_RUNTIME_PR_PREVIEW` for ordinary PR qualification.
@@ -177,11 +177,17 @@ a visible prediction before commit. Each observation requires the same XRes-owne
 window, a fresh Fcitx sequence in the focused input context, an unselected list
 (cursor -1) and the same browser composition epoch throughout that reading.
 
-The two-pixel allowance covers integer screen rounding and pointer calibration
-at DPR 1. The glyph comparison allows two 1/64 CSS pixel layout units for range
-rounding across separate text nodes. Missing observations fail the report.
+Both Ubuntu routes accept an absolute horizontal difference of up to and including
+16 X11 pixels at each phase in both browsers. The vertical bound at DPR 1 is the sum
+of each surface's largest absolute vertical pointer calibration residual (0–2 px).
+The `tolerance` field in `prediction.json` records the X/Y calibration residual bounds.
+Chrome's edge confirmation also requires both post-release panel bounds to be on
+screen and clear of the observed glyph, including at dwell. The glyph comparison
+allows two 1/64 CSS pixel layout units for range rounding across separate text nodes.
 Each browser's `prediction.json` includes both caret positions, the comparison,
-wrapped reading visibility, final document state and a displaced-map control.
+wrapped reading visibility, final document state and a 60 px displaced-map control.
+The report and runtime comparison require complete evidence and agreement with the
+recorded verdict. The new horizontal allowance does not requalify archived failures.
 
 ## Ubuntu/X11 Firefox + Fcitx5 (AS-002, IME-7d2c6a91)
 

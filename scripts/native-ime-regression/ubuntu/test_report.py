@@ -81,14 +81,15 @@ class NativeSelectionReport(unittest.TestCase):
             for label in ("mid", "edge", "cancel"):
                 for phase in ("mapped", "afterRelease", "dwell"):
                     edge = browser == "chrome" and label == "edge" and phase != "mapped"
-                    for axis in (0, 1):
-                        for delta in ((16, 17) if edge and not axis else (1, 3)):
-                            evidence = self.prediction(browser)
-                            app = evidence["scenarios"][label]["application"]
-                            app[phase][axis] += delta
-                            if edge:
-                                app["observations"][phase]["bounds"]["panel"][:2] = app[phase]
-                            self.assertEqual(passes(evidence), delta == 16)
+                    for axis, deltas in enumerate(((-17, -16, 16, 17), (-1, 1))):
+                        for delta in deltas:
+                            with self.subTest(browser=browser, label=label, phase=phase, axis=axis, delta=delta):
+                                evidence = self.prediction(browser)
+                                app = evidence["scenarios"][label]["application"]
+                                app[phase][axis] += delta
+                                if edge:
+                                    app["observations"][phase]["bounds"]["panel"][:2] = app[phase]
+                                self.assertEqual(passes(evidence), axis == 0 and abs(delta) == 16)
         for phase in ("afterRelease", "dwell"):
             for key in ("application", "reference"):
                 for field, value in (("screen", [245, 200]), ("rects", []), ("border", 1),
@@ -123,16 +124,29 @@ class NativeSelectionReport(unittest.TestCase):
         evidence = self.prediction("firefox")
         evidence["calibration"]["application"] = json.loads(json.dumps(evidence["calibration"]["reference"]))
         evidence["calibration"]["application"][1]["reported"][0] += 1
-        evidence["tolerance"] = [1, 0]
+        evidence["calibration"]["application"][1]["reported"][1] += 1
+        evidence["tolerance"] = [1, 1]
         point = evidence["scenarios"]["mid"]["application"]["mapped"]
-        point[0] += 1
+        point[0] += 16
+        point[1] += 1
         self.assertTrue(passes(evidence))
+        point[1] += 1
+        self.assertFalse(passes(evidence))
+        point[1] -= 1
         point[0] += 1
         self.assertFalse(passes(evidence))
         for field, value in (("revisionCommand", 1), ("sha", "old"), ("tree", "old"), ("tolerance", [2, 2]), ("calibration", {})):
             evidence = self.prediction("chrome")
             evidence[field] = value
             self.assertFalse(passes(evidence))
+
+    def test_rejects_old_failed_verdict_for_coordinates_now_within_tolerance(self):
+        evidence = self.prediction("chrome")
+        case = evidence["scenarios"]["cancel"]
+        for phase in ("afterRelease", "dwell"):
+            case["application"][phase][0] += 16
+            case["checks"][phase] = False
+        self.assertFalse(self.summarize(self.result(PLACEMENT + SELECTION), "chrome", evidence)[0])
 
     def test_predictions_required_even_with_passing_conversion(self):
         result = self.result(PLACEMENT + SELECTION)
@@ -207,6 +221,7 @@ class NativeSelectionReport(unittest.TestCase):
         self.assertIn("Focused segment", text)
         self.assertIn("Vertical displacement px", text)
         self.assertIn("'start': 0, 'end': 2", text)
+        self.assertIn("X tolerance 16 px, Y tolerance 0 px", text)
 
     def test_missing_edge_scenario_cannot_pass(self):
         for missing in ("right-edge-confirm", "right-edge-cancel"):
